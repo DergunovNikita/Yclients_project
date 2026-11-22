@@ -1459,6 +1459,87 @@ def test_purge_appointment_window_cascades_to_transactions():
         assert {row.id for row in db.query(Transaction).all()} == {3, 4}
 
 
+@pytest.mark.parametrize(
+    ('fn_name', 'fake_api', 'model'),
+    [
+        ('sync_financial_transactions', FakeFinancialTransactionsAPI, FinancialTransaction),
+        ('sync_goods_transactions', FakeGoodsTransactionsAPI, GoodTransaction),
+        ('sync_comments', FakeCommentsAPI, Comment),
+    ],
+)
+def test_incremental_pass_drops_rows_yclients_no_longer_returns(fn_name, fake_api, model):
+    """A goods sale entered twice and deleted once stayed in the day's report until the night.
+
+    The window's days are the branch's own (UTC+5, not the Moscow default): 04.06 19:30 UTC is
+    already 05.06 there, and 30.06 19:30 UTC is 01.07, outside the window. The first day of the
+    window is spared, and so are rows of another branch, without an id or from another source.
+    """
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, timezone='Asia/Yekaterinburg'))
+        db.add(Company(id=2, title='Other', group_id=1, external_id=20, timezone='Asia/Yekaterinburg'))
+        db.add_all([
+            model(id=101, company_id=1, external_id=1, date=datetime(2026, 6, 11, 7, 0)),
+            model(id=102, company_id=1, external_id=2, date=datetime(2026, 6, 11, 8, 0)),
+            model(id=103, company_id=1, external_id=3, date=datetime(2026, 6, 4, 10, 0)),
+            model(id=104, company_id=1, external_id=4, date=datetime(2026, 6, 4, 19, 30)),
+            model(id=105, company_id=1, external_id=5, date=datetime(2026, 6, 30, 19, 30)),
+            model(id=106, company_id=2, external_id=6, date=datetime(2026, 6, 11, 7, 0)),
+            model(id=107, company_id=1, external_id=None, date=datetime(2026, 6, 11, 7, 0)),
+            model(id=108, company_id=1, external_id=8, source_type='portal', date=datetime(2026, 6, 11, 7, 0)),
+        ])
+        db.commit()
+
+        assert getattr(sync_pipeline, fn_name)(
+            fake_api([{'id': 1, 'date': '2026-06-11 12:00:00+05:00', 'amount': 1}]), db, '10',
+            start_date='2026-06-04', end_date='2026-06-30', db_company_id=1,
+        ) is True
+
+        assert {row.id for row in db.query(model).all()} == {101, 103, 105, 106, 107, 108}
+
+
+def test_incremental_pass_drops_vanished_appointments_with_their_services():
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES + [Transaction.__table__, Staff.__table__]) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        db.add_all([
+            Appointment(id=1, company_id=1, external_id=71, date=date(2026, 6, 11), attendance=1),
+            Appointment(id=2, company_id=1, external_id=72, date=date(2026, 6, 11), attendance=1),
+            Appointment(id=3, company_id=1, external_id=73, date=date(2026, 6, 4), attendance=1),
+            Appointment(id=4, company_id=1, external_id=74, date=date(2026, 7, 1), attendance=0),
+        ])
+        db.add_all([
+            Transaction(id=1, appointment_id=2, company_id=1, service_title='Haircut', cost=100.0),
+            Transaction(id=2, appointment_id=3, company_id=1, service_title='Beard', cost=50.0),
+            Transaction(id=3, appointment_id=None, company_id=1, service_title='Retail', cost=30.0),
+        ])
+        db.commit()
+
+        assert sync_records(
+            FakeRecordsAPI([{'id': 71, 'date': '2026-06-11 10:00:00', 'attendance': 1, 'services': []}]),
+            db, '10', start_date='2026-06-04', end_date='2026-06-30', db_company_id=1,
+        ) is True
+
+        assert {row.external_id for row in db.query(Appointment).all()} == {71, 73, 74}
+        assert {row.id for row in db.query(Transaction).all()} == {2, 3}
+
+
+def test_one_day_incremental_window_drops_nothing():
+    """The only day is the window's first one, which is never reconciled."""
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        db.add(GoodTransaction(id=1, company_id=1, external_id=55, date=datetime(2026, 6, 10, 9, 0)))
+        db.commit()
+
+        assert sync_goods_transactions(
+            FakeGoodsTransactionsAPI([{'id': 56, 'date': '2026-06-10 13:00:00+03:00'}]), db, '10',
+            start_date='2026-06-10', end_date='2026-06-10', db_company_id=1,
+        ) is True
+
+        assert {row.external_id for row in db.query(GoodTransaction).all()} == {55, 56}
+
+
 def test_full_refresh_purge_leaves_fact_rows_to_their_own_source():
     """Coverage is invalidated up front, but no fact row is deleted outside a reload."""
     with sqlite_session_with_system(
@@ -2447,8 +2528,9 @@ class PartialFetchAPI:
         return self._payload
 
 
-def test_unreliably_read_window_is_not_purged():
-    """Deleting a window and reloading an incomplete answer would destroy real rows."""
+@pytest.mark.parametrize('full_refresh', [True, False])
+def test_unreliably_read_window_is_not_purged(full_refresh):
+    """Deleting from a window on an incomplete answer would destroy real rows."""
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
@@ -2460,7 +2542,7 @@ def test_unreliably_read_window_is_not_purged():
         assert sync_financial_transactions(
             PartialFetchAPI([{'id': 100, 'date': '2026-06-11 10:00:00', 'amount': 1000}]),
             db, '1', start_date='2026-06-04', end_date='2026-06-30',
-            db_company_id=1, full_refresh=True,
+            db_company_id=1, full_refresh=full_refresh,
         ) is True
 
         stored = {row.external_id for row in db.query(FinancialTransaction).all()}
@@ -2490,7 +2572,8 @@ def test_unreliably_read_window_is_not_purged():
         ),
     ],
 )
-def test_unreliably_read_window_is_not_purged_on_any_source(fn_name, model, seed, payload):
+@pytest.mark.parametrize('full_refresh', [True, False])
+def test_unreliably_read_window_is_not_purged_on_any_source(fn_name, model, seed, payload, full_refresh):
     """Every source that deletes its window must first ask whether the read was whole."""
     tables = TRANSACTIONAL_WINDOW_TABLES + [Transaction.__table__, Staff.__table__, Client.__table__]
     with sqlite_session_with_system(tables) as db:
@@ -2502,7 +2585,7 @@ def test_unreliably_read_window_is_not_purged_on_any_source(fn_name, model, seed
         assert getattr(sync_pipeline, fn_name)(
             PartialFetchAPI(payload), db, '1',
             start_date='2026-06-04', end_date='2026-08-30',
-            db_company_id=1, full_refresh=True,
+            db_company_id=1, full_refresh=full_refresh,
         ) is True
 
         assert db.query(model).filter(model.external_id == seed['external_id']).count() == 1
@@ -2554,7 +2637,8 @@ def test_failed_coverage_step_leaves_the_branch_needing_a_full_pass(monkeypatch)
          dict(id=1, company_id=1, external_id=66, date=datetime(2026, 6, 10))),
     ],
 )
-def test_empty_answer_never_deletes_even_in_refresh_mode(fn_name, fake_api, model, seed):
+@pytest.mark.parametrize('full_refresh', [True, False])
+def test_empty_answer_never_deletes_in_any_mode(fn_name, fake_api, model, seed, full_refresh):
     """An empty list is one unverified response; deleting a history on it is unrecoverable."""
     tables = TRANSACTIONAL_WINDOW_TABLES + [Transaction.__table__]
     with sqlite_session_with_system(tables) as db:
@@ -2566,7 +2650,7 @@ def test_empty_answer_never_deletes_even_in_refresh_mode(fn_name, fake_api, mode
         assert getattr(sync_pipeline, fn_name)(
             fake_api([]), db, '1',
             start_date='2000-01-01', end_date='2026-08-30',
-            db_company_id=1, full_refresh=True,
+            db_company_id=1, full_refresh=full_refresh,
         ) is True
 
         assert db.query(model).count() == 1

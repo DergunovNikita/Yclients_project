@@ -3,7 +3,7 @@ Production ETL pipeline for syncing YClients data into PostgreSQL.
 """
 import time
 import traceback
-from datetime import date, timedelta, datetime
+from datetime import UTC, date, timedelta, datetime
 from typing import Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from config import (
@@ -77,6 +77,10 @@ def _company_timezone(company_data: dict, current: str | None = None) -> str:
             continue
         return candidate
     return DEFAULT_BRANCH_TIMEZONE
+
+
+def _branch_zone(db, company_id: int) -> ZoneInfo:
+    return ZoneInfo(_company_timezone({}, getattr(db.get(Company, company_id), 'timezone', None)))
 
 
 def _valid_staff_email(value) -> str | None:
@@ -470,6 +474,52 @@ def purge_appointment_window(db, company_id: int, start_date: str, end_date: str
     )
     deleted_appointments = purge_source_window(db, Appointment, company_id, start_date, end_date)
     return deleted_appointments, deleted_transactions
+
+
+def drop_vanished_rows(db, model, company_id: int, start_date: str, end_date: str, returned_ids) -> int:
+    """Delete this branch's YClients rows in the read window that the answer no longer lists.
+
+    The incremental pass upserts by id and so kept every row YClients had deleted or re-created
+    under a new id (a visit paid again, a goods sale entered twice) until the nightly refresh:
+    the day's report counted it twice in the meantime. Only the window's first day is spared —
+    a row whose stored date and the one YClients filters by fall on different days there would
+    be dropped without coming back. Appointments take their service lines with them, as in
+    `purge_appointment_window`. Must run inside the transaction that reloads the same source.
+    """
+    if not start_date or not end_date:
+        return 0
+    first_day = parse_date(start_date) + timedelta(days=1)
+    last_day = parse_date(end_date)
+    if first_day > last_day:
+        return 0
+    if model is Appointment:
+        # `appointments.date` is the branch-local day, the same one the window is in.
+        in_window = (model.date >= first_day, model.date <= last_day)
+    else:
+        # The other dates are naive UTC instants; the window's days are the branch's.
+        zone = _branch_zone(db, company_id)
+
+        def day_start(day: date) -> datetime:
+            return datetime.combine(day, datetime.min.time(), tzinfo=zone).astimezone(UTC).replace(tzinfo=None)
+
+        in_window = (model.date >= day_start(first_day), model.date < day_start(last_day + timedelta(days=1)))
+    kept = {int(item_id) for item_id in returned_ids if item_id is not None}
+    vanished = [
+        row_id
+        for row_id, external_id in db.query(model.id, model.external_id).filter(
+            model.company_id == company_id,
+            model.source_type == SOURCE_YCLIENTS,
+            model.external_id.is_not(None),
+            *in_window,
+        )
+        if external_id not in kept
+    ]
+    if model is Appointment:
+        bulk_delete_by_ids(db, Transaction, Transaction.appointment_id, vanished)
+    deleted = bulk_delete_by_ids(db, model, model.id, vanished)
+    if deleted:
+        print(f"  Удалено пропавших в YClients: {deleted}")
+    return deleted
 
 
 def purge_full_refresh_window(db, company_id: int, start_date: str, end_date: str, schedule_end_date: str):
@@ -1276,11 +1326,14 @@ def sync_records(api: YClientsAPI, db, company_id: str,
 
     try:
         cid = _db_company_id(company_id, db_company_id)
-        if _window_safe_to_purge(api, full_refresh, 'записи'):
-            purged, purged_tx = purge_appointment_window(db, cid, start_date, end_date)
-            print(f"  Full refresh: удалено записей {purged}, транзакций {purged_tx}")
-        tx_count = 0
         record_ids = [r.get('id') for r in records if r.get('id') is not None]
+        if _window_safe_to_purge(api, 'записи'):
+            if full_refresh:
+                purged, purged_tx = purge_appointment_window(db, cid, start_date, end_date)
+                print(f"  Full refresh: удалено записей {purged}, транзакций {purged_tx}")
+            else:
+                drop_vanished_rows(db, Appointment, cid, start_date, end_date, record_ids)
+        tx_count = 0
         existing_records = load_existing_branch_map(
             db,
             Appointment,
@@ -1416,17 +1469,16 @@ def mark_sync_source_coverage(
             state.period_end = period_end
 
 
-def _window_safe_to_purge(api, full_refresh: bool, source_label: str) -> bool:
-    """Refuse to drop a window the fetch could not read reliably.
+def _window_safe_to_purge(api, source_label: str) -> bool:
+    """Refuse to delete from a window the fetch could not read reliably.
 
-    Purge-and-reload only holds when the reload is complete. A day too busy for one page
-    is read through the shifting boundaries the split exists to avoid, so deleting the
-    window would strip rows the fetch never returned. Skipping the purge degrades to
-    append-only for that window: rows deleted upstream linger until the next clean pass,
-    which is the recoverable direction.
+    Both deletions — the refresh's purge-and-reload and the incremental pass dropping rows the
+    answer no longer lists — only hold when the answer is complete. A day too busy for one page
+    is read through the shifting boundaries the split exists to avoid, so deleting from the
+    window would strip rows the fetch never returned. Skipping degrades to append-only for that
+    window: rows deleted upstream linger until the next clean pass, which is the recoverable
+    direction.
     """
-    if not full_refresh:
-        return False
     if getattr(api, 'last_dated_fetch_complete', True):
         return True
     print(f"  ! Окно прочитано постранично, очистка пропущена ({source_label})")
@@ -1453,9 +1505,14 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
     try:
         cid = _db_company_id(company_id, db_company_id)
         print(f"  Найдено: {len(txns)}")
-        if _window_safe_to_purge(api, full_refresh, 'финансовые транзакции'):
-            purged = purge_source_window(db, FinancialTransaction, cid, start_date, end_date)
-            print(f"  Full refresh: удалено транзакций {purged}")
+        if _window_safe_to_purge(api, 'финансовые транзакции'):
+            if full_refresh:
+                purged = purge_source_window(db, FinancialTransaction, cid, start_date, end_date)
+                print(f"  Full refresh: удалено транзакций {purged}")
+            else:
+                drop_vanished_rows(
+                    db, FinancialTransaction, cid, start_date, end_date, (_payload_id(t) for t in txns)
+                )
         existing_txns = load_existing_branch_map(
             db,
             FinancialTransaction,
@@ -1557,9 +1614,12 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
 
     try:
         cid = _db_company_id(company_id, db_company_id)
-        if _window_safe_to_purge(api, full_refresh, 'товарные транзакции'):
-            purged = purge_source_window(db, GoodTransaction, cid, start_date, end_date)
-            print(f"  Full refresh: удалено транзакций {purged}")
+        if _window_safe_to_purge(api, 'товарные транзакции'):
+            if full_refresh:
+                purged = purge_source_window(db, GoodTransaction, cid, start_date, end_date)
+                print(f"  Full refresh: удалено транзакций {purged}")
+            else:
+                drop_vanished_rows(db, GoodTransaction, cid, start_date, end_date, (_payload_id(t) for t in txns))
         existing_txns = load_existing_branch_map(
             db,
             GoodTransaction,
@@ -1664,9 +1724,12 @@ def sync_comments(api: YClientsAPI, db, company_id: str,
 
     try:
         cid = _db_company_id(company_id, db_company_id)
-        if _window_safe_to_purge(api, full_refresh, 'комментарии'):
-            purged = purge_source_window(db, Comment, cid, start_date, end_date)
-            print(f"  Full refresh: удалено комментариев {purged}")
+        if _window_safe_to_purge(api, 'комментарии'):
+            if full_refresh:
+                purged = purge_source_window(db, Comment, cid, start_date, end_date)
+                print(f"  Full refresh: удалено комментариев {purged}")
+            else:
+                drop_vanished_rows(db, Comment, cid, start_date, end_date, (_payload_id(c) for c in comments))
         existing_comments = load_existing_branch_map(
             db,
             Comment,
@@ -1722,8 +1785,7 @@ def sync_comments(api: YClientsAPI, db, company_id: str,
 # ===================================================================
 
 def _branch_today(db, company_id: int) -> date:
-    timezone = _company_timezone({}, getattr(db.get(Company, company_id), 'timezone', None))
-    return datetime.now(ZoneInfo(timezone)).date()
+    return datetime.now(_branch_zone(db, company_id)).date()
 
 
 def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
