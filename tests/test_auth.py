@@ -3348,7 +3348,7 @@ async def test_demo_tenant_hides_reports_its_data_cannot_populate(auth_db):
         demo_ids = {item['id'] for item in catalog.json()['data']}
         assert 'year_over_year' in owner_ids
         # Hiding one report must not thin out the rest of the catalog.
-        assert demo_ids == owner_ids - {'year_over_year'}
+        assert demo_ids == owner_ids - {'year_over_year', 'yandex_pay_shifts'}
 
         # A bookmarked URL must not bypass the catalog.
         blocked = await client.get('/dashboard/reports/data', params={
@@ -3481,7 +3481,7 @@ def test_access_context_money_metric_helpers():
         can_view_money_metric,
         hidden_money_codes,
     )
-    from plan_config import ALL_MONEY_CODES
+    from plan_config import ALL_MONEY_CODES, PAYLOAD_MONEY_CODES
 
     api_ctx = AccessContext.api_key()
     assert can_view_financials(api_ctx) is True
@@ -3492,7 +3492,8 @@ def test_access_context_money_metric_helpers():
     manager = AccessContext.from_user(1, 'manager', 1, [1])
     assert manager.money_metrics == frozenset({'avg_check'})
     assert can_view_financials(manager) is False
-    assert hidden_money_codes(manager) == ALL_MONEY_CODES - {'avg_check'}
+    # Only codes that own keys of the Overview / Plan-fact / ratings payloads count: `yandex_pay` has none.
+    assert hidden_money_codes(manager) == PAYLOAD_MONEY_CODES - {'avg_check'}
 
     barber = AccessContext.from_user(4, 'barber', 1, [1])
     admin = AccessContext.from_user(5, 'admin', 1, [1])
@@ -3508,7 +3509,7 @@ def test_access_context_money_metric_helpers():
     assert can_view_money_metric(partial, 'avg_check') is True
     assert can_view_money_metric(partial, 'revenue') is False
     assert can_view_financials(partial) is False
-    assert hidden_money_codes(partial) == ALL_MONEY_CODES - {'avg_check'}
+    assert hidden_money_codes(partial) == PAYLOAD_MONEY_CODES - {'avg_check'}
 
 
 async def _create_then_relabel(client, token: str, email: str, role: str) -> dict:

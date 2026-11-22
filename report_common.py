@@ -7,6 +7,7 @@ import them without importing the module that imports the builders.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from dashboard_service import (
@@ -140,6 +141,32 @@ def describe_months(months: list[str]) -> str:
     return ', '.join(parts)
 
 
+def format_rubles(amount: float | Decimal) -> str:
+    """'1 234 ₽' for whole rubles, '1 234,50 ₽' otherwise, for text a person reads."""
+    value = round(float(amount), 2)
+    text = f'{value:,.0f}' if value == int(value) else f'{value:,.2f}'
+    return text.replace(',', ' ').replace('.', ',') + ' ₽'
+
+
 def format_day(day: date, reference_year: int) -> str:
     """'07.10', or '07.10.2025' when the year is not the one the reader is looking at."""
     return day.strftime('%d.%m') if day.year == reference_year else day.strftime('%d.%m.%Y')
+
+
+def describe_days(days: list[str], reference_year: int) -> str:
+    """ISO days as '03.12, 07.12 – 11.12': a run of three or more neighbours becomes a range."""
+    ordinals = sorted({date.fromisoformat(day).toordinal() for day in days})
+    runs: list[list[int]] = []
+    for ordinal in ordinals:
+        if runs and ordinal == runs[-1][-1] + 1:
+            runs[-1].append(ordinal)
+        else:
+            runs.append([ordinal])
+    parts = []
+    for run in runs:
+        if len(run) > 2:
+            parts.append(f'{format_day(date.fromordinal(run[0]), reference_year)} – '
+                         f'{format_day(date.fromordinal(run[-1]), reference_year)}')
+        else:
+            parts.extend(format_day(date.fromordinal(ordinal), reference_year) for ordinal in run)
+    return ', '.join(parts)

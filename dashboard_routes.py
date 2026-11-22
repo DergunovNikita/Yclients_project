@@ -26,6 +26,7 @@ from auth_scope import (
     can_view_branch_payments,
     can_view_financials,
     can_view_report_usage,
+    can_view_yandex_pay,
     effective_staff_selection,
     hidden_money_codes,
     manual_fact_staff_keys,
@@ -73,6 +74,7 @@ from dashboard_reports import (
     DEMO_UNAVAILABLE_REPORTS,
     REPORT_GRANULARITIES,
     REPORT_USAGE_ID,
+    YANDEX_PAY_REPORTS,
     fetch_report_data,
     fetch_report_registry,
     report_requires_financials,
@@ -88,6 +90,7 @@ from plan_config import (
     CONFIGURABLE_MONEY_ROLES,
     MONEY_METRICS,
     OPZ_QTY_CODE,
+    PAYLOAD_MONEY_CODES,
     REVIEWS_QTY_CODE,
     default_money_codes_for_role,
     money_payload_keys,
@@ -105,6 +108,7 @@ from report_usage import fetch_report_usage, track_report_usage
 from sync_control import transactional_state_key
 from sync_orchestrator import get_sync_status
 from sync_parsing import serialize_dt
+from yandex_pay_daily import fetch_yandex_pay_daily_editor, save_yandex_pay_daily
 
 # Under `yclients`, whose handler and level `api._configure_logging` sets: a module-named logger would drop INFO.
 logger = logging.getLogger('yclients.dashboard')
@@ -147,10 +151,25 @@ class ManualFactItem(BaseModel):
     previous_value: float | None = Field(None, strict=True)
 
 
-class ManualFactsPayload(BaseModel):
-    day: str
+MAX_FILTER_IDS = 200
+
+
+class BranchGroupPayload(BaseModel):
+    """An editor's branch filter: one id as `company_id`, or `company_ids`; both together is a 400."""
+
     company_id: Int32Id | None = None
+    company_ids: list[Int32Id] | None = Field(None, max_length=MAX_FILTER_IDS)
+
+
+class ScopedEditorPayload(BranchGroupPayload):
+    """The branch filter plus the staff filter, with the same one-or-list spelling."""
+
     staff_id: Int32Id | None = None
+    staff_ids: list[Int32Id] | None = Field(None, max_length=MAX_FILTER_IDS)
+
+
+class ManualFactsPayload(ScopedEditorPayload):
+    day: str
     items: list[ManualFactItem] = Field(max_length=MAX_BODY_ITEMS)
 
 
@@ -182,10 +201,22 @@ class YandexPayItem(BaseModel):
     previous_data_through: IsoDay = None
 
 
-class YandexPayPayload(BaseModel):
+class YandexPayPayload(BranchGroupPayload):
     month: str
-    company_id: Int32Id | None = None
     items: list[YandexPayItem] = Field(max_length=MAX_BODY_ITEMS)
+
+
+class YandexPayDailyItem(BaseModel):
+    company_id: Int32Id
+    staff_id: Int32Id
+    # Strict: lax float parsing turns `true` into one rouble.
+    value: float | None = Field(None, strict=True)
+    previous_value: float | None = Field(None, strict=True)
+
+
+class YandexPayDailyPayload(ScopedEditorPayload):
+    day: str
+    items: list[YandexPayDailyItem] = Field(max_length=MAX_BODY_ITEMS)
 
 
 class PlanSettingsBranchPayload(BaseModel):
@@ -273,6 +304,21 @@ def _require_manual_fact_access(ctx: AccessContext) -> frozenset[tuple[int, int]
     return staff_keys
 
 
+def _require_yandex_pay_daily_access(ctx: AccessContext) -> frozenset[tuple[int, int]] | None:
+    """Rows the caller may see and enter in the by-day Yandex Pay editor.
+
+    `None` — the whole branch scope, for the branch-level roles that may see Yandex Pay at all (a manager only when
+    the owner opened `yandex_pay`); a set — an administrator's own rows. 403 for the rest.
+    """
+    staff_keys = manual_fact_staff_keys(ctx)
+    if staff_keys is None:
+        if not can_view_yandex_pay(ctx):
+            raise HTTPException(status_code=403, detail='Yandex Pay is not allowed for this role')
+    elif not staff_keys:
+        raise HTTPException(status_code=403, detail='Yandex Pay is not available')
+    return staff_keys
+
+
 def _require_branch_payments_access(ctx: AccessContext) -> None:
     """The one gate for payment totals: report catalog, report data, editor and `/auth/me`."""
     if not can_view_branch_payments(ctx):
@@ -281,7 +327,7 @@ def _require_branch_payments_access(ctx: AccessContext) -> None:
 
 def _assert_manual_fact_staff_allowed(
     staff_keys: frozenset[tuple[int, int]] | None,
-    staff_id: int | None,
+    staff_id: StaffSelection | None,
 ) -> None:
     """The «Работник» filter, which carries no company of its own — hence the id-only match.
 
@@ -290,7 +336,9 @@ def _assert_manual_fact_staff_allowed(
     """
     if staff_keys is None or staff_id is None:
         return
-    if not any(staff_id == owned_staff_id for _, owned_staff_id in staff_keys):
+    owned = {owned_staff_id for _, owned_staff_id in staff_keys}
+    chosen = staff_id if isinstance(staff_id, frozenset) else {staff_id}
+    if not chosen <= owned:
         raise HTTPException(status_code=403, detail='Staff member not allowed')
 
 
@@ -309,9 +357,6 @@ def _assert_manual_fact_rows_allowed(
     for item in items:
         if (item.company_id, item.staff_id) not in staff_keys:
             raise HTTPException(status_code=403, detail='Staff member not allowed')
-
-
-MAX_FILTER_IDS = 200
 
 
 def _parse_id_list(raw: str | None, name: str) -> frozenset[int] | None:
@@ -338,14 +383,17 @@ def _parse_id_list(raw: str | None, name: str) -> frozenset[int] | None:
 
 
 def _one_or_group(
-    one: int | None, raw_list: str | None, one_name: str, list_name: str
+    one: int | None, raw_list: str | list[int] | None, one_name: str, list_name: str
 ) -> tuple[int | None, frozenset[int] | None]:
     """A filter sent as a scalar or as a list: `(id, None)` for no or one choice, `(None, ids)` for two or more.
 
     A one-element list is the scalar, so every downstream path (administrator mode, the single-branch view,
-    YClients analytics) is the one the old links already take. Sending both spellings is a 400.
+    YClients analytics) is the one the old links already take. Sending both spellings is a 400. The list is a query
+    string, or an already-typed list from a request body (no more than `MAX_FILTER_IDS` there, by the payload model).
     """
-    ids = _parse_id_list(raw_list, list_name)
+    ids = _parse_id_list(raw_list, list_name) if isinstance(raw_list, str) or raw_list is None else (
+        frozenset(raw_list) or None
+    )
     if ids is None:
         return one, None
     if one is not None:
@@ -422,7 +470,7 @@ def _hide_plan_fact_financials(plan_fact: dict[str, Any], hidden_codes: frozense
     # The widget never carries `staff_leaderboards` (only the ratings report asks `fetch_plan_fact` for them,
     # and `_hide_staff_leaderboard_financials` covers that report), so only plan cells are money here.
     hidden_plan_codes = money_payload_keys(hidden_codes, 'plan')
-    drop_all_money = ALL_MONEY_CODES <= hidden_codes
+    drop_all_money = PAYLOAD_MONEY_CODES <= hidden_codes
     payload = _strip_plan_fact_financials(plan_fact, hidden_plan_codes, drop_all_money) or {}
     payload['financials_hidden'] = True
     return payload
@@ -520,6 +568,25 @@ async def _validate_dashboard_scope(
 def _scope_branch_ids(scope: dict[str, Any]) -> list[int] | None:
     """Branches a request's queries may read: the chosen group when there is one, otherwise the principal's own."""
     return scope['allowed_company_ids'] if scope['allowed_company_ids'] is not None else scope['branch_ids']
+
+
+def _editor_scope(
+    ctx: AccessContext,
+    company_id: int | None,
+    company_ids: str | list[int] | None,
+    staff_id: int | None = None,
+    staff_ids: str | list[int] | None = None,
+) -> tuple[dict[str, Any], frozenset[int] | None, StaffSelection | None]:
+    """Branch and staff filters of an entry editor (reviews, OPZ, Yandex Pay), as a scalar or a list.
+
+    Unlike `_validated_widget_scope`, no personal-role clamp: an editor shows all of the caller's own rows at once
+    (`_assert_manual_fact_staff_allowed` guards them). Returns the SQL scope, the chosen branch group and the staff
+    selection; `scope['company_id']` is one chosen branch, `_scope_branch_ids(scope)` the branches to read.
+    """
+    company_id, branch_group = _one_or_group(company_id, company_ids, 'company_id', 'company_ids')
+    staff_id, staff_group = _one_or_group(staff_id, staff_ids, 'staff_id', 'staff_ids')
+    selected = staff_group if staff_group is not None else staff_id
+    return query_scope(ctx, company_id, branch_group), branch_group, selected
 
 
 async def _validated_widget_scope(
@@ -688,6 +755,7 @@ async def dashboard_reports(
             ctx.is_demo,
             hide_financials=not can_view_financials(ctx),
             hide_branch_payments=not can_view_branch_payments(ctx),
+            hide_yandex_pay=not can_view_yandex_pay(ctx),
             hide_report_usage=not can_view_report_usage(ctx),
         ),
     }
@@ -731,6 +799,8 @@ async def dashboard_report_data(
         require_financial_access(ctx)
     if canonical_id in BRANCH_PAYMENT_REPORTS:
         _require_branch_payments_access(ctx)
+    if canonical_id in YANDEX_PAY_REPORTS and not can_view_yandex_pay(ctx):
+        raise HTTPException(status_code=403, detail='Yandex Pay is not allowed for this role')
     if granularity not in REPORT_GRANULARITIES:
         raise HTTPException(status_code=400, detail='granularity must be one of day, week, month')
     if canonical_id == REPORT_USAGE_ID:
@@ -975,7 +1045,9 @@ async def _manual_fact_get(
     fetch_fn: Callable[..., Any],
     day: str,
     company_id: int | None,
+    company_ids: str | None,
     staff_id: int | None,
+    staff_ids: str | None,
 ) -> dict[str, Any]:
     """Shared read path for the reviews / additional-OPZ editors — only `fetch_fn` differs.
 
@@ -984,18 +1056,23 @@ async def _manual_fact_get(
     below, which validates rows against the staff/company keys it already owns.
     """
     staff_keys = _require_manual_fact_access(ctx)
-    scope = query_scope(ctx, company_id)
-    _assert_manual_fact_staff_allowed(staff_keys, staff_id)
-    await _validate_dashboard_scope(db, scope['company_id'], staff_id, allowed_company_ids=scope['branch_ids'])
-    branch_ids, force_allowed = user_branch_ids(ctx)
+    scope, branch_group, staff = _editor_scope(ctx, company_id, company_ids, staff_id, staff_ids)
+    _assert_manual_fact_staff_allowed(staff_keys, staff)
+    await _validate_dashboard_scope(
+        db,
+        scope['company_id'],
+        staff,
+        allowed_company_ids=_scope_branch_ids(scope),
+        selected_company_ids=branch_group,
+    )
     with _value_error_as_400():
         data = await fetch_fn(
             db,
             day,
             scope['company_id'],
-            staff_id,
-            allowed_company_ids=branch_ids,
-            force_allowed=force_allowed,
+            staff,
+            allowed_company_ids=_scope_branch_ids(scope),
+            force_allowed=scope['force_allowed'],
             allowed_staff_keys=staff_keys,
             portal_account_id=ctx.portal_account_id,
         )
@@ -1006,10 +1083,7 @@ async def _manual_fact_post(
     db: AsyncSession,
     ctx: AccessContext,
     metric_code: str,
-    day: str,
-    company_id: int | None,
-    staff_id: int | None,
-    items: list[Any],
+    payload: ManualFactsPayload,
 ) -> dict[str, Any]:
     """Shared write path for the reviews / additional-OPZ editors — only `metric_code` differs.
 
@@ -1017,11 +1091,11 @@ async def _manual_fact_post(
     `save_manual_facts` rejects any row whose (company_id, staff_id) is not a currently open one via
     `ManualFactRowNotOpen`, so an unknown company or staff id is already refused downstream.
     """
+    day = payload.day
     staff_keys = _require_manual_fact_access(ctx)
-    scope = query_scope(ctx, company_id)
-    _assert_manual_fact_staff_allowed(staff_keys, staff_id)
-    _assert_manual_fact_rows_allowed(staff_keys, items)
-    branch_ids, force_allowed = user_branch_ids(ctx)
+    scope, _, staff = _editor_scope(ctx, payload.company_id, payload.company_ids, payload.staff_id, payload.staff_ids)
+    _assert_manual_fact_staff_allowed(staff_keys, staff)
+    _assert_manual_fact_rows_allowed(staff_keys, payload.items)
     with _value_error_as_400():
         try:
             data = await save_manual_facts(
@@ -1029,10 +1103,10 @@ async def _manual_fact_post(
                 day,
                 metric_code,
                 scope['company_id'],
-                staff_id,
-                [item.model_dump(exclude_unset=True) for item in items],
-                allowed_company_ids=branch_ids,
-                force_allowed=force_allowed,
+                staff,
+                [item.model_dump(exclude_unset=True) for item in payload.items],
+                allowed_company_ids=_scope_branch_ids(scope),
+                force_allowed=scope['force_allowed'],
                 allowed_staff_keys=staff_keys,
                 actor_user_id=ctx.user_id,
                 portal_account_id=ctx.portal_account_id,
@@ -1052,11 +1126,15 @@ async def _manual_fact_post(
 async def dashboard_plan_reviews_fact(
     day: str = Query(..., description='Reviews fact day in YYYY-MM-DD format'),
     company_id: Int32Id | None = Query(None),
+    company_ids: str | None = Query(None),
     staff_id: Int32Id | None = Query(None),
+    staff_ids: str | None = Query(None),
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    return await _manual_fact_get(db, ctx, fetch_manual_review_facts, day, company_id, staff_id)
+    return await _manual_fact_get(
+        db, ctx, fetch_manual_review_facts, day, company_id, company_ids, staff_id, staff_ids
+    )
 
 
 @router.post('/plan/reviews_fact', dependencies=[Depends(forbid_demo)])
@@ -1065,20 +1143,22 @@ async def dashboard_plan_reviews_fact_save(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    return await _manual_fact_post(
-        db, ctx, REVIEWS_QTY_CODE, payload.day, payload.company_id, payload.staff_id, payload.items
-    )
+    return await _manual_fact_post(db, ctx, REVIEWS_QTY_CODE, payload)
 
 
 @router.get('/plan/opz_fact')
 async def dashboard_plan_opz_fact(
     day: str = Query(..., description='Additional OPZ day in YYYY-MM-DD format'),
     company_id: Int32Id | None = Query(None),
+    company_ids: str | None = Query(None),
     staff_id: Int32Id | None = Query(None),
+    staff_ids: str | None = Query(None),
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    return await _manual_fact_get(db, ctx, fetch_manual_opz_facts, day, company_id, staff_id)
+    return await _manual_fact_get(
+        db, ctx, fetch_manual_opz_facts, day, company_id, company_ids, staff_id, staff_ids
+    )
 
 
 @router.post('/plan/opz_fact', dependencies=[Depends(forbid_demo)])
@@ -1087,25 +1167,22 @@ async def dashboard_plan_opz_fact_save(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    return await _manual_fact_post(
-        db, ctx, OPZ_QTY_CODE, payload.day, payload.company_id, payload.staff_id, payload.items
-    )
+    return await _manual_fact_post(db, ctx, OPZ_QTY_CODE, payload)
 
 
 async def _yandex_pay_editor(
     db: AsyncSession,
     ctx: AccessContext,
     month: str,
-    company_id: int | None,
+    scope: dict[str, Any],
 ) -> dict[str, Any]:
-    branch_ids, force_allowed = user_branch_ids(ctx)
     with _value_error_as_400():
         data = await fetch_yandex_pay_editor(
             db,
             month,
-            company_id,
-            allowed_company_ids=branch_ids,
-            force_allowed=force_allowed,
+            scope['company_id'],
+            allowed_company_ids=_scope_branch_ids(scope),
+            force_allowed=scope['force_allowed'],
             portal_account_id=ctx.portal_account_id,
         )
     return {'success': True, 'data': data}
@@ -1115,13 +1192,20 @@ async def _yandex_pay_editor(
 async def dashboard_yandex_pay(
     month: str = Query(..., description='Month in YYYY-MM format'),
     company_id: Int32Id | None = Query(None),
+    company_ids: str | None = Query(None),
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
     _require_branch_payments_access(ctx)
-    scope = query_scope(ctx, company_id)
-    await _validate_dashboard_scope(db, scope['company_id'], None, allowed_company_ids=scope['branch_ids'])
-    return await _yandex_pay_editor(db, ctx, month, scope['company_id'])
+    scope, branch_group, _ = _editor_scope(ctx, company_id, company_ids)
+    await _validate_dashboard_scope(
+        db,
+        scope['company_id'],
+        None,
+        allowed_company_ids=_scope_branch_ids(scope),
+        selected_company_ids=branch_group,
+    )
+    return await _yandex_pay_editor(db, ctx, month, scope)
 
 
 @router.post('/payments/yandex_pay', dependencies=[Depends(forbid_demo)])
@@ -1131,14 +1215,13 @@ async def dashboard_yandex_pay_save(
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
     _require_branch_payments_access(ctx)
-    scope = query_scope(ctx, payload.company_id)
+    scope, _, _ = _editor_scope(ctx, payload.company_id, payload.company_ids)
     if not ctx.full_access:
         # A row of someone else's branch is a denial, not a malformed payload — and it must not
         # reach the service, whose only answer would be a 400 with an internal sentence.
         allowed = set(ctx.company_ids or [])
         if any(item.company_id not in allowed for item in payload.items):
             raise HTTPException(status_code=403, detail='Branch not allowed')
-    branch_ids, force_allowed = user_branch_ids(ctx)
     with _value_error_as_400():
         try:
             await save_yandex_pay(
@@ -1146,8 +1229,8 @@ async def dashboard_yandex_pay_save(
                 payload.month,
                 scope['company_id'],
                 [item.model_dump() for item in payload.items],
-                allowed_company_ids=branch_ids,
-                force_allowed=force_allowed,
+                allowed_company_ids=_scope_branch_ids(scope),
+                force_allowed=scope['force_allowed'],
                 actor_user_id=ctx.user_id,
                 portal_account_id=ctx.portal_account_id,
             )
@@ -1157,7 +1240,91 @@ async def dashboard_yandex_pay_save(
         except PaymentRowNotOpen as exc:
             logger.info('yandex pay row not open for entry: %s', exc)
             raise HTTPException(status_code=400, detail='Payment row is not open for entry') from exc
-    return await _yandex_pay_editor(db, ctx, payload.month, scope['company_id'])
+    return await _yandex_pay_editor(db, ctx, payload.month, scope)
+
+
+async def _yandex_pay_daily_editor(
+    db: AsyncSession,
+    ctx: AccessContext,
+    staff_keys: frozenset[tuple[int, int]] | None,
+    day: str,
+    scope: dict[str, Any],
+    staff: StaffSelection | None,
+) -> dict[str, Any]:
+    with _value_error_as_400():
+        data = await fetch_yandex_pay_daily_editor(
+            db,
+            day,
+            scope['company_id'],
+            staff,
+            allowed_company_ids=_scope_branch_ids(scope),
+            force_allowed=scope['force_allowed'],
+            allowed_staff_keys=staff_keys,
+            money_visible=can_view_yandex_pay(ctx),
+            portal_account_id=ctx.portal_account_id,
+        )
+    return {'success': True, 'data': data}
+
+
+@router.get('/payments/yandex_pay_daily')
+async def dashboard_yandex_pay_daily(
+    day: str = Query(..., description='Day in YYYY-MM-DD format'),
+    company_id: Int32Id | None = Query(None),
+    company_ids: str | None = Query(None),
+    staff_id: Int32Id | None = Query(None),
+    staff_ids: str | None = Query(None),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    staff_keys = _require_yandex_pay_daily_access(ctx)
+    scope, branch_group, staff = _editor_scope(ctx, company_id, company_ids, staff_id, staff_ids)
+    _assert_manual_fact_staff_allowed(staff_keys, staff)
+    await _validate_dashboard_scope(
+        db,
+        scope['company_id'],
+        staff,
+        allowed_company_ids=_scope_branch_ids(scope),
+        selected_company_ids=branch_group,
+    )
+    return await _yandex_pay_daily_editor(db, ctx, staff_keys, day, scope, staff)
+
+
+@router.post('/payments/yandex_pay_daily', dependencies=[Depends(forbid_demo)])
+async def dashboard_yandex_pay_daily_save(
+    payload: YandexPayDailyPayload,
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    staff_keys = _require_yandex_pay_daily_access(ctx)
+    scope, _, staff = _editor_scope(ctx, payload.company_id, payload.company_ids, payload.staff_id, payload.staff_ids)
+    _assert_manual_fact_staff_allowed(staff_keys, staff)
+    _assert_manual_fact_rows_allowed(staff_keys, payload.items)
+    if not ctx.full_access:
+        # A row of someone else's branch is a denial, not a malformed payload.
+        allowed = set(ctx.company_ids or [])
+        if any(item.company_id not in allowed for item in payload.items):
+            raise HTTPException(status_code=403, detail='Branch not allowed')
+    with _value_error_as_400():
+        try:
+            await save_yandex_pay_daily(
+                db,
+                payload.day,
+                scope['company_id'],
+                staff,
+                [item.model_dump(exclude_unset=True) for item in payload.items],
+                allowed_company_ids=_scope_branch_ids(scope),
+                force_allowed=scope['force_allowed'],
+                allowed_staff_keys=staff_keys,
+                actor_user_id=ctx.user_id,
+                portal_account_id=ctx.portal_account_id,
+            )
+        except ManualPaymentConflict as exc:
+            logger.info('yandex pay daily save refused, stale value: day=%s user=%s', payload.day, ctx.user_id)
+            raise HTTPException(status_code=409, detail=CONFLICT_DETAIL) from exc
+        except PaymentRowNotOpen as exc:
+            logger.info('yandex pay daily row not open for entry: %s', exc)
+            raise HTTPException(status_code=400, detail='Payment row is not open for entry') from exc
+    return await _yandex_pay_daily_editor(db, ctx, staff_keys, payload.day, scope, staff)
 
 
 def _require_visibility_admin(ctx: AccessContext, action: str = 'configure metric visibility') -> None:

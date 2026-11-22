@@ -228,8 +228,9 @@ async def test_dashboard_reports_catalog_hides_money_reports_but_keeps_overview_
         report_id
         for report_id in dashboard_reports.REPORT_REGISTRY
         if not dashboard_reports.REPORT_REGISTRY[report_id].requires_financials
-        # Its own platform_admin gate, not a money metric.
+        # Their own gates, not the revenue one: platform_admin only, and the `yandex_pay` money code.
         and report_id != 'report_usage'
+        and report_id not in dashboard_reports.YANDEX_PAY_REPORTS
     }
 
 
@@ -5649,9 +5650,9 @@ async def test_metric_visibility_config_controls_money_metrics(async_session, mo
     # Config surface reports money metrics, per-role state and defaults.
     assert config.status_code == 200
     config_data = config.json()['data']
-    assert {m['code'] for m in config_data['money_metrics']} == {'revenue', 'avg_check', 'cosmo_sum'}
+    assert {m['code'] for m in config_data['money_metrics']} == {'revenue', 'avg_check', 'cosmo_sum', 'yandex_pay'}
     assert config_data['roles']['manager'] == ['avg_check']
-    assert set(config_data['defaults']['branch_admin']) == {'revenue', 'avg_check', 'cosmo_sum'}
+    assert set(config_data['defaults']['branch_admin']) == {'revenue', 'avg_check', 'cosmo_sum', 'yandex_pay'}
 
     # Only owner/platform_admin can configure; codes and roles are validated.
     assert manager_put_forbidden.status_code == 403

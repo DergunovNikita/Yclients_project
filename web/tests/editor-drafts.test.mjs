@@ -7,7 +7,7 @@ const drafts = await import('../src/editorDrafts.js');
 const { applyPlanSettingsCells, planSettingsTypedCells } = await import('../src/planSettings.js');
 const { createManualEditors } = await import('../src/manualEditors.js');
 const { createUnsavedChangesGuard } = await import('../src/unsavedChanges.js');
-const { OPZ_ROWS, REVIEW_ROWS, YANDEX_ROWS, makeEnv } = await import('./helpers/manual-editor-env.mjs');
+const { DAILY_ROWS, MONTHLY_ROWS, OPZ_ROWS, REVIEW_ROWS, makeEnv } = await import('./helpers/manual-editor-env.mjs');
 
 const WHO = { userId: 7, accountId: 3 };
 
@@ -284,7 +284,8 @@ function openPage(storage, hostOverrides = {}) {
   const timers = manualTimers();
   const doc = fakeDocument();
   const notices = [];
-  for (const editorEl of [env.els.reviewFactEditor, env.els.opzFactEditor, env.els.yandexPayEditor]) {
+  for (const editorEl of [env.els.reviewFactEditor, env.els.opzFactEditor, env.els.yandexPayEditor,
+    env.els.yandexPayMonthlyEditor]) {
     editorEl.parentNode = { insertBefore: (el) => notices.push(el) };
   }
   const controller = drafts.createDraftController({
@@ -498,34 +499,60 @@ test('OPZ drafts restore the cells and refresh the totals preview', async () => 
   assert.match(second.env.els.opzFactMeta.textContent, /доп\. 12 · итого 52/, 'the typed 10 reaches the preview: 10 + 0 + 2');
 });
 
-test('Yandex Pay restores the amount and the date together, and refuses a moved pair', async () => {
+test('monthly Yandex Pay restores the amount and the date together, and refuses a moved pair', async () => {
   const storage = new MemoryStorage();
   const get = 'GET /dashboard/payments/yandex_pay';
   const first = openPage(storage);
-  first.open('yandexPayFacts');
-  first.env.script(get, ok(YANDEX_ROWS));
-  await first.env.filterEls.yandexPay.load.dispatch('click');
-  const editor = first.env.els.yandexPayEditor;
+  first.open('yandexPayMonthly');
+  first.env.script(get, ok(MONTHLY_ROWS));
+  await first.env.filterEls.yandexPayMonthly.load.dispatch('click');
+  const editor = first.env.els.yandexPayMonthlyEditor;
   await type(first, editor, 0, '2100');
   editor.parsed.inputs[1].value = '2026-09-12';
   await editor.dispatch('input', { target: editor.parsed.inputs[1] });
   first.controller.flush();
 
   const second = openPage(storage);
-  second.open('yandexPayFacts');
-  second.env.script(get, ok(YANDEX_ROWS));
-  await second.env.filterEls.yandexPay.load.dispatch('click');
-  const inputs = second.env.els.yandexPayEditor.parsed.inputs;
+  second.open('yandexPayMonthly');
+  second.env.script(get, ok(MONTHLY_ROWS));
+  await second.env.filterEls.yandexPayMonthly.load.dispatch('click');
+  const inputs = second.env.els.yandexPayMonthlyEditor.parsed.inputs;
   assert.deepEqual([inputs[0].value, inputs[1].value], ['2100', '2026-09-12']);
+  assert.equal(second.editors.monthly.dirty, true);
+
+  const third = openPage(storage);
+  third.open('yandexPayMonthly');
+  const moved = structuredClone(MONTHLY_ROWS);
+  moved.data.rows[0].data_through = '2026-09-11';
+  third.env.script(get, ok(moved));
+  await third.env.filterEls.yandexPayMonthly.load.dispatch('click');
+  assert.equal(third.env.els.yandexPayMonthlyEditor.parsed.inputs[0].value, '2000.25');
+  assert.equal(third.editors.monthly.dirty, false);
+});
+
+test('daily Yandex Pay restores typed amounts, and refuses a row someone else changed meanwhile', async () => {
+  const storage = new MemoryStorage();
+  const get = 'GET /dashboard/payments/yandex_pay_daily';
+  const load = async (page, rows) => {
+    page.open('yandexPayFacts');
+    page.env.script(get, ok(rows));
+    await page.env.filterEls.yandexPay.load.dispatch('click');
+    return page.env.els.yandexPayEditor;
+  };
+  const first = openPage(storage);
+  await type(first, await load(first, DAILY_ROWS), 0, '2 100,5');
+  first.controller.flush();
+
+  const second = openPage(storage);
+  const restored = await load(second, DAILY_ROWS);
+  assert.equal(restored.parsed.inputs[0].value, '2 100,5');
   assert.equal(second.editors.yandex.dirty, true);
 
   const third = openPage(storage);
-  third.open('yandexPayFacts');
-  const moved = structuredClone(YANDEX_ROWS);
-  moved.data.rows[0].data_through = '2026-09-11';
-  third.env.script(get, ok(moved));
-  await third.env.filterEls.yandexPay.load.dispatch('click');
-  assert.equal(third.env.els.yandexPayEditor.parsed.inputs[0].value, '2000.25');
+  const moved = structuredClone(DAILY_ROWS);
+  moved.data.rows[0].value = 7;
+  const fresh = await load(third, moved);
+  assert.equal(fresh.parsed.inputs[0].value, '7');
   assert.equal(third.editors.yandex.dirty, false);
 });
 

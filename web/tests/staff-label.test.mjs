@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { branchRowTitle, staffOption, staffRoleLabel } from '../src/staffLabel.js';
+import { administratorsOnly, branchRowTitle, staffOption, staffRoleLabel } from '../src/staffLabel.js';
 
 const translate = (key) => ({
   'dash.staffRoleAdministrator': 'администратор',
@@ -52,4 +52,12 @@ test('a branch without a title is named by its id', () => {
   const tr = (key, params) => `${key}:${params.id}`;
   assert.equal(branchRowTitle({ company_title: 'Ривьера', company_id: 7 }, tr), 'Ривьера');
   assert.equal(branchRowTitle({ company_title: '', company_id: 7 }, tr), 'dash.branchFallbackWithId:7');
+});
+
+test('the entry editors list administrators, including those who also work as barbers', () => {
+  const people = [
+    { id: 1, category: 'administrator' }, { id: 2, category: 'barber' }, { id: 3, category: 'mixed' },
+  ];
+  assert.deepEqual(administratorsOnly(people).map((person) => person.id), [1, 3]);
+  assert.deepEqual(administratorsOnly(undefined), []);
 });

@@ -119,11 +119,18 @@
   animation: custom-select-in 0.16s ease;
 }
 
+/* The clear button sits beside the search, not under it: appearing on the first tick it would otherwise push the list
+   down a row, and a quick second tick would land on the option above the one aimed at. */
 .custom-select__search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 4px 4px 6px;
 }
 
 .custom-select__search {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   min-height: 32px;
   padding: 6px 10px 6px 30px;
@@ -268,8 +275,12 @@
 }
 
 .custom-select__clear {
+  flex: none;
   display: block;
-  margin: 6px 4px 0;
+  /* The page's button rules give every button a 40px height; taller than the search field, it would still push the list. */
+  min-height: 0;
+  margin: 0 2px 0 0;
+  white-space: nowrap;
   padding: 0;
   border: 0;
   background: none;

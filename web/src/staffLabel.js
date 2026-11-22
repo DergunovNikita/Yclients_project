@@ -29,3 +29,8 @@ export function staffOption(staff, { branchTitle = '', translate }) {
   const text = role ? `${base} — ${role}${branchTitle ? ` · ${branchTitle}` : ''}` : name;
   return { name, text };
 }
+
+// The hand-entry editors are for administrators only: a person who is a barber all period has no row there.
+export function administratorsOnly(staffItems) {
+  return (staffItems || []).filter((staff) => staff.category === 'administrator' || staff.category === 'mixed');
+}

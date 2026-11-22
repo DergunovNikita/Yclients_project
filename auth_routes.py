@@ -26,7 +26,13 @@ from auth_hierarchy import (
     can_manage_user,
     validate_company_ids_for_role,
 )
-from auth_scope import BRANCH_SCOPE_ROLES, AccessContext, can_view_branch_payments, manual_fact_staff_keys
+from auth_scope import (
+    BRANCH_SCOPE_ROLES,
+    AccessContext,
+    can_view_branch_payments,
+    can_view_yandex_pay,
+    manual_fact_staff_keys,
+)
 from auth_service import (
     DUMMY_PASSWORD_HASH,
     PORTAL_PASSWORD_MIN_LENGTH,
@@ -67,7 +73,9 @@ from auth_sessions import (
 from dashboard_service import manual_fact_entry_keys
 from database import get_async_db, get_async_session_factory
 from models import Company, PortalAccount, PortalBranch, PortalUser, PortalUserBranch, Staff, is_service_staff_name
+from payment_methods import DAILY_ENTRY_FROM
 from portal_audit import log_portal_audit
+from yandex_pay_daily import has_yandex_pay_entry
 from portal_account_provision import (
     ProvisionConflict,
     provision_all_unlinked_staff,
@@ -194,6 +202,8 @@ def _user_payload(
     staff_id: int | None = None,
     manual_fact_scope: str | None = None,
     branch_payments_access: bool | None = None,
+    yandex_pay_scope: str | None = None,
+    yandex_pay_daily_from: str | None = None,
     needs_staff_link: bool = False,
 ) -> dict:
     payload = {
@@ -201,6 +211,9 @@ def _user_payload(
         'staff_id': staff_id,
         'manual_fact_scope': manual_fact_scope,
         'branch_payments_access': branch_payments_access,
+        'yandex_pay_scope': yandex_pay_scope,
+        # The «Яндекс Пэй» tab opens the by-day editor from this day on and the branch's monthly sums before it.
+        'yandex_pay_daily_from': yandex_pay_daily_from,
         'email': user.email,
         'full_name': user.full_name,
         'role': user.role,
@@ -584,6 +597,16 @@ async def _manual_fact_scope(
     return ('self' if entry_keys else 'none'), ctx.staff_id
 
 
+async def _yandex_pay_scope(db: AsyncSession, user: PortalUser, ctx: AccessContext) -> str:
+    """How the by-day Yandex Pay tab opens: `branch`, `self` (own rows) or `none`; same rule as the editor's gate."""
+    if ctx.user_id != user.id:
+        return 'none'
+    staff_keys = manual_fact_staff_keys(ctx)
+    if staff_keys is None:
+        return 'branch' if can_view_yandex_pay(ctx) else 'none'
+    return 'self' if await has_yandex_pay_entry(db, staff_keys) else 'none'
+
+
 @router.get('/me')
 async def me(
     user: PortalUser = Depends(get_current_user),
@@ -602,6 +625,8 @@ async def me(
             manual_fact_scope=scope,
             # Same guard as `_manual_fact_scope`: a context cached for someone else shows nothing.
             branch_payments_access=ctx.user_id == user.id and can_view_branch_payments(ctx),
+            yandex_pay_scope=await _yandex_pay_scope(db, user, ctx),
+            yandex_pay_daily_from=DAILY_ENTRY_FROM.isoformat(),
         ),
     }
 

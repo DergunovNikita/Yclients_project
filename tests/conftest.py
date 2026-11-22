@@ -28,6 +28,7 @@ from models import (
     Group,
     ManualFactMetric,
     ManualPaymentAmount,
+    ManualPaymentDailyAmount,
     PlanBranchSetting,
     PlanMetric,
     PlanStaffInput,
@@ -82,6 +83,7 @@ PUBLIC_TABLES = [
     PlanStaffInput.__table__,
     ManualFactMetric.__table__,
     ManualPaymentAmount.__table__,
+    ManualPaymentDailyAmount.__table__,
 ]
 
 

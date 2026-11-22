@@ -578,6 +578,38 @@ class ManualPaymentAmount(Base):
     )
 
 
+class ManualPaymentDailyAmount(Base):
+    """Yandex Pay entered by hand per day and staff row, from `payment_methods.DAILY_ENTRY_FROM` on.
+
+    Months before that are monthly branch totals in `manual_payment_amounts`.
+    """
+
+    __tablename__ = 'manual_payment_daily_amounts'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    day = Column(Date, nullable=False)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
+    staff_id = Column(Integer, ForeignKey('staff.id'), nullable=False, index=True)
+    method_code = Column(String(32), nullable=False)
+    amount = Column(Numeric(14, 2), nullable=False)
+    source = Column(String, default='dashboard')
+    updated_at = Column(DateTime, nullable=False)
+    # No FK, same reason as `ManualFactMetric.updated_by_user_id`.
+    updated_by_user_id = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        Index(
+            'uq_manual_payment_daily_day_company_staff_method',
+            'day',
+            'company_id',
+            'staff_id',
+            'method_code',
+            unique=True,
+        ),
+        CheckConstraint('amount >= 0', name='ck_manual_payment_daily_amount_non_negative'),
+    )
+
+
 class PortalAccount(Base):
     """Logical owner account for the product portal (future multi-tenant)."""
 

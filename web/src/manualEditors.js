@@ -1,4 +1,4 @@
-// The three hand-entry editors of the dashboard — reviews, additional OPZ, Yandex Pay — wired to the page.
+// The hand-entry editors of the dashboard — reviews, additional OPZ, Yandex Pay by day and by month — wired to the page.
 // manualEntryEditor.js is the machine; this file is what makes each one itself: its markup, what a typed
 // cell means, and the request it sends.
 import { escapeHtml } from './html.js';
@@ -9,14 +9,16 @@ import {
   formatInputNumber,
   manualFactRowKey,
   manualFactSaveScope,
+  numericIds,
   storedValue,
 } from './manualFactInput.js';
-import { formatMoneyExact, formatNumber } from './reports/format.js';
+import { formatDate, formatMoneyExact, formatNumber, formatPercent } from './reports/format.js';
 import { branchRowTitle } from './staffLabel.js';
 import { BRANCH_TIME_ZONE, parseServerInstant } from './timestamps.js';
 import {
   UNREADABLE_DATE,
   buildYandexPayItems,
+  parseYandexPayInput,
   syncYandexPayDate,
   yandexPayDateKey,
   yandexPayDraftKey,
@@ -51,13 +53,13 @@ function manualFactDraftSnapshot(editorEl) {
 
 // Every rendered row goes out with the value the last response showed for it, so the server
 // can tell an edit from a row someone else changed since this editor loaded.
-function manualFactPayload(loadedFilters, liveFilters, editorEl, rows, invalidMessageKey) {
+function manualFactPayload(loadedFilters, liveFilters, editorEl, rows, invalidMessage, parse) {
   const rawByKey = new Map([...editorEl.querySelectorAll('input[data-staff-id]')].map((input) => [
     manualFactRowKey(input.dataset.companyId, input.dataset.staffId),
     input.value,
   ]));
-  const built = buildManualFactItems(rows, rawByKey);
-  if (built.error) throw new Error(t(invalidMessageKey));
+  const built = buildManualFactItems(rows, rawByKey, parse);
+  if (built.error) throw new Error(invalidMessage(built.error, built.row));
   return { ...manualFactSaveScope(loadedFilters, liveFilters), items: built.items };
 }
 
@@ -87,8 +89,8 @@ function applyManualFactDraft(editorEl, items) {
 
 const manualFactParams = (filters) => ({
   day: filters.day,
-  company_id: filters.branch,
-  staff_id: filters.staff,
+  company_ids: filters.branch,
+  staff_ids: filters.staff,
 });
 
 function monthName(month) {
@@ -98,9 +100,10 @@ function monthName(month) {
     .format(new Date(Date.UTC(year, number - 1, 1)));
 }
 
-// The cell the person types into; reviews and OPZ share it. A row that already holds one number for the whole month
-// cannot be entered by day: it gets a note instead of an input, and so is never posted.
-function manualFactInputCell(row, month) {
+// The cell the person types into; reviews, OPZ and Yandex Pay share it (`money`: a decimal text field). A row that
+// already holds one number for the whole month cannot be entered by day: it gets a note instead of an input, and so
+// is never posted.
+function manualFactInputCell(row, month, { money = false } = {}) {
   if (row.editable === false) {
     const note = t('dash.manualFactLegacyMonth', {
       month: monthName(month),
@@ -112,10 +115,7 @@ function manualFactInputCell(row, month) {
   return `
                     <td class="number">
                       <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        inputmode="numeric"
+                        ${money ? 'type="text" inputmode="decimal" autocomplete="off"' : 'type="number" min="0" step="1" inputmode="numeric"'}
                         data-company-id="${escapeHtml(row.company_id)}"
                         data-staff-id="${escapeHtml(row.staff_id)}"
                         value="${escapeHtml(formatInputNumber(row.value))}"
@@ -203,7 +203,48 @@ function opzFactTableHtml(rows, month) {
     `;
 }
 
-function yandexPayTableHtml(rows, { editable, monthStart }) {
+function yandexPayDailyTableHtml(rows, moneyVisible) {
+  return `
+      <div class="table-scroll manual-fact-scroll">
+        <table class="manual-fact-table yandex-pay-table">
+          <thead>
+            <tr>
+              <th>${t('dash.branch')}</th>
+              <th>${t('dash.administrator')}</th>
+              <th class="number">${t('dash.yandexPayDayAmount')}</th>
+              <th class="number">${t('dash.manualFactMonthTotal')}</th>
+              ${moneyVisible ? `<th class="number">${t('dash.yandexPayCashlessShift')}</th>
+              <th class="number">${t('dash.yandexPayShare')}</th>` : ''}
+              <th>${t('dash.manualFactAuthor')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map((row) => {
+                const marks = [];
+                if (row.is_active === false) marks.push(t('dash.reviewFactInactive'));
+                if (row.counted === false) marks.push(t('dash.yandexPayNotCounted'));
+                if (row.on_shift === false) marks.push(t('dash.yandexPayOffShift'));
+                const note = marks.length ? ` <span class="meta">· ${escapeHtml(marks.join(' · '))}</span>` : '';
+                return `
+                  <tr class="${row.counted === false ? 'is-muted' : ''}">
+                    <td>${escapeHtml(branchRowTitle(row, t))}</td>
+                    <td>${escapeHtml(row.staff_name)}${note}</td>${manualFactInputCell(row, null, { money: true })}
+                    <td class="number">${escapeHtml(formatMoneyExact(row.month_value || 0))}</td>
+                    ${moneyVisible ? `<td class="number">${escapeHtml(formatMoneyExact(row.cashless_shift))}</td>
+                    <td class="number">${escapeHtml(formatPercent(row.share_pct))}</td>` : ''}
+                    <td class="meta">${manualFactAuthorCell(row)}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+}
+
+function yandexPayMonthlyTableHtml(rows, { editable, monthStart }) {
   return `
       <div class="table-scroll manual-fact-scroll">
         <table class="manual-fact-table yandex-pay-table">
@@ -263,6 +304,7 @@ function yandexPayTableHtml(rows, { editable, monthStart }) {
 
 function yandexPayInvalidMessage(error, row) {
   const branch = branchRowTitle(row, t);
+  const person = row.staff_name ? `${branch}, ${row.staff_name}` : branch;
   const keys = {
     range: 'dash.yandexPayInvalidRange',
     precision: 'dash.yandexPayInvalidPrecision',
@@ -270,14 +312,14 @@ function yandexPayInvalidMessage(error, row) {
     dateFormat: 'dash.yandexPayInvalidDateFormat',
     dateRange: 'dash.yandexPayInvalidDateRange',
   };
-  return t(keys[error] || 'dash.yandexPayInvalidFormat', { branch });
+  return t(keys[error] || 'dash.yandexPayInvalidFormat', { branch: person });
 }
 
 /**
- * Builds the three editors and registers their listeners.
+ * Builds the editors and registers their listeners.
  *
  * @param els       the page elements the editors draw into (editor, meta line, save button per editor)
- * @param filterEls the pickers: `reviewFacts`, `opzFacts`, `yandexPay`
+ * @param filterEls the pickers: `reviewFacts`, `opzFacts`, `yandexPay` (by day), `yandexPayMonthly`
  * @param host      the dashboard services described in manualEntryEditor.js
  */
 export function createManualEditors({ els, filterEls, host }) {
@@ -303,7 +345,8 @@ export function createManualEditors({ els, filterEls, host }) {
     request: () => ({
       filters: review.loadedFilters || review.filters(),
       body: manualFactPayload(
-        review.loadedFilters, review.filters(), els.reviewFactEditor, review.rows, 'dash.reviewFactNonNegative',
+        review.loadedFilters, review.filters(), els.reviewFactEditor, review.rows,
+        () => t('dash.reviewFactNonNegative'),
       ),
     }),
     // `loadedFilters` is what `data` was fetched or saved for — the pickers may already show another scope.
@@ -376,7 +419,7 @@ export function createManualEditors({ els, filterEls, host }) {
     request: () => ({
       filters: opz.loadedFilters || opz.filters(),
       body: manualFactPayload(
-        opz.loadedFilters, opz.filters(), els.opzFactEditor, opz.rows, 'dash.opzFactNonNegative',
+        opz.loadedFilters, opz.filters(), els.opzFactEditor, opz.rows, () => t('dash.opzFactNonNegative'),
       ),
     }),
     render(data, loadedFilters) {
@@ -393,38 +436,84 @@ export function createManualEditors({ els, filterEls, host }) {
     },
   }, host);
 
-  // ---- Yandex Pay ----
-  const yandexInputs = () => [...els.yandexPayEditor.querySelectorAll('input[data-company-id]')];
-  const yandexRawValues = () => new Map(yandexInputs().map((input) => [input.dataset.companyId, input.value]));
-  const yandexDateInputs = () => [...els.yandexPayEditor.querySelectorAll('input[data-through-company-id]')];
-  const yandexRawDates = () => new Map(yandexDateInputs().map((input) => [
+  // ---- Yandex Pay by day, per administrator ----
+  const yandex = createManualEntryEditor({
+    view: 'yandexPayFacts',
+    filter: filterEls.yandexPay,
+    periodField: 'day',
+    emptyPeriodRestores: true,
+    editorEl: els.yandexPayEditor,
+    saveButton: els.yandexPaySave,
+    path: '/dashboard/payments/yandex_pay_daily',
+    params: manualFactParams,
+    conflictMessageKey: 'dash.yandexPayConflict',
+    draftSnapshot: () => manualFactDraftSnapshot(els.yandexPayEditor),
+    draft: {
+      id: 'yandexPayFacts',
+      collect: () => manualFactDraftRows(els.yandexPayEditor, yandex.rows),
+      apply: (items) => applyManualFactDraft(els.yandexPayEditor, items),
+    },
+    request: () => ({
+      filters: yandex.loadedFilters || yandex.filters(),
+      body: manualFactPayload(
+        yandex.loadedFilters, yandex.filters(), els.yandexPayEditor, yandex.rows, yandexPayInvalidMessage,
+        parseYandexPayInput,
+      ),
+    }),
+    render(data, loadedFilters) {
+      yandex.rows = data?.rows || [];
+      yandex.editable = data?.editable !== false;
+      // The server owns the date the daily entry starts on; the picker cannot go before it.
+      filterEls.yandexPay.day.min = data?.daily_from || '';
+      els.yandexPayFromHint.hidden = yandex.editable;
+      if (!yandex.editable) els.yandexPayFromHint.textContent = t('dash.yandexPayDailyFrom', { date: formatDate(data?.daily_from) });
+      els.yandexPayMeta.textContent = t('dash.yandexPayDailyMeta', {
+        admins: yandex.rows.length,
+        total: formatMoneyExact(data?.total_value || 0),
+        month: formatMoneyExact(data?.month_total_value || 0),
+      });
+      if (!yandex.editable) els.yandexPayEditor.innerHTML = '';
+      else {
+        els.yandexPayEditor.innerHTML = emptyRows(yandex)
+          ? `<div class="empty compact">${t('dash.noActiveAdministrators')}</div>`
+          : yandexPayDailyTableHtml(yandex.rows, data?.money_visible === true);
+      }
+      yandex.accept(data, loadedFilters);
+    },
+  }, host);
+
+  // ---- Yandex Pay by month (the entries up to the switch to days) ----
+  const monthlyInputs = () => [...els.yandexPayMonthlyEditor.querySelectorAll('input[data-company-id]')];
+  const monthlyRawValues = () => new Map(monthlyInputs().map((input) => [input.dataset.companyId, input.value]));
+  const monthlyDateInputs = () => [...els.yandexPayMonthlyEditor.querySelectorAll('input[data-through-company-id]')];
+  const monthlyRawDates = () => new Map(monthlyDateInputs().map((input) => [
     input.dataset.throughCompanyId,
     input.validity?.badInput ? UNREADABLE_DATE : input.value,
   ]));
 
   // The total is what the reports will count once saved, so it follows the cells while typing.
-  function refreshYandexPayTotal() {
-    els.yandexPayMeta.textContent = t('dash.yandexPayMeta', {
-      branches: yandex.rows.length,
-      total: formatMoneyExact(yandexPayTotal(yandex.rows, yandexRawValues())),
+  function refreshMonthlyTotal() {
+    els.yandexPayMonthlyMeta.textContent = t('dash.yandexPayMeta', {
+      branches: monthly.rows.length,
+      total: formatMoneyExact(yandexPayTotal(monthly.rows, monthlyRawValues())),
     });
   }
 
   // Typing an amount into an empty row proposes the date the server would pick anyway, so the
   // manager sees it before saving; emptying the amount empties the date, as no value has no date.
-  function fillYandexPayDate(amountInput) {
+  function fillMonthlyDate(amountInput) {
     const id = amountInput.dataset.companyId;
-    const dateInput = yandexDateInputs().find((input) => input.dataset.throughCompanyId === id);
+    const dateInput = monthlyDateInputs().find((input) => input.dataset.throughCompanyId === id);
     if (!dateInput || dateInput.validity?.badInput) return;
-    const row = yandex.rows.find((item) => String(item.company_id) === id);
+    const row = monthly.rows.find((item) => String(item.company_id) === id);
     dateInput.value = syncYandexPayDate(amountInput.value, dateInput.value, row?.default_data_through);
   }
 
   // The pair the server holds for a branch is (amount, date); the draft is valid only against that same pair.
-  function yandexDraftRows() {
-    const dateInputs = new Map(yandexDateInputs().map((input) => [input.dataset.throughCompanyId, input]));
-    const rowsById = new Map(yandex.rows.map((row) => [String(row.company_id), row]));
-    return yandexInputs().map((input) => {
+  function monthlyDraftRows() {
+    const dateInputs = new Map(monthlyDateInputs().map((input) => [input.dataset.throughCompanyId, input]));
+    const rowsById = new Map(monthly.rows.map((row) => [String(row.company_id), row]));
+    return monthlyInputs().map((input) => {
       const id = input.dataset.companyId;
       const row = rowsById.get(id);
       return {
@@ -436,32 +525,32 @@ export function createManualEditors({ els, filterEls, host }) {
     });
   }
 
-  function applyYandexDraft(items) {
+  function applyMonthlyDraft(items) {
     const cellsByKey = new Map(items.map((item) => [item.key, item.cells]));
-    yandexInputs().forEach((input) => {
+    monthlyInputs().forEach((input) => {
       const cells = cellsByKey.get(input.dataset.companyId);
       if (cells && typeof cells.value === 'string') input.value = cells.value;
     });
-    yandexDateInputs().forEach((input) => {
+    monthlyDateInputs().forEach((input) => {
       const cells = cellsByKey.get(input.dataset.throughCompanyId);
       if (cells && typeof cells.date === 'string') input.value = cells.date;
     });
-    refreshYandexPayTotal();
+    refreshMonthlyTotal();
   }
 
-  const yandex = createManualEntryEditor({
-    view: 'yandexPayFacts',
-    filter: filterEls.yandexPay,
-    editorEl: els.yandexPayEditor,
-    saveButton: els.yandexPaySave,
+  const monthly = createManualEntryEditor({
+    view: 'yandexPayMonthly',
+    filter: filterEls.yandexPayMonthly,
+    editorEl: els.yandexPayMonthlyEditor,
+    saveButton: els.yandexPayMonthlySave,
     path: '/dashboard/payments/yandex_pay',
-    params: (filters) => ({ month: filters.month, company_id: filters.branch }),
+    params: (filters) => ({ month: filters.month, company_ids: filters.branch }),
     conflictMessageKey: 'dash.yandexPayConflict',
     emptyPeriodRestores: true,
-    draft: { id: 'yandexPayFacts', collect: yandexDraftRows, apply: applyYandexDraft },
+    draft: { id: 'yandexPayMonthly', collect: monthlyDraftRows, apply: applyMonthlyDraft },
     draftSnapshot: () => {
-      const dates = yandexRawDates();
-      return JSON.stringify(yandexInputs().map((input) => [
+      const dates = monthlyRawDates();
+      return JSON.stringify(monthlyInputs().map((input) => [
         input.dataset.companyId,
         yandexPayDraftKey(input.value),
         yandexPayDateKey(dates.get(input.dataset.companyId)),
@@ -469,13 +558,13 @@ export function createManualEditors({ els, filterEls, host }) {
     },
     onInput: (event) => {
       const amount = event.target.closest?.('input[data-company-id]');
-      if (amount) fillYandexPayDate(amount);
-      refreshYandexPayTotal();
+      if (amount) fillMonthlyDate(amount);
+      refreshMonthlyTotal();
     },
     // The month the rows were loaded for, not the picker: it may have moved without a reload.
     precheck: () => {
-      const filters = yandex.loadedFilters || yandex.filters();
-      const built = buildYandexPayItems(yandex.rows, yandexRawValues(), yandexRawDates(), filters.month);
+      const filters = monthly.loadedFilters || monthly.filters();
+      const built = buildYandexPayItems(monthly.rows, monthlyRawValues(), monthlyRawDates(), filters.month);
       if (built.error) {
         host.showError(yandexPayInvalidMessage(built.error, built.row), { apiStatus: 'ready' });
         return null;
@@ -484,29 +573,34 @@ export function createManualEditors({ els, filterEls, host }) {
         filters,
         body: {
           month: filters.month,
-          company_id: filters.branch ? Number(filters.branch) : null,
+          company_ids: numericIds(filters.branch),
           items: built.items,
         },
       };
     },
     render(data, loadedFilters) {
-      yandex.rows = data?.rows || [];
-      yandex.editable = data?.editable !== false;
-      els.yandexPayFutureHint.hidden = yandex.editable;
+      monthly.rows = data?.rows || [];
+      monthly.editable = data?.editable !== false;
+      // A month the daily entry has taken over points to the other tab; a month that has not begun just says so.
+      const replacedByDays = !monthly.editable && Boolean(data?.daily_from)
+        && loadedFilters.month >= data.daily_from.slice(0, 7);
+      els.yandexPayMonthlyFutureHint.hidden = monthly.editable || replacedByDays;
+      els.yandexPayMonthlyDailyHint.hidden = !replacedByDays;
       const monthStart = yandexPayMonthStart(loadedFilters.month);
-      els.yandexPayEditor.innerHTML = emptyRows(yandex)
+      els.yandexPayMonthlyEditor.innerHTML = emptyRows(monthly)
         ? `<div class="empty compact">${t('dash.yandexPayNoBranches')}</div>`
-        : yandexPayTableHtml(yandex.rows, { editable: yandex.editable, monthStart });
-      refreshYandexPayTotal();
-      yandex.accept(data, loadedFilters);
+        : yandexPayMonthlyTableHtml(monthly.rows, { editable: monthly.editable, monthStart });
+      refreshMonthlyTotal();
+      monthly.accept(data, loadedFilters);
     },
   }, host);
 
-  [review, opz, yandex].forEach((editor) => editor.bind());
+  [review, opz, yandex, monthly].forEach((editor) => editor.bind());
   return {
     review,
     opz,
     yandex,
-    byView: { reviewFacts: review, opzFacts: opz, yandexPayFacts: yandex },
+    monthly,
+    byView: { reviewFacts: review, opzFacts: opz, yandexPayFacts: yandex, yandexPayMonthly: monthly },
   };
 }

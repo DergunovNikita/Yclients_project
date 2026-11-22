@@ -22,7 +22,7 @@ export function formatDecimal(value) {
   return Number(value || 0).toLocaleString(intlLocale(), { maximumFractionDigits: 2 });
 }
 
-function formatPercent(value) {
+export function formatPercent(value) {
   if (value === null || value === undefined || value === '') return '—';
   return `${Number(value || 0).toLocaleString(intlLocale(), { maximumFractionDigits: 1 })}%`;
 }

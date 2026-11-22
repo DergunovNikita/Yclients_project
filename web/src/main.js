@@ -96,6 +96,7 @@ import {
 } from './reports/format.js';
 import { canEnterManualFacts, entersManualFactsForSelf } from './manualFactAccess.js';
 import { canViewBranchPayments } from './branchPaymentsAccess.js';
+import { canEnterYandexPay, defaultYandexPayMode, entersYandexPayForSelf } from './yandexPayAccess.js';
 import { formatInputNumber } from './manualFactInput.js';
 import { createManualEditors } from './manualEditors.js';
 import './editorDrafts.css';
@@ -106,7 +107,7 @@ import { openTableSnapshot } from './tableSnapshot.js';
 import { mountLoader, stopLoaderWithRequest } from './loader.js';
 import { bindDraftFlush, createDraftController, fingerprint } from './editorDrafts.js';
 import { formatBranchDateTime } from './timestamps.js';
-import { branchRowTitle, staffOption } from './staffLabel.js';
+import { administratorsOnly, branchRowTitle, staffOption } from './staffLabel.js';
 import {
   canPickLevel,
   chosenLevels,
@@ -203,8 +204,14 @@ const els = {
   opzFactSave: document.getElementById('opz-fact-save'),
   yandexPayEditor: document.getElementById('yandex-pay-editor'),
   yandexPayMeta: document.getElementById('yandex-pay-meta'),
-  yandexPayFutureHint: document.getElementById('yandex-pay-future-hint'),
+  yandexPayFromHint: document.getElementById('yandex-pay-from-hint'),
+  yandexPaySelfHint: document.getElementById('yandex-pay-self-hint'),
   yandexPaySave: document.getElementById('yandex-pay-save'),
+  yandexPayMonthlyEditor: document.getElementById('yandex-pay-monthly-editor'),
+  yandexPayMonthlyMeta: document.getElementById('yandex-pay-monthly-meta'),
+  yandexPayMonthlyFutureHint: document.getElementById('yandex-pay-monthly-future-hint'),
+  yandexPayMonthlyDailyHint: document.getElementById('yandex-pay-monthly-daily-hint'),
+  yandexPayMonthlySave: document.getElementById('yandex-pay-monthly-save'),
   servicesTable: document.getElementById('services-table'),
   extraServicesTable: document.getElementById('extra-services-table'),
   revenueChart: document.getElementById('revenue-chart'),
@@ -218,6 +225,7 @@ const els = {
   reviewFactsView: document.getElementById('review-facts-view'),
   opzFactsView: document.getElementById('opz-facts-view'),
   yandexPayView: document.getElementById('yandex-pay-view'),
+  yandexPayMonthlyView: document.getElementById('yandex-pay-monthly-view'),
   reportsView: document.getElementById('reports-view'),
   viewLinks: [...document.querySelectorAll('[data-view-link]')],
   planSettingsMonth: document.getElementById('plan-settings-month'),
@@ -285,17 +293,25 @@ const filterEls = {
     staff: document.getElementById('opz-fact-staff'),
     load: document.getElementById('opz-fact-load'),
   },
-  // No worker filter: the amount belongs to a branch and a month, not to a person.
   yandexPay: {
-    month: document.getElementById('yandex-pay-month'),
+    day: document.getElementById('yandex-pay-day'),
     branch: document.getElementById('yandex-pay-branch'),
+    staff: document.getElementById('yandex-pay-staff'),
     load: document.getElementById('yandex-pay-load'),
+  },
+  // No worker filter: the monthly amount belongs to a branch and a month, not to a person.
+  yandexPayMonthly: {
+    month: document.getElementById('yandex-pay-monthly-month'),
+    branch: document.getElementById('yandex-pay-monthly-branch'),
+    load: document.getElementById('yandex-pay-monthly-load'),
   },
 };
 
 // Branch, worker and level are multiple selects (empty = all): the change fires when the menu closes, so picking
-// several entries costs one reload. The manual-fact editors keep single selects.
+// several entries costs one reload. The hand-entry editors use them too (their worker list is administrators only).
 const MULTI_SELECT_OPTIONS = { commitOnClose: true, clearable: true };
+// The hand-entry editors are for administrators: their worker list holds no barbers.
+const ADMINISTRATOR_ONLY_FILTERS = () => [filterEls.reviewFacts, filterEls.opzFacts, filterEls.yandexPay];
 const customFilterDropdowns = {};
 Object.values(filterEls).forEach((filter) => {
   customFilterDropdowns[filter.branch.id] = enhanceSelect(filter.branch, {
@@ -304,7 +320,7 @@ Object.values(filterEls).forEach((filter) => {
   });
   if (filter.staff) {
     customFilterDropdowns[filter.staff.id] = enhanceSelect(filter.staff, {
-      placeholder: t('dash.allWorkers'),
+      placeholder: ADMINISTRATOR_ONLY_FILTERS().includes(filter) ? t('dash.allAdministrators') : t('dash.allWorkers'),
       ...MULTI_SELECT_OPTIONS,
     });
   }
@@ -378,6 +394,7 @@ const viewRequestScopes = {
   reviewFacts: createLatestRequestScope(),
   opzFacts: createLatestRequestScope(),
   yandexPayFacts: createLatestRequestScope(),
+  yandexPayMonthly: createLatestRequestScope(),
   branches: createLatestRequestScope(),
   syncStatus: createLatestRequestScope(),
 };
@@ -391,6 +408,7 @@ const viewLoaders = Object.fromEntries(Object.entries({
   reviewFacts: els.reviewFactsView,
   opzFacts: els.opzFactsView,
   yandexPayFacts: els.yandexPayView,
+  yandexPayMonthly: els.yandexPayMonthlyView,
 }).map(([view, viewEl]) => [view, mountLoader(viewEl.querySelector(':scope > .view-loader'), { t })]));
 const HISTORY_POSITION_KEY = 'dashboardPosition';
 let historyPosition = 0;
@@ -498,6 +516,8 @@ function updateFloatingEditorSave() {
     opzFactSaving: manualEditors.opz.saving,
     yandexPayDirty: manualEditors.yandex.dirty,
     yandexPaySaving: manualEditors.yandex.saving,
+    yandexPayMonthlyDirty: manualEditors.monthly.dirty,
+    yandexPayMonthlySaving: manualEditors.monthly.saving,
     isDemo: document.body.classList.contains('demo-mode'),
   });
   els.floatingEditorSave.hidden = !state.visible;
@@ -527,7 +547,8 @@ function dashboardPath(view) {
     serviceManagement: '/#services',
     reviewFacts: '/#review-facts',
     opzFacts: '/#opz-facts',
-    yandexPayFacts: '/#yandex-pay',
+    yandexPayFacts: '/#yandex-pay-daily',
+    yandexPayMonthly: '/#yandex-pay-monthly',
     reports: '/reports',
   };
   return paths[view] || paths.overview;
@@ -604,10 +625,17 @@ const SETTINGS_VIEWS = new Set(['planSettings', 'serviceManagement']);
 // Manual facts are not settings: a staff member enters their own value and the branch
 // manager corrects it, so these two tabs follow the server-side scope instead of the role.
 const MANUAL_FACT_VIEWS = new Set(['reviewFacts', 'opzFacts']);
-// Branch-wide money by payment form: not a settings tab and not a per-person fact, so it
-// has its own server-side flag (`branch_payments_access`) and not even every manual-fact
-// role has it.
-const BRANCH_PAYMENT_VIEWS = new Set(['yandexPayFacts']);
+// Branch-wide money by payment form (the monthly Yandex Pay entry): not a settings tab and not a per-person fact, so
+// it has its own server-side flag (`branch_payments_access`) and not even every manual-fact role has it.
+const BRANCH_PAYMENT_VIEWS = new Set(['yandexPayMonthly']);
+// The daily Yandex Pay entry is per administrator: the server's `yandex_pay_scope` says who enters and for whom.
+const YANDEX_PAY_VIEWS = new Set(['yandexPayFacts']);
+// One «Яндекс Пэй» tab over both editors (by day and the monthly sums before the cutover); a switch inside picks one.
+const YANDEX_PAY_TAB = 'yandexPay';
+const YANDEX_PAY_MODE_VIEWS = { daily: 'yandexPayFacts', monthly: 'yandexPayMonthly' };
+// Hidden by the owner on 22.11.2026 (nobody entered extra OPZ in November): only the interface goes, the editor, its API
+// and the values already entered (they still count in reports) stay.
+const HIDDEN_VIEWS = new Set(['opzFacts']);
 
 function hasSettingsAdminAccess() {
   if (apiKey && !currentUser) return true;
@@ -626,13 +654,36 @@ function hasBranchPaymentsAccess() {
   return canViewBranchPayments(currentUser, manualFactAccessOptions());
 }
 
+function hasYandexPayAccess() {
+  return canEnterYandexPay(currentUser, manualFactAccessOptions());
+}
+
 function canAccessView(view) {
+  if (HIDDEN_VIEWS.has(view)) return false;
+  if (view === YANDEX_PAY_TAB) return canAccessView(defaultYandexPayView());
   if (MANUAL_FACT_VIEWS.has(view)) return hasManualFactAccess();
+  if (YANDEX_PAY_VIEWS.has(view)) return hasYandexPayAccess();
   if (BRANCH_PAYMENT_VIEWS.has(view)) return hasBranchPaymentsAccess();
   return !SETTINGS_VIEWS.has(view) || hasSettingsAdminAccess();
 }
 
+function defaultYandexPayView() {
+  const mode = defaultYandexPayMode({
+    daily: canAccessView(YANDEX_PAY_MODE_VIEWS.daily),
+    monthly: canAccessView(YANDEX_PAY_MODE_VIEWS.monthly),
+    today: inputDateValue(branchToday()),
+    dailyFrom: currentUser?.yandex_pay_daily_from || null,
+  });
+  return YANDEX_PAY_MODE_VIEWS[mode];
+}
+
+function isYandexPayView(view) {
+  return Object.values(YANDEX_PAY_MODE_VIEWS).includes(view);
+}
+
+// The tab, or a Yandex Pay editor this person may not open (an old link), lands on the editor they may.
 function accessibleView(view) {
+  if (view === YANDEX_PAY_TAB || (isYandexPayView(view) && !canAccessView(view))) view = defaultYandexPayView();
   return canAccessView(view) ? view : 'overview';
 }
 
@@ -649,13 +700,20 @@ function applyDashboardPermissions() {
   SETTINGS_VIEWS.forEach((view) => setViewLinksHidden(view, hideSettings));
   els.planSettingsView.hidden = hideSettings;
   els.serviceManagementView.hidden = hideSettings;
-  const hideManualFacts = !hasManualFactAccess();
-  MANUAL_FACT_VIEWS.forEach((view) => setViewLinksHidden(view, hideManualFacts));
-  els.reviewFactsView.hidden = hideManualFacts;
-  els.opzFactsView.hidden = hideManualFacts;
+  MANUAL_FACT_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view)));
+  els.reviewFactsView.hidden = !canAccessView('reviewFacts');
+  els.opzFactsView.hidden = !canAccessView('opzFacts');
   const hideBranchPayments = !hasBranchPaymentsAccess();
   BRANCH_PAYMENT_VIEWS.forEach((view) => setViewLinksHidden(view, hideBranchPayments));
-  els.yandexPayView.hidden = hideBranchPayments;
+  els.yandexPayMonthlyView.hidden = hideBranchPayments;
+  const hideYandexPay = !hasYandexPayAccess();
+  YANDEX_PAY_VIEWS.forEach((view) => setViewLinksHidden(view, hideYandexPay));
+  els.yandexPayView.hidden = hideYandexPay;
+  setViewLinksHidden(YANDEX_PAY_TAB, hideYandexPay && hideBranchPayments);
+  // The switch between the two editors exists only for someone who may open both.
+  document.querySelectorAll('[data-yandex-pay-modes]').forEach((node) => {
+    node.hidden = hideYandexPay || hideBranchPayments;
+  });
   applyManualFactSelfScope();
 }
 
@@ -668,6 +726,10 @@ function applyManualFactSelfScope() {
   });
   els.reviewFactSelfHint.hidden = !selfOnly;
   els.opzFactSelfHint.hidden = !selfOnly;
+  const yandexSelfOnly = entersYandexPayForSelf(currentUser, manualFactAccessOptions());
+  const yandexStaffLabel = filterEls.yandexPay.staff.closest('label');
+  if (yandexStaffLabel) yandexStaffLabel.hidden = yandexSelfOnly;
+  els.yandexPaySelfHint.hidden = !yandexSelfOnly;
 }
 
 function setOverviewSectionHidden(section, hidden) {
@@ -845,7 +907,8 @@ function setManualFactDefaults() {
   const day = inputDateValue(branchToday());
   filterEls.reviewFacts.day.value = day;
   filterEls.opzFacts.day.value = day;
-  filterEls.yandexPay.month.value = monthValue(branchToday());
+  filterEls.yandexPay.day.value = day;
+  filterEls.yandexPayMonthly.month.value = monthValue(branchToday());
   limitManualFactPeriods();
 }
 
@@ -854,7 +917,8 @@ function setManualFactDefaults() {
 function limitManualFactPeriods() {
   filterEls.reviewFacts.day.max = inputDateValue(branchToday());
   filterEls.opzFacts.day.max = inputDateValue(branchToday());
-  filterEls.yandexPay.month.max = monthValue(branchToday());
+  filterEls.yandexPay.day.max = inputDateValue(branchToday());
+  filterEls.yandexPayMonthly.month.max = monthValue(branchToday());
 }
 
 function overviewPresetRange(preset) {
@@ -2683,7 +2747,7 @@ function filterPeriod(filter) {
   return range || { start: '', end: '' };
 }
 
-// A single select (the editors, the services catalogue) lists «all» as its empty option; a multiple one shows it as
+// A single select (the services catalogue) lists «all» as its empty option; a multiple one shows it as
 // the placeholder when nothing is chosen.
 function allOption(select, label) {
   return select.multiple ? '' : `<option value="">${label}</option>`;
@@ -2765,11 +2829,10 @@ async function loadStaff(filter, { force = false } = {}) {
     if (!request.isCurrent()) return 'superseded';
     // Read after the response: a choice made while the list was loading has already reloaded the data.
     const selected = selectedValues(filter.staff);
-    const staffOptions = payload.data || [];
-    const defaultLabel = filter === filterEls.reviewFacts || filter === filterEls.opzFacts
-      ? t('dash.allStaff')
-      : t('dash.allWorkers');
-    filter.staff.innerHTML = allOption(filter.staff, defaultLabel);
+    const staffOptions = ADMINISTRATOR_ONLY_FILTERS().includes(filter)
+      ? administratorsOnly(payload.data)
+      : payload.data || [];
+    filter.staff.innerHTML = '';
     // The branch is named in the label unless exactly one is chosen: the list then spans several.
     const singleBranch = selectedValues(filter.branch).length === 1;
     staffOptions.forEach((staff) => {
@@ -2800,11 +2863,9 @@ async function loadStaff(filter, { force = false } = {}) {
 }
 
 // The list reloads for the chosen branches and the chosen people absent from it drop out of the selection (loadStaff).
-// An editor's single select keeps clearing the person: their rows belong to the branch picked, not to «all».
 async function refreshStaffForBranch(filter, loadView) {
   const branchKey = () => idListParam(selectedValues(filter.branch));
   const expectedBranch = branchKey();
-  if (!filter.staff.multiple) clearSelection(filter.staff);
   const status = await loadStaff(filter, { force: true });
   if (!staffRefreshAllowsDataLoad(status, expectedBranch, branchKey(), filterForView(activeView) === filter)) return;
   await loadView();
@@ -2815,6 +2876,7 @@ function filterForView(view) {
   if (view === 'reviewFacts') return filterEls.reviewFacts;
   if (view === 'opzFacts') return filterEls.opzFacts;
   if (view === 'yandexPayFacts') return filterEls.yandexPay;
+  if (view === 'yandexPayMonthly') return filterEls.yandexPayMonthly;
   return filterEls.overview;
 }
 
@@ -2850,7 +2912,7 @@ async function applyPersonalBranchDefault() {
 }
 
 async function ensureStaffForView(view) {
-  if (view === 'planSettings' || view === 'serviceManagement' || view === 'reports' || view === 'yandexPayFacts') return;
+  if (view === 'planSettings' || view === 'serviceManagement' || view === 'reports' || view === 'yandexPayMonthly') return;
   await loadStaff(filterForView(view));
 }
 
@@ -2907,7 +2969,9 @@ function viewFromLocation() {
   else if (window.location.hash === '#services') view = 'serviceManagement';
   else if (window.location.hash === '#review-facts') view = 'reviewFacts';
   else if (window.location.hash === '#opz-facts') view = 'opzFacts';
-  else if (window.location.hash === '#yandex-pay') view = 'yandexPayFacts';
+  else if (window.location.hash === '#yandex-pay') view = YANDEX_PAY_TAB;
+  else if (window.location.hash === '#yandex-pay-daily') view = 'yandexPayFacts';
+  else if (window.location.hash === '#yandex-pay-monthly') view = 'yandexPayMonthly';
   return accessibleView(view);
 }
 
@@ -2947,11 +3011,12 @@ function setActiveView(view) {
   els.reviewFactsView.classList.toggle('active', view === 'reviewFacts');
   els.opzFactsView.classList.toggle('active', view === 'opzFacts');
   els.yandexPayView.classList.toggle('active', view === 'yandexPayFacts');
-  if (MANUAL_FACT_VIEWS.has(view) || view === 'yandexPayFacts') limitManualFactPeriods();
+  els.yandexPayMonthlyView.classList.toggle('active', view === 'yandexPayMonthly');
+  if (MANUAL_FACT_VIEWS.has(view) || view === 'yandexPayFacts' || view === 'yandexPayMonthly') limitManualFactPeriods();
   els.reportsView.classList.toggle('active', view === 'reports');
   els.shell.classList.toggle('shell--wide', WIDE_VIEWS.has(view));
   els.viewLinks.forEach((link) => {
-    const isActive = link.dataset.viewLink === view;
+    const isActive = link.dataset.viewLink === view || (link.dataset.viewLink === YANDEX_PAY_TAB && isYandexPayView(view));
     link.classList.toggle('active', isActive);
     if (isActive) scrollActiveTabIntoView(link);
   });
@@ -2965,6 +3030,7 @@ function setActiveView(view) {
     reviewFacts: t('dash.reviewFactsSubhead'),
     opzFacts: t('dash.opzFactsSubhead'),
     yandexPayFacts: t('dash.yandexPaySubhead'),
+    yandexPayMonthly: t('dash.yandexPayMonthlySubhead'),
     reports: t('dash.reportsSubhead'),
   };
   els.periodLabel.textContent = labels[view] || labels.overview;
@@ -3415,8 +3481,10 @@ document.addEventListener('click', async (event) => {
 
 els.viewLinks.forEach((link) => {
   link.addEventListener('click', async (event) => {
-    const view = link.dataset.viewLink;
-    if (!view || !shouldHandleSameTabNavigation(event)) return;
+    const requested = link.dataset.viewLink;
+    if (!requested || !shouldHandleSameTabNavigation(event)) return;
+    // The tab opens one of its editors: the URL and history name that editor, not the tab.
+    const view = requested === YANDEX_PAY_TAB ? defaultYandexPayView() : requested;
     event.preventDefault();
     if (!canAccessView(view)) {
       await runDashboardNavigation(async () => {

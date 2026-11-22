@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from plan_config import ALL_MONEY_CODES, default_money_codes_for_role
+from plan_config import ALL_MONEY_CODES, PAYLOAD_MONEY_CODES, default_money_codes_for_role
 
 # Roles scoped to a whole branch rather than to one staff row. The complement is what
 # `AccessContext.staff_id` / `staff_keys` are resolved for, so this decides the manual-fact
@@ -205,10 +205,13 @@ def can_view_money_metric(ctx: AccessContext, code: str) -> bool:
 
 
 def hidden_money_codes(ctx: AccessContext) -> frozenset[str]:
-    """Money metric codes the current principal must not see."""
+    """Hidden money codes that own keys of the Overview, Plan/fact and ratings payloads (see `PAYLOAD_MONEY_CODES`).
+
+    Codes gating something else (`yandex_pay`: editor columns and one report) have their own predicate.
+    """
     if ctx.full_access:
         return frozenset()
-    return ALL_MONEY_CODES - ctx.money_metrics
+    return PAYLOAD_MONEY_CODES - ctx.money_metrics
 
 
 def can_view_financials(ctx: AccessContext) -> bool:
@@ -226,6 +229,17 @@ def can_view_branch_payments(ctx: AccessContext) -> bool:
     never disagree.
     """
     return ctx.full_access or (ctx.role in BRANCH_SCOPE_ROLES and can_view_financials(ctx))
+
+
+def can_view_yandex_pay(ctx: AccessContext) -> bool:
+    """Whether the principal may see the money side of Yandex Pay by shifts (cashless of a shift, share).
+
+    Separate from `can_view_branch_payments`: that one is the branch-level roles with `revenue` open and never
+    admits `admin`, while an administrator enters their own Yandex Pay and the owner may show them (or a manager)
+    the share through the one `yandex_pay` code. `barber` has no default and is not a viewing role at all.
+    One predicate for the report catalog and data, the editor's money columns and branch-wide access to it.
+    """
+    return ctx.full_access or (ctx.role in STAFF_VIEW_ROLES and can_view_money_metric(ctx, 'yandex_pay'))
 
 
 def can_view_report_usage(ctx: AccessContext) -> bool:

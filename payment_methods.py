@@ -25,6 +25,7 @@ from dashboard_service import (
     _attach_manual_fact_authors,
     _month_slices,
     _month_value,
+    _not_mirror_row_clause,
     _plan_month_range,
     branches_not_yet_left,
     factual_branch_date,
@@ -33,13 +34,15 @@ from dashboard_service import (
     fetch_revenue_by_account_type,
     reporting_window_clause,
 )
-from models import METHOD_YANDEX_PAY, ManualPaymentAmount
+from models import METHOD_YANDEX_PAY, ManualPaymentAmount, ManualPaymentDailyAmount
 from portal_audit import log_portal_audit
 from report_payload import MAX_PERIOD_BUCKETS, ReportInputError
 
 MAX_AMOUNT = Decimal(int(dashboard_service.MAX_INPUT_VALUE))
 CENT = Decimal('0.01')
 CONFLICT_DETAIL = 'Value was changed by someone else; reload and try again'
+# From this day Yandex Pay is entered per day and administrator (`yandex_pay_daily`); earlier months stay monthly.
+DAILY_ENTRY_FROM = date(2026, 12, 1)
 REASON_STARTS_MID_MONTH = 'period_starts_mid_month'
 REASON_BEYOND_PERIOD = 'value_beyond_period'
 
@@ -192,7 +195,7 @@ async def fetch_yandex_pay_editor(
     stored = await _stored_amounts(db, month_start, company_ids)
     windows = await fetch_reporting_windows(db, company_ids)
     today = factual_branch_date()
-    editable = month_start <= today.replace(day=1)
+    editable = month_start <= today.replace(day=1) and month_start < DAILY_ENTRY_FROM
     default_through, max_through = entry_dates(month_start, month_end, today)
     by_type = {}
     # A month that has not started has no revenue to check against (and `9999-12` would overflow
@@ -227,6 +230,7 @@ async def fetch_yandex_pay_editor(
         'month': _month_value(month_start),
         'period': {'start': month_start.isoformat(), 'end': month_end.isoformat()},
         'editable': editable,
+        'daily_from': DAILY_ENTRY_FROM.isoformat(),
         'default_data_through': _iso(default_through),
         'max_data_through': _iso(max_through),
         'total_value': round(sum(row['value'] or 0.0 for row in rows if row['counted']), 2),
@@ -261,6 +265,8 @@ async def save_yandex_pay(
     today = factual_branch_date()
     if month_start > today.replace(day=1):
         raise ValueError('month cannot be in the future')
+    if month_start >= DAILY_ENTRY_FROM:
+        raise ValueError(f'Yandex Pay is entered by day from {DAILY_ENTRY_FROM.isoformat()}')
     default_through, _ = entry_dates(month_start, month_end, today)
 
     Entry = tuple[Optional[Decimal], Optional[date]]
@@ -433,6 +439,69 @@ def _unapplied_reason(
     return None, None
 
 
+async def fetch_yandex_pay_daily_entries(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_ids: list[int],
+) -> dict[tuple[int, date, int], Decimal]:
+    """Stored daily sums `{(company, day, staff): amount}` that count: inside the reporting window, no mirror rows.
+
+    Days before `DAILY_ENTRY_FROM` are not part of this table's story and never returned.
+    """
+    start = max(start, DAILY_ENTRY_FROM)
+    if start > end or not company_ids:
+        return {}
+    rows = await db.execute(
+        select(
+            ManualPaymentDailyAmount.company_id,
+            ManualPaymentDailyAmount.day,
+            ManualPaymentDailyAmount.staff_id,
+            ManualPaymentDailyAmount.amount,
+        ).where(
+            ManualPaymentDailyAmount.method_code == METHOD_YANDEX_PAY,
+            ManualPaymentDailyAmount.company_id.in_(company_ids),
+            ManualPaymentDailyAmount.day.between(start, end),
+            reporting_window_clause(ManualPaymentDailyAmount.company_id, ManualPaymentDailyAmount.day),
+            _not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
+        )
+    )
+    return {
+        (int(row.company_id), dashboard_service._coerce_date(row.day), int(row.staff_id)): Decimal(str(row.amount))
+        for row in rows.all()
+    }
+
+
+async def _cashless_days(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_ids: list[int],
+    today: date,
+    factual_at: datetime,
+) -> dict[int, set[date]]:
+    """Per branch, the by-day days that took cashless revenue and are over (today's payments are still arriving).
+
+    The sums come from `fetch_revenue_by_account_type`, the Overview's own builders; a day is the stored payment
+    date cut to a date, the way every report window cuts it.
+    """
+    first, last = max(start, DAILY_ENTRY_FROM), min(end, today - timedelta(days=1))
+    if first > last or not company_ids:
+        return {}
+    by_moment = await fetch_revenue_by_account_type(
+        db, DateRange(first, last), company_ids, factual_at, by_moment=True
+    )
+    sums: dict[tuple[int, date], float] = {}
+    for (branch_id, moment), buckets in by_moment.items():
+        key = (branch_id, dashboard_service._coerce_date(moment))
+        sums[key] = sums.get(key, 0.0) + buckets.get(ACCOUNT_TYPE_BUCKETS[1], 0.0)
+    days: dict[int, set[date]] = {}
+    for (branch_id, day), amount in sums.items():
+        if amount > 0:
+            days.setdefault(branch_id, set()).add(day)
+    return days
+
+
 async def fetch_payment_breakdown(
     db: AsyncSession,
     start: date,
@@ -442,12 +511,14 @@ async def fetch_payment_breakdown(
 ) -> dict[str, Any]:
     """Per-branch revenue split into cash, cashless, Yandex Pay and other accounts.
 
-    A Yandex Pay value covers its month from the 1st through its "data through" day, so it
-    counts into a period only when `start <= 1st of its month` and `end >= data through`.
-    The table decides this per branch, all or nothing (`_unapplied_reason`): a half-covered
-    month has no honest figure, so the branch keeps its whole YClients cashless sum and the
-    reason is reported. `monthly` splits the same numbers by calendar month for the trend
-    chart and decides per month and value, so one cut-off end does not blank the whole line.
+    Months before `DAILY_ENTRY_FROM` carry a monthly Yandex Pay value that covers its month from the 1st through
+    its "data through" day, so it counts into a period only when `start <= 1st of its month` and
+    `end >= data through`. The table decides this per branch, all or nothing (`_unapplied_reason`): a half-covered
+    month has no honest figure, so the branch keeps its whole YClients cashless sum and the reason is reported.
+    From `DAILY_ENTRY_FROM` the figure is the sum of the stored daily rows of the period, which any period
+    boundary cuts cleanly; days with cashless revenue and no row are reported (`yandex_pay_missing_days`).
+    `monthly` splits the same numbers by calendar month for the trend chart and decides per month and value,
+    so one cut-off end does not blank the whole line.
     """
     # Counted before the slices are built: the month axis is bounded like every other time axis of the reports.
     if (end.year - start.year) * 12 + end.month - start.month + 1 > MAX_PERIOD_BUCKETS:
@@ -476,8 +547,9 @@ async def fetch_payment_breakdown(
         for name, amount in buckets.items():
             total[name] += amount
 
+    legacy_months = [month_start for month_start in month_starts if month_start < DAILY_ENTRY_FROM]
     stored: dict[tuple[int, date], tuple[Decimal, date]] = {}
-    if scoped_ids and month_starts:
+    if scoped_ids and legacy_months:
         rows = await db.execute(
             select(
                 ManualPaymentAmount.company_id,
@@ -488,7 +560,7 @@ async def fetch_payment_breakdown(
                 ManualPaymentAmount.method_code == METHOD_YANDEX_PAY,
                 ManualPaymentAmount.company_id.in_(scoped_ids),
                 # A range, not `IN (months)`: a multi-decade period would overflow the bind-parameter limit.
-                ManualPaymentAmount.period_start.between(month_starts[0], month_starts[-1]),
+                ManualPaymentAmount.period_start.between(legacy_months[0], legacy_months[-1]),
                 reporting_window_clause(ManualPaymentAmount.company_id, ManualPaymentAmount.period_end),
             )
         )
@@ -496,10 +568,20 @@ async def fetch_payment_breakdown(
             (int(row.company_id), row.period_start): (Decimal(str(row.amount)), row.data_through)
             for row in rows.all()
         }
+    daily = await fetch_yandex_pay_daily_entries(db, start, end, scoped_ids)
+    daily_by_branch: dict[int, dict[date, Decimal]] = {}
+    for (branch_id, day, _), amount in daily.items():
+        by_day = daily_by_branch.setdefault(branch_id, {})
+        by_day[day] = by_day.get(day, Decimal(0)) + amount
+    cashless_days = await _cashless_days(db, start, end, scoped_ids, today, factual_at)
 
     def window_covers(branch_id: int, month_start: date) -> bool:
         window = windows.get(branch_id)
         return window is None or window.covers(_month_end(month_start))
+
+    def window_covers_day(branch_id: int, day: date) -> bool:
+        window = windows.get(branch_id)
+        return window is None or window.covers(day)
 
     result = []
     for branch in branches:
@@ -509,7 +591,7 @@ async def fetch_payment_breakdown(
         cashless_yclients = buckets.get(ACCOUNT_TYPE_BUCKETS[1], 0.0)
         other = buckets.get(OTHER_ACCOUNT_BUCKET, 0.0)
 
-        covered = [month_start for month_start in month_starts if window_covers(branch_id, month_start)]
+        covered = [month_start for month_start in legacy_months if window_covers(branch_id, month_start)]
         entries = {
             month_start: stored[(branch_id, month_start)]
             for month_start in covered
@@ -518,13 +600,23 @@ async def fetch_payment_breakdown(
         reason, reason_through = _unapplied_reason(start, end, covered, entries)
         yandex_pay: Optional[float] = None
         missing: list[str] = []
+        missing_days: list[str] = []
         through: dict[str, str] = {}
         if reason is None:
             for month_start in covered:
                 # A month that has not started cannot be entered yet, so it is not a gap.
                 if month_start not in entries and month_start <= today.replace(day=1):
                     missing.append(_month_value(month_start))
-            yandex_pay = float(sum(amount for amount, _ in entries.values())) if entries else None
+            entered_days = daily_by_branch.get(branch_id, {})
+            if entries or entered_days:
+                yandex_pay = float(
+                    sum((amount for amount, _ in entries.values()), Decimal(0)) + sum(entered_days.values(), Decimal(0))
+                )
+            missing_days = [
+                day.isoformat()
+                for day in sorted(cashless_days.get(branch_id, ()))
+                if day not in entered_days and window_covers_day(branch_id, day)
+            ]
             through = {_month_value(month_start): entry[1].isoformat() for month_start, entry in entries.items()}
         result.append({
             'company_id': branch_id,
@@ -537,6 +629,7 @@ async def fetch_payment_breakdown(
             'cashless': round(cashless_yclients - (yandex_pay or 0.0), 2) + 0.0,
             'other': round(other, 2),
             'yandex_pay_missing_months': missing,
+            'yandex_pay_missing_days': missing_days,
             'yandex_pay_data_through': through,
             'yandex_pay_applied': reason is None,
             'yandex_pay_unapplied_reason': reason,
@@ -553,11 +646,19 @@ async def fetch_payment_breakdown(
         other = sums[OTHER_ACCOUNT_BUCKET]
         # The same rule as the table's, asked of each value on its own.
         entered = []
-        for branch in branches:
-            entry = stored.get((int(branch['id']), month_start))
-            if entry is not None and start <= month_start and end >= entry[1]:
-                entered.append(entry[0])
-        yandex_pay = float(sum(entered)) if entered else None
+        if month_start >= DAILY_ENTRY_FROM:
+            entered = [
+                amount
+                for branch_days in daily_by_branch.values()
+                for day, amount in branch_days.items()
+                if day.replace(day=1) == month_start
+            ]
+        else:
+            for branch in branches:
+                entry = stored.get((int(branch['id']), month_start))
+                if entry is not None and start <= month_start and end >= entry[1]:
+                    entered.append(entry[0])
+        yandex_pay = float(sum(entered, Decimal(0))) if entered else None
         monthly.append({
             'month': _month_value(month_start),
             'revenue': round(cash + cashless_yclients + other, 2),

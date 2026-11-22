@@ -124,7 +124,7 @@ test('floating save dock follows the active editor dirty and saving state', () =
   });
 });
 
-test('floating save dock follows the Yandex Pay editor', () => {
+test('floating save dock follows the Yandex Pay editors', () => {
   const base = {
     activeView: 'overview',
     planSettingsDirty: false,
@@ -155,6 +155,9 @@ test('floating save dock follows the Yandex Pay editor', () => {
   // Another editor's draft does not light up this tab's dock, and vice versa.
   assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayFacts', opzFactDirty: true }).visible, false);
   assert.equal(editorSaveDockState({ ...base, activeView: 'opzFacts', yandexPayDirty: true }).visible, false);
+  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayFacts', yandexPayMonthlyDirty: true }).visible, false);
+  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayMonthly', yandexPayMonthlyDirty: true }).visible, true);
+  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayMonthly', yandexPayDirty: true }).visible, false);
   assert.equal(editorSaveDockState({
     ...base,
     activeView: 'yandexPayFacts',

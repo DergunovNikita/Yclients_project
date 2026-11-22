@@ -216,6 +216,7 @@ const MONEY_METRIC_LABELS = {
   revenue: () => t('admin.moneyRevenue'),
   avg_check: () => t('admin.moneyAvgCheck'),
   cosmo_sum: () => t('admin.moneyCosmoSum'),
+  yandex_pay: () => t('admin.moneyYandexPay'),
 };
 
 function canManageMetricVisibility() {

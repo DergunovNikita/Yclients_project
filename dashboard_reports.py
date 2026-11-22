@@ -124,6 +124,22 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         staff_filter=False,
     ),
     ReportDefinition(
+        id='yandex_pay_shifts',
+        title='Яндекс Пэй по сменам',
+        description=(
+            'Доля Яндекс Пэй, введённого администратором, в безналичной выручке его смен: по администраторам '
+            'и периодам, с 01.12.2026.'
+        ),
+        group='finance',
+        themes=('выручка', 'смены'),
+        roles=('владельцу', 'администратору'),
+        builder=reports_finance.build_yandex_pay_shifts,
+        # The money here is gated by its own `yandex_pay` code (`YANDEX_PAY_REPORTS`), not by `revenue`.
+        requires_financials=False,
+        granularity=True,
+        compare=True,
+    ),
+    ReportDefinition(
         id='year_over_year',
         title='Сравнение по годам',
         description='Выручка, визиты, средний чек и ОПЗ по годам и по месяцам года к году.',
@@ -381,12 +397,16 @@ def report_requires_financials(report_id: str) -> bool:
 # The demo tenant is seeded, not synced: it holds a few months of activity and no
 # SyncSourceState coverage at all. year_over_year certifies whole years against
 # that coverage, so for demo it can only ever render every metric as unknown.
-DEMO_UNAVAILABLE_REPORTS = frozenset({'year_over_year', REPORT_USAGE_ID})
+DEMO_UNAVAILABLE_REPORTS = frozenset({'year_over_year', 'yandex_pay_shifts', REPORT_USAGE_ID})
 
 
 # Reports that disclose branch-level payment totals; the caller's right to them is
 # `can_view_branch_payments`, which is stricter than the revenue gate.
 BRANCH_PAYMENT_REPORTS = frozenset({'payment_methods'})
+
+# Reports gated by the `yandex_pay` money code (`can_view_yandex_pay`): the administrators' own figures, which
+# the revenue gate neither grants (an administrator has no revenue) nor needs.
+YANDEX_PAY_REPORTS = frozenset({'yandex_pay_shifts'})
 
 
 def fetch_report_registry(
@@ -394,6 +414,7 @@ def fetch_report_registry(
     *,
     hide_financials: bool = False,
     hide_branch_payments: bool = False,
+    hide_yandex_pay: bool = False,
     hide_report_usage: bool = False,
 ) -> list[dict[str, Any]]:
     """Catalog of reports the caller can actually open.
@@ -407,6 +428,7 @@ def fetch_report_registry(
         if not (is_demo and definition.id in DEMO_UNAVAILABLE_REPORTS)
         and not (hide_financials and definition.requires_financials)
         and not (hide_branch_payments and definition.id in BRANCH_PAYMENT_REPORTS)
+        and not (hide_yandex_pay and definition.id in YANDEX_PAY_REPORTS)
         and not (hide_report_usage and definition.id == REPORT_USAGE_ID)
     ]
 

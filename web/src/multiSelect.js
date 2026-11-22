@@ -1,6 +1,6 @@
 // The branch, staff and level filters are `<select multiple>`: a selection is an array of option values, and an empty
 // one means «all». Every read and write of these selects goes through here — a bare `.value` would return only the first
-// chosen option. The helpers also accept a single select (the manual-fact editors keep theirs), whose `''` option is the
+// chosen option. The helpers also accept a single select (the services catalogue keeps its own), whose `''` option is the
 // «all» placeholder and never a choice.
 
 /** Values of the chosen options, in option order; the `''` placeholder is not a choice. */

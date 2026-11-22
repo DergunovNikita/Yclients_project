@@ -5,6 +5,7 @@ from __future__ import annotations
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select
@@ -26,9 +27,11 @@ from dashboard_service import (
     _pct_change,
     _physical_account_condition,
     _source_coverage_status,
+    _staff_in,
     _staff_match,
     business_appointment_condition,
     factual_branch_date,
+    fetch_branches,
     fetch_opz_year_facts,
     fetch_reporting_windows,
     fetch_revenue_daily,
@@ -36,11 +39,19 @@ from dashboard_service import (
     financial_appointment_match_condition,
     reporting_window_clause,
 )
-from models import AccountCatalog, Appointment, FinancialTransaction, SyncSourceState
-from payment_methods import REASON_BEYOND_PERIOD, REASON_STARTS_MID_MONTH, fetch_payment_breakdown
+from models import AccountCatalog, Appointment, FinancialTransaction, Staff, SyncSourceState
+from payment_methods import (
+    DAILY_ENTRY_FROM,
+    REASON_BEYOND_PERIOD,
+    REASON_STARTS_MID_MONTH,
+    fetch_payment_breakdown,
+    fetch_yandex_pay_daily_entries,
+)
 from report_common import (
+    describe_days,
     describe_months,
     format_day,
+    format_rubles,
     month_label,
     percent,
     period_key,
@@ -59,6 +70,7 @@ from report_payload import (
     table,
     without_empty_columns,
 )
+from yandex_pay_daily import fetch_yandex_pay_shift_facts
 
 
 # Goods movements (`goods_transactions_detail`) only fed a units-sold figure the report never showed; the goods
@@ -1052,7 +1064,8 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         'text': (
             'Выручка считается так же, как на Обзоре: услуги завершённых визитов, товары и пополнения. '
             'Кассы делятся по типу счёта YClients; счета без типа попадают в «Прочие кассы». '
-            'Яндекс Пэй вводится вручную за месяц с 1-го числа по дату «данные по» и вычитается из безналичных.'
+            'Яндекс Пэй вычитается из безналичных: до декабря 2026 вводится вручную за месяц с 1-го числа по дату '
+            '«данные по», с 01.12.2026 — администраторами по дням.'
         ),
     })
     unapplied = [branch for branch in branches if not branch['yandex_pay_applied']]
@@ -1088,6 +1101,23 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         base['notes'].append({
             'kind': 'warning',
             'title': 'Яндекс Пэй введён не за все месяцы',
+            'text': '. '.join(phrases),
+        })
+    missing_days = [branch for branch in branches if branch['yandex_pay_missing_days']]
+    if missing_days:
+        # Like the months above: a branch with nothing entered at all is one name, the days are listed where
+        # some were entered and the gap is the news.
+        distinct = {day for branch in missing_days for day in branch['yandex_pay_missing_days']}
+        untouched = [branch['title'] for branch in missing_days if branch['yandex_pay'] is None]
+        gaps = [
+            f"{branch['title']}: {describe_days(branch['yandex_pay_missing_days'], req.end.year)}"
+            for branch in missing_days
+            if branch['yandex_pay'] is not None
+        ]
+        phrases = gaps + ([f"Не введён ни за один день периода: {', '.join(untouched)}"] if untouched else [])
+        base['notes'].append({
+            'kind': 'warning',
+            'title': f'Яндекс Пэй не введён за {len(distinct)} дн.',
             'text': '. '.join(phrases),
         })
     partial_note = _data_through_note(branches, req.end, factual_branch_date(req.factual_at))
@@ -1175,3 +1205,241 @@ def _data_through_note(
             'за дни после даты «данные по» может быть занижена.'
         )
     return {'kind': 'info', 'title': 'Яндекс Пэй внесён не за весь месяц', 'text': text}
+
+
+# --- yandex_pay_shifts ------------------------------------------------------------------------------
+
+
+async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
+    """Each administrator's Yandex Pay against the cashless revenue of the shifts they entered it for.
+
+    The share is entered Yandex Pay of the shift days over the administrator's part of the cashless payments of
+    those days (`yandex_pay_daily`): a shift without an entered sum is "not entered", not zero, so it stays out
+    of the share and is listed. A sum entered for a day without a shift is shown apart and not in the share.
+    """
+    base = req.base
+    first, last = max(req.start, DAILY_ENTRY_FROM), min(req.end, factual_branch_date(req.factual_at))
+    # Built first: an axis over the length limit is a 400, and it should not cost the queries below.
+    axis = period_starts(first, last, req.granularity) if first <= last else []
+    if not axis:
+        base['notes'].append({
+            'kind': 'info',
+            'title': 'Нет данных',
+            'text': f'Яндекс Пэй по сменам считается с {DAILY_ENTRY_FROM:%d.%m.%Y}.',
+        })
+        return base
+    company_ids = req.allowed_company_ids
+    source_status, missing_components = await _source_coverage_status(
+        req.db, first, last, None, None, company_ids_override=company_ids
+    )
+    base['missing_sources'] = sorted(missing_components)
+    if source_status == 'partial':
+        base['source_status'] = 'partial'
+
+    facts = await fetch_yandex_pay_shift_facts(req.db, first, last, company_ids, factual_at=req.factual_at)
+    entries = await fetch_yandex_pay_daily_entries(req.db, first, last, company_ids)
+    selected = req.staff_id
+
+    def chosen(staff_id: int) -> bool:
+        return selected is None or _staff_in(selected, staff_id)
+
+    entered_by_admin: dict[tuple[int, int], dict[date, Decimal]] = defaultdict(dict)
+    for (company_id, day, staff_id), amount in entries.items():
+        if chosen(staff_id):
+            entered_by_admin[(company_id, staff_id)][day] = amount
+    # Today's shift is still running and the sum is entered at its end: without an entry it is not yet a shift.
+    today = factual_branch_date(req.factual_at)
+    shift_days: dict[tuple[int, int], set[date]] = defaultdict(set)
+    for company_id, day, staff_id in facts.shifts:
+        if chosen(staff_id) and (day != today or day in entered_by_admin.get((company_id, staff_id), {})):
+            shift_days[(company_id, staff_id)].add(day)
+    keys = sorted(set(shift_days) | set(entered_by_admin))
+
+    branch_titles = {int(branch['id']): branch['title'] for branch in await fetch_branches(req.db, company_ids, True)}
+    names = {}
+    if keys:
+        staff_ids = {staff for _, staff in keys}
+        staff_rows = await req.db.execute(select(Staff.id, Staff.name).where(Staff.id.in_(staff_ids)))
+        names = {int(row.id): row.name for row in staff_rows.all()}
+
+    # Per branch and period: all entered sums, and the part that stands in the share (sum and its cashless base).
+    entered_all: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    in_share: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    base_in_share: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    rows: list[dict[str, Any]] = []
+    unentered: list[tuple[str, int]] = []
+    off_shift: list[tuple[str, Decimal]] = []
+    for company_id, staff_id in keys:
+        days = shift_days.get((company_id, staff_id), set())
+        entered = entered_by_admin.get((company_id, staff_id), {})
+        counted_days = sorted(day for day in days if day in entered)
+        yandex_pay = sum((entered[day] for day in counted_days), Decimal(0))
+        cashless = sum(facts.base.get((company_id, day, staff_id), 0.0) for day in counted_days)
+        off = sum((amount for day, amount in entered.items() if day not in days), Decimal(0))
+        for day, amount in entered.items():
+            entered_all[company_id][period_key(day, req.granularity)] += amount
+        for day in counted_days:
+            key = period_key(day, req.granularity)
+            in_share[company_id][key] += entered[day]
+            base_in_share[company_id][key] += facts.base.get((company_id, day, staff_id), 0.0)
+        name = names.get(staff_id) or f'#{staff_id}'
+        # Same names recur across branches, and the notes list people without the table's branch column.
+        label = f'{name} ({branch_titles.get(company_id) or company_id})' if len(branch_titles) > 1 else name
+        if len(days) > len(counted_days):
+            unentered.append((label, len(days) - len(counted_days)))
+        if off > 0:
+            off_shift.append((label, off))
+        rows.append({
+            'staff_id': staff_id,
+            'staff_name': name,
+            'company_title': branch_titles.get(company_id),
+            'shifts': len(days),
+            'entered': len(counted_days),
+            'yandex_pay': round(float(yandex_pay), 2),
+            'cashless': round(cashless, 2),
+            'share_pct': percent(float(yandex_pay), cashless, 2),
+            'off_shift': round(float(off), 2),
+        })
+    # The biggest share first; an administrator with no entered shift has none and goes last.
+    rows.sort(key=lambda row: (row['share_pct'] is None, -(row['share_pct'] or 0.0), row['staff_name']))
+
+    def total(field: str) -> float:
+        return sum(row[field] for row in rows)
+
+    total_yp = round(sum(sum(by_period.values(), Decimal(0)) for by_period in entered_all.values()), 2)
+    share_yp = sum(sum(by_period.values(), Decimal(0)) for by_period in in_share.values())
+    share_base = total('cashless')
+    base['cards'] = [
+        card('Яндекс Пэй, ₽', float(total_yp), MONEY_FORMAT),
+        card('Из них на сменах с вводом, ₽', round(float(share_yp), 2), MONEY_FORMAT),
+        card('Безнал за смены с вводом, ₽', round(share_base, 2), MONEY_FORMAT),
+        card('Доля Яндекс Пэй', percent(float(share_yp), share_base, 2), PERCENT_FORMAT),
+        card('Смен с вводом', int(total('entered')), NUMBER_FORMAT),
+        card('Смен без ввода', int(total('shifts') - total('entered')), NUMBER_FORMAT),
+    ]
+
+    def share_of(company_ids_: list[int], key: str) -> float | None:
+        yandex_pay = sum((in_share[company].get(key, Decimal(0)) for company in company_ids_), Decimal(0))
+        cashless = sum(base_in_share[company].get(key, 0.0) for company in company_ids_)
+        return percent(float(yandex_pay), cashless, 2)
+
+    branch_ids = sorted({company for company, _ in keys})
+    periods = [
+        {
+            'period': key,
+            'yandex_pay': round(float(sum((entered_all[c].get(key, Decimal(0)) for c in branch_ids), Decimal(0))), 2),
+            # The part of it that stands in the share, so the share divides numbers shown in its own row.
+            'yandex_pay_in_share': round(
+                float(sum((in_share[c].get(key, Decimal(0)) for c in branch_ids), Decimal(0))), 2
+            ),
+            'cashless': round(sum(base_in_share[c].get(key, 0.0) for c in branch_ids), 2),
+            'share_pct': share_of(branch_ids, key),
+        }
+        for key in axis
+    ]
+    # A series per branch, or one for the whole selection under a staff filter: a branch's share would then
+    # describe the branch while the filter asks about people.
+    series_groups = (
+        [('Выбранные администраторы', branch_ids)]
+        if selected is not None
+        else [(branch_titles.get(company, f'#{company}'), [company]) for company in branch_ids]
+    )
+    base['charts'] = []
+    if keys:
+        base['charts'] = [
+            chart(
+                'share_by_period',
+                'Доля Яндекс Пэй в безналичных за смены',
+                'line',
+                axis,
+                [
+                    {'label': label, 'data': [share_of(group, key) for key in axis], 'format': PERCENT_FORMAT}
+                    for label, group in series_groups
+                ],
+                x_kind='time',
+            ),
+            chart(
+                'amount_by_period',
+                'Яндекс Пэй по периодам',
+                'bar',
+                axis,
+                [{'label': 'Яндекс Пэй', 'data': [row['yandex_pay'] for row in periods], 'format': MONEY_FORMAT}],
+                x_kind='time',
+            ),
+        ]
+    base['tables'] = [
+        table(
+            'by_admin',
+            'Администраторы',
+            [
+                ('staff_name', 'Администратор', TEXT_FORMAT),
+                ('company_title', 'Филиал', TEXT_FORMAT),
+                ('shifts', 'Смен', NUMBER_FORMAT),
+                ('entered', 'Смен с вводом', NUMBER_FORMAT),
+                ('yandex_pay', 'Яндекс Пэй на сменах, ₽', MONEY_FORMAT),
+                ('cashless', 'Безнал за смены с вводом, ₽', MONEY_FORMAT),
+                ('share_pct', 'Доля, %', PERCENT_FORMAT),
+                ('off_shift', 'Ввод без смены, ₽', MONEY_FORMAT),
+            ],
+            rows,
+            row_key='staff_id',
+        ),
+        table(
+            'periods',
+            'По периодам',
+            [
+                ('period', 'Период', TEXT_FORMAT),
+                ('yandex_pay', 'Яндекс Пэй, ₽', MONEY_FORMAT),
+                ('yandex_pay_in_share', 'Из них на сменах с вводом, ₽', MONEY_FORMAT),
+                ('cashless', 'Безнал за смены с вводом, ₽', MONEY_FORMAT),
+                ('share_pct', 'Доля, %', PERCENT_FORMAT),
+            ],
+            periods,
+            row_key='period',
+            x_kind='time',
+        ),
+    ]
+    _add_yandex_pay_shift_notes(base, facts, selected is None, unentered, off_shift)
+    return base
+
+
+def _add_yandex_pay_shift_notes(
+    base: dict[str, Any],
+    facts: Any,
+    whole_branches: bool,
+    unentered: list[tuple[str, int]],
+    off_shift: list[tuple[str, Any]],
+) -> None:
+    notes = base['notes']
+    notes.append({
+        'kind': 'info',
+        'title': 'Методика',
+        'text': (
+            'Каждый безналичный платёж YClients достаётся администраторам, чья смена покрывает время платежа '
+            '(при двух сменах — поровну), иначе администраторам со сменой в день платежа. Доля — Яндекс Пэй, '
+            'введённый администратором за его смены, к его части безналичных за те же смены. Смена без введённой '
+            'суммы в долю не входит («не введено» — не ноль); сумма за день без смены показана отдельно.'
+        ),
+    })
+    if off_shift:
+        notes.append({
+            'kind': 'warning',
+            'title': 'Яндекс Пэй введён за дни без смены',
+            'text': '; '.join(f'{name} — {format_rubles(amount)}' for name, amount in off_shift)
+            + '. Проверьте график смен в YClients.',
+        })
+    if unentered:
+        notes.append({
+            'kind': 'warning',
+            'title': 'Смены без введённого Яндекс Пэй',
+            'text': '; '.join(f'{name} — {count}' for name, count in unentered),
+        })
+    unattributed = round(sum(facts.unattributed.values()), 2)
+    if whole_branches and unattributed:
+        notes.append({
+            'kind': 'info',
+            'title': 'Не распределено',
+            'text': (
+                f'{format_rubles(unattributed)} безналичных: платежи, к которым не нашлось администратора со сменой.'
+            ),
+        })

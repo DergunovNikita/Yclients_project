@@ -91,6 +91,8 @@ test('every route the SPA calls is served with exactly the methods it uses', () 
     ['POST', '/api/dashboard/plan/opz_fact', '/dashboard/plan/opz_fact'],
     ['GET', '/api/dashboard/payments/yandex_pay', '/dashboard/payments/yandex_pay'],
     ['POST', '/api/dashboard/payments/yandex_pay', '/dashboard/payments/yandex_pay'],
+    ['GET', '/api/dashboard/payments/yandex_pay_daily', '/dashboard/payments/yandex_pay_daily'],
+    ['POST', '/api/dashboard/payments/yandex_pay_daily', '/dashboard/payments/yandex_pay_daily'],
     ['GET', '/api/dashboard/branch-order', '/dashboard/branch-order'],
     ['PUT', '/api/dashboard/branch-order', '/dashboard/branch-order'],
     ['PATCH', '/api/dashboard/services', '/dashboard/services'],
@@ -144,7 +146,7 @@ test('every API path hard-coded in web/src is served by the allowlist', () => {
 });
 
 test('nothing destructive rides along with the mutating dashboard routes', () => {
-  for (const path of ['plan/settings', 'plan/reviews_fact', 'plan/opz_fact', 'payments/yandex_pay', 'metric-visibility', 'branch-order']) {
+  for (const path of ['plan/settings', 'plan/reviews_fact', 'plan/opz_fact', 'payments/yandex_pay', 'payments/yandex_pay_daily', 'metric-visibility', 'branch-order']) {
     for (const method of ['DELETE', 'PATCH']) {
       assert.equal(answer(method, `/api/dashboard/${path}`).target, '', `${method} ${path}`);
     }

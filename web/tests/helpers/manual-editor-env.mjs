@@ -1,13 +1,19 @@
 // Fake page the three manual-entry editors run against, plus the scripted conversation both the original
 // main.js code and the extracted module were driven through (the trace of that conversation is the golden file).
-import { FakeEditorContainer, FakeElement, hash } from './fake-dom.mjs';
-
-const EDITORS = ['review', 'opz', 'yandex'];
+import { FakeEditorContainer, FakeElement } from './fake-dom.mjs';
 
 export function makeEnv() {
   const log = [];
   const picker = (id, value = '') => new FakeElement({ id, value });
   const button = (text = '') => new FakeElement({ textContent: text });
+  // A multiple select: nothing chosen is «all». `choose` is what the user does; the editors read it through multiSelect.js.
+  const multi = (id, ids) => {
+    const select = new FakeElement({ id, multiple: true, options: ids.map((value) => ({ value, selected: false })) });
+    select.choose = (values) => select.options.forEach((option) => { option.selected = values.includes(option.value); });
+    return select;
+  };
+  const branchSelect = (id) => multi(id, ['1', '2', '3']);
+  const staffSelect = (id) => multi(id, ['10', '11', '12']);
 
   const els = {
     reviewFactEditor: new FakeEditorContainer(),
@@ -18,25 +24,36 @@ export function makeEnv() {
     opzFactSave: button('Save'),
     yandexPayEditor: new FakeEditorContainer(),
     yandexPayMeta: new FakeElement(),
-    yandexPayFutureHint: new FakeElement({ hidden: true }),
+    yandexPayFromHint: new FakeElement({ hidden: true }),
     yandexPaySave: button('Save'),
+    yandexPayMonthlyEditor: new FakeEditorContainer(),
+    yandexPayMonthlyMeta: new FakeElement(),
+    yandexPayMonthlyFutureHint: new FakeElement({ hidden: true }),
+    yandexPayMonthlyDailyHint: new FakeElement({ hidden: true }),
+    yandexPayMonthlySave: button('Save'),
   };
   const filterEls = {
     reviewFacts: {
       day: picker('review-day', '2026-09-15'),
-      branch: picker('review-branch', ''),
-      staff: picker('review-staff', ''),
+      branch: branchSelect('review-branch'),
+      staff: staffSelect('review-staff'),
       load: button('Refresh'),
     },
     opzFacts: {
       day: picker('opz-day', '2026-09-15'),
-      branch: picker('opz-branch', ''),
-      staff: picker('opz-staff', ''),
+      branch: branchSelect('opz-branch'),
+      staff: staffSelect('opz-staff'),
       load: button('Refresh'),
     },
     yandexPay: {
-      month: picker('yandex-month', '2026-09'),
-      branch: picker('yandex-branch', ''),
+      day: picker('yandex-day', '2026-12-02'),
+      branch: branchSelect('yandex-branch'),
+      staff: staffSelect('yandex-staff'),
+      load: button('Refresh'),
+    },
+    yandexPayMonthly: {
+      month: picker('yandex-monthly-month', '2026-09'),
+      branch: branchSelect('yandex-monthly-branch'),
       load: button('Refresh'),
     },
   };
@@ -127,10 +144,9 @@ export function makeEnv() {
       add: (view) => log.push(['viewsWithData', view]),
     },
     setLoadedApiState: (data, options) => log.push(['setLoadedApiState', data, options]),
-    // The real one clears the staff pick, reloads the list, then runs the view's own load.
+    // The real one reloads the list (people absent from it drop out of the pick), then runs the view's own load.
     refreshStaffForBranch: async (filter, loadView) => {
       log.push(['refreshStaffForBranch', (filter.day || filter.month).id]);
-      filter.staff.value = '';
       await loadView();
     },
     // The period refilter (branch and worker lists) is not part of what the editors do themselves.
@@ -143,35 +159,6 @@ export function makeEnv() {
     },
   };
 
-  const valueOf = (input) => [input.dataset.companyId ?? input.dataset.throughCompanyId, input.dataset.staffId ?? null, input.value];
-  env.snapshot = (label) => {
-    const editor = (container, meta, save, filters, extra = {}) => ({
-      meta: meta.textContent,
-      save: { disabled: save.disabled, text: save.textContent },
-      html: hash(container.innerHTML),
-      inputs: container.parsed.inputs.map((input) => [...valueOf(input), input.disabled]),
-      filters: Object.fromEntries(Object.entries(filters).filter(([key]) => key !== 'load').map(([key, el]) => [key, el.value])),
-      ...extra,
-    });
-    log.push(['snapshot', label, {
-      review: editor(els.reviewFactEditor, els.reviewFactMeta, els.reviewFactSave, filterEls.reviewFacts),
-      opz: editor(els.opzFactEditor, els.opzFactMeta, els.opzFactSave, filterEls.opzFacts, {
-        totals: els.opzFactEditor.parsed.inputs.map((input) => input.row?.totalCell?.textContent ?? null),
-      }),
-      yandex: editor(els.yandexPayEditor, els.yandexPayMeta, els.yandexPaySave, filterEls.yandexPay, {
-        futureHintHidden: els.yandexPayFutureHint.hidden,
-      }),
-      state: plain(env.probe()),
-    }]);
-  };
-  // The first render of each editor is also kept readable, so a drift in markup can be read off the diff.
-  env.markup = () => ({
-    review: els.reviewFactEditor.innerHTML,
-    opz: els.opzFactEditor.innerHTML,
-    yandex: els.yandexPayEditor.innerHTML,
-  });
-
-  env.names = EDITORS;
   return env;
 }
 
@@ -211,9 +198,50 @@ export const OPZ_ROWS = {
   },
 };
 
-export const YANDEX_ROWS = {
+export const DAILY_ROWS = {
+  data: {
+    day: '2026-12-02',
+    month: '2026-12',
+    daily_from: '2026-12-01',
+    editable: true,
+    money_visible: true,
+    total_value: 2000.25,
+    month_total_value: 5000.25,
+    rows: [
+      {
+        company_id: 1, company_title: 'Alpha', staff_id: 10, staff_name: 'Ann', is_active: true, counted: true,
+        on_shift: true, value: 2000.25, month_value: 5000.25, cashless_shift: 8000, share_pct: 25,
+        updated_by_name: 'Bob', updated_at: '2026-12-02T10:00:00',
+      },
+      {
+        company_id: 1, company_title: 'Alpha', staff_id: 11, staff_name: 'Cy', is_active: false, counted: true,
+        on_shift: false, value: null, month_value: 0, cashless_shift: 0, share_pct: null,
+      },
+      {
+        company_id: 2, company_title: 'Beta', staff_id: 12, staff_name: 'Di', is_active: true, counted: true,
+        on_shift: true, value: 0, month_value: 0, cashless_shift: 1200, share_pct: 0,
+      },
+    ],
+  },
+};
+
+// The same day for a role that may not see the money: the server leaves the money keys out.
+export const DAILY_ROWS_NO_MONEY = {
+  data: {
+    ...DAILY_ROWS.data,
+    money_visible: false,
+    rows: DAILY_ROWS.data.rows.map(({ cashless_shift: _c, share_pct: _s, ...row }) => row),
+  },
+};
+
+export const DAILY_BEFORE_START = {
+  data: { day: '2026-11-20', month: '2026-11', daily_from: '2026-12-01', editable: false, money_visible: true, rows: [] },
+};
+
+export const MONTHLY_ROWS = {
   data: {
     editable: true,
+    daily_from: '2026-12-01',
     rows: [
       {
         company_id: 1, company_title: 'Alpha', cashless_yclients: 120000.5, value: 2000.25, data_through: '2026-09-10',
@@ -228,4 +256,4 @@ export const YANDEX_ROWS = {
   },
 };
 
-export const YANDEX_FUTURE = { data: { editable: false, rows: YANDEX_ROWS.data.rows } };
+export const MONTHLY_FUTURE = { data: { editable: false, daily_from: '2026-12-01', rows: MONTHLY_ROWS.data.rows } };

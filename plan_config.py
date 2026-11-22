@@ -48,9 +48,16 @@ MONEY_METRICS: tuple[dict[str, Any], ...] = (
         'plan': ('cosmo_sum', 'cosmo_price'),
         'leaderboard': ('cosmo_barber', 'cosmo_admin'),
     },
+    # Gates the by-day Yandex Pay editor columns and the shift report; no summary/plan/ratings key carries it.
+    {'code': 'yandex_pay', 'label': 'Яндекс Пэй', 'summary': (), 'plan': (), 'leaderboard': ()},
 )
 
 ALL_MONEY_CODES: frozenset[str] = frozenset(metric['code'] for metric in MONEY_METRICS)
+# Codes that own keys of the Overview / Plan-fact / ratings payloads. Only these decide `financials_hidden` there:
+# a code with no key in them (`yandex_pay`) missing from a role's list would otherwise hide revenue it never governed.
+PAYLOAD_MONEY_CODES: frozenset[str] = frozenset(
+    metric['code'] for metric in MONEY_METRICS if metric['summary'] or metric['plan'] or metric['leaderboard']
+)
 
 # Absolute-currency fields living inside the `average_check` summary block. The block as a
 # whole is governed by `avg_check`, but these four are the branch's income, so they follow

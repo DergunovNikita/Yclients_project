@@ -3,10 +3,12 @@
 // markup, request body, what a typed cell means — arrives as `config`; the page's own services arrive as `host`.
 import { changedRows, decideDraftRestore } from './editorDrafts.js';
 import { t } from './i18n.js';
+import { idListParam, parseIdList, selectedValues, setSelectedValues } from './multiSelect.js';
 
 /**
  * @param config.view         view name for request scoping and `viewsWithData`
- * @param config.filter       the pickers: `{ <periodField>, branch, load }` plus `staff` where the editor has one
+ * @param config.filter       the pickers: `{ <periodField>, branch, load }` plus `staff` where the editor has one;
+ *                            branch and staff are multiple selects, their loaded scope is a comma-separated id list
  * @param config.periodField  name of the period picker in `filter` and in the filter scope: `'month'` (default) or `'day'`
  * @param config.editorEl     container whose `input` events mark the draft dirty
  * @param config.saveButton   inline save button
@@ -45,15 +47,15 @@ export function createManualEntryEditor(config, host) {
   // The pickers as they read now, as opposed to `loadedFilters`: what the rows were fetched or saved for.
   editor.filters = () => ({
     [field]: filter[field].value,
-    branch: filter.branch.value,
-    ...(filter.staff ? { staff: filter.staff.value } : {}),
+    branch: idListParam(selectedValues(filter.branch)),
+    ...(filter.staff ? { staff: idListParam(selectedValues(filter.staff)) } : {}),
   });
 
   editor.restoreFilters = () => {
     if (!editor.loadedFilters) return;
     filter[field].value = editor.loadedFilters[field];
-    filter.branch.value = editor.loadedFilters.branch;
-    if (filter.staff) filter.staff.value = editor.loadedFilters.staff;
+    setSelectedValues(filter.branch, parseIdList(editor.loadedFilters.branch));
+    if (filter.staff) setSelectedValues(filter.staff, parseIdList(editor.loadedFilters.staff));
     host.filterDropdowns[filter.branch.id]?.refresh();
     if (filter.staff) host.filterDropdowns[filter.staff.id]?.refresh();
   };
@@ -221,9 +223,9 @@ export function createManualEntryEditor(config, host) {
       });
     });
     filter.branch.addEventListener('change', async () => {
-      const requestedBranch = filter.branch.value;
+      const requestedBranch = selectedValues(filter.branch);
       await guarded(async () => {
-        filter.branch.value = requestedBranch;
+        setSelectedValues(filter.branch, requestedBranch);
         host.filterDropdowns[filter.branch.id]?.refresh();
         if (filter.staff) await host.refreshStaffForBranch(filter, () => editor.load());
         else await editor.load();
@@ -231,9 +233,9 @@ export function createManualEntryEditor(config, host) {
     });
     if (filter.staff) {
       filter.staff.addEventListener('change', async () => {
-        const requestedStaff = filter.staff.value;
+        const requestedStaff = selectedValues(filter.staff);
         await guarded(async () => {
-          filter.staff.value = requestedStaff;
+          setSelectedValues(filter.staff, requestedStaff);
           host.filterDropdowns[filter.staff.id]?.refresh();
           await editor.load();
         });

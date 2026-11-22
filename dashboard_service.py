@@ -1558,6 +1558,7 @@ async def fetch_revenue_by_account_type(
     company_ids: list[int],
     factual_at: Optional[datetime],
     by_month: bool = False,
+    by_moment: bool = False,
 ) -> dict[Any, dict[str, float]]:
     """Overview revenue split by the type of the account it was paid into, per branch.
 
@@ -1569,18 +1570,28 @@ async def fetch_revenue_by_account_type(
     With `by_month` the keys become `(company_id, first day of the payment month)`. Every row
     is windowed by its payment date alone (the visit date only meets the reporting window), so
     the months partition the period and add up to the unsplit buckets exactly.
+
+    With `by_moment` the keys become `(company_id, payment moment)`: the stored, naive-UTC
+    `FinancialTransaction.date` as is, for callers that attribute single payments (Yandex Pay shifts).
     """
     buckets: dict[Any, dict[str, float]] = {}
-    month_exprs = (
-        (extract('year', FinancialTransaction.date), extract('month', FinancialTransaction.date)) if by_month else ()
+    if by_month:
+        month_exprs = (extract('year', FinancialTransaction.date), extract('month', FinancialTransaction.date))
+    elif by_moment:
+        month_exprs = (FinancialTransaction.date,)
+    else:
+        month_exprs = ()
+    month_columns = tuple(
+        expr.label(name) for expr, name in zip(month_exprs, ('pay_year', 'pay_month') if by_month else ('pay_moment',))
     )
-    month_columns = tuple(expr.label(name) for expr, name in zip(month_exprs, ('pay_year', 'pay_month')))
 
     def add(row: Any, amount: Any) -> None:
         bucket = ACCOUNT_TYPE_BUCKETS.get(row.account_type, OTHER_ACCOUNT_BUCKET)
         key: Any = int(row.company_id)
         if by_month:
             key = (key, date(int(row.pay_year), int(row.pay_month), 1))
+        elif by_moment:
+            key = (key, row.pay_moment)
         branch = buckets.setdefault(key, {name: 0.0 for name in (*ACCOUNT_TYPE_BUCKETS.values(), OTHER_ACCOUNT_BUCKET)})
         branch[bucket] += float(amount or 0)
 
@@ -4555,6 +4566,7 @@ def _drop_role_period_caches(db: AsyncSession) -> None:
     db.info.pop('administrator_role_periods', None)
     db.info.pop('staff_role_periods', None)
     db.info.pop('staff_opz_segments', None)
+    db.info.pop('current_month_administrator_keys', None)
 
 
 async def _staff_role_periods_by_company(
@@ -8187,8 +8199,8 @@ def _manual_month_bounds(day: date) -> tuple[date, date]:
     return date(day.year, day.month, 1), date(day.year, day.month, monthrange(day.year, day.month)[1])
 
 
-def _not_mirror_row_clause() -> Any:
-    return ~exists(select(1).where(Staff.id == ManualFactMetric.staff_id, ~_counts_as_staff()))
+def _not_mirror_row_clause(staff_column: Any = ManualFactMetric.staff_id) -> Any:
+    return ~exists(select(1).where(Staff.id == staff_column, ~_counts_as_staff()))
 
 
 async def _stored_manual_facts(
@@ -8267,6 +8279,34 @@ async def _manual_month_values(
     return daily, legacy
 
 
+async def current_month_administrator_keys(
+    db: AsyncSession,
+    staff_keys: Collection[tuple[int, int]],
+) -> frozenset[tuple[int, int]]:
+    """Of these `(company, staff)` rows, the ones that are administrators in the current month.
+
+    `/auth/me` asks it for both the manual-fact tabs and the by-day Yandex Pay tab on every focus: one answer per
+    request (the roles do not change under a read-only session).
+    """
+    owned = frozenset(staff_keys)
+    month_start, month_end = _plan_month_range(_month_value(factual_branch_date()))
+    cache: dict[Any, Any] = db.info.setdefault('current_month_administrator_keys', {})
+    cached = cache.get((month_start, owned))
+    if cached is not None:
+        return cached
+    admin_ids_by_company = await _admin_staff_ids_by_company(
+        db, month_start, month_end, sorted({company_id for company_id, _ in owned})
+    )
+    keys = frozenset(
+        key
+        for company_id, staff_ids in admin_ids_by_company.items()
+        for staff_id in staff_ids
+        if (key := (company_id, staff_id)) in owned
+    )
+    cache[(month_start, owned)] = keys
+    return keys
+
+
 async def manual_fact_entry_keys(
     db: AsyncSession,
     staff_keys: Collection[tuple[int, int]],
@@ -8282,15 +8322,7 @@ async def manual_fact_entry_keys(
     # One answer for both editors: a leftover value of either metric keeps the tabs open,
     # and the tab that has nothing to show renders its own empty state.
     owned = frozenset(staff_keys)
-    month_start, month_end = _plan_month_range(_month_value(factual_branch_date()))
-    admin_ids_by_company = await _admin_staff_ids_by_company(
-        db, month_start, month_end, sorted({company_id for company_id, _ in owned})
-    )
-    editable = {
-        (company_id, staff_id)
-        for company_id, staff_ids in admin_ids_by_company.items()
-        for staff_id in staff_ids
-    }
+    editable = set(await current_month_administrator_keys(db, owned))
     # A value left behind by someone who stopped being an administrator keeps their tabs open.
     # Deliberately unbounded by month and metric, unlike the `stored` lookup in
     # `_write_manual_facts`: this one only answers whether there is anything to enter at all, and
@@ -8354,7 +8386,7 @@ async def _fetch_manual_facts(
     day: str,
     metric_code: str,
     company_id: Optional[int] = None,
-    staff_id: Optional[int] = None,
+    staff_id: Optional[StaffSelection] = None,
     allowed_company_ids: Optional[list[int]] = None,
     force_allowed: bool = False,
     allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
@@ -8402,7 +8434,7 @@ async def _fetch_manual_facts(
         for staff in staff_ids
     } | set(stored)
     if staff_id is not None:
-        keys = {key for key in keys if key[1] == int(staff_id)}
+        keys = {key for key in keys if _staff_in(staff_id, key[1])}
     if allowed_staff_keys is not None:
         keys &= allowed_staff_keys
     if not keys:
@@ -8463,7 +8495,7 @@ async def fetch_manual_review_facts(
     db: AsyncSession,
     day: str,
     company_id: Optional[int] = None,
-    staff_id: Optional[int] = None,
+    staff_id: Optional[StaffSelection] = None,
     allowed_company_ids: Optional[list[int]] = None,
     force_allowed: bool = False,
     allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
@@ -8535,7 +8567,7 @@ async def fetch_manual_opz_facts(
     db: AsyncSession,
     day: str,
     company_id: Optional[int] = None,
-    staff_id: Optional[int] = None,
+    staff_id: Optional[StaffSelection] = None,
     allowed_company_ids: Optional[list[int]] = None,
     force_allowed: bool = False,
     allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
@@ -8636,7 +8668,7 @@ async def _write_manual_facts(
     day: str,
     metric_code: str,
     company_id: Optional[int],
-    staff_id: Optional[int],
+    staff_id: Optional[StaffSelection],
     items: list[dict[str, Any]],
     allowed_company_ids: Optional[list[int]] = None,
     force_allowed: bool = False,
@@ -8662,7 +8694,6 @@ async def _write_manual_facts(
     target = _parse_manual_day(day)
     month_start, _ = _manual_month_bounds(target)
     scoped_company_id = int(company_id) if company_id is not None else None
-    scoped_staff_id = int(staff_id) if staff_id is not None else None
     normalized_items: dict[tuple[int, int], tuple[float | None, float | None]] = {}
     unversioned: set[tuple[int, int]] = set()
     for item in items:
@@ -8673,8 +8704,8 @@ async def _write_manual_facts(
             raise ValueError('company_id and staff_id are required for every row') from None
         if scoped_company_id is not None and item_company_id != scoped_company_id:
             raise ValueError(f'staff {item_staff_id} does not belong to selected company {scoped_company_id}')
-        if scoped_staff_id is not None and item_staff_id != scoped_staff_id:
-            raise ValueError(f'staff {item_staff_id} does not match selected staff {scoped_staff_id}')
+        if staff_id is not None and not _staff_in(staff_id, item_staff_id):
+            raise ValueError(f'staff {item_staff_id} is not among the selected staff')
         if (item_company_id, item_staff_id) in normalized_items:
             raise ValueError(f'duplicate row for staff {item_staff_id} in company {item_company_id}')
         normalized_items[(item_company_id, item_staff_id)] = (
@@ -8841,7 +8872,7 @@ async def save_manual_facts(
     day: str,
     metric_code: str,
     company_id: Optional[int],
-    staff_id: Optional[int],
+    staff_id: Optional[StaffSelection],
     items: list[dict[str, Any]],
     allowed_company_ids: Optional[list[int]] = None,
     force_allowed: bool = False,
@@ -8869,7 +8900,7 @@ async def save_manual_facts(
         db,
         day,
         int(company_id) if company_id is not None else None,
-        int(staff_id) if staff_id is not None else None,
+        staff_id,
         allowed_company_ids=allowed_company_ids,
         force_allowed=force_allowed,
         allowed_staff_keys=allowed_staff_keys,
