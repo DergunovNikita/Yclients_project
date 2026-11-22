@@ -179,12 +179,21 @@ async def demo_like_branch(async_session, owner_headers):
     [{'company_id': -3}, {'company_ids': '-3'}, {'company_ids': '1,-3'}, {'company_id': -3, 'staff_ids': '-24'}],
 )
 async def test_negative_ids_of_the_demo_tenant_pass_validation(async_session, owner_headers, demo_like_branch, params):
-    bundle = await _call(async_session, 'GET', '/dashboard/bundle', owner_headers, params={**DAYS, **params})
-    plan = await _call(async_session, 'GET', '/dashboard/widget/plan_fact', owner_headers, params={**DAYS, **params})
-
+    endpoints = [
+        ('/dashboard/bundle', DAYS),
+        ('/dashboard/widget/plan_fact', DAYS),
+        ('/dashboard/reports/data', {**DAYS, 'report_id': 'bookings_dynamics'}),
+    ]
+    if 'staff_ids' not in params:
+        # The staff list takes the branch filter only; the SPA asks it first after a branch is picked.
+        endpoints.append(('/dashboard/staff', DAYS))
     # A staff id that does not exist is the handler's 400 (`unknown staff_id`), not a validation refusal.
     expected = 400 if 'staff_ids' in params else 200
-    assert (bundle.status_code, plan.status_code) == (expected, expected)
+    for url, base in endpoints:
+        response = await _call(async_session, 'GET', url, owner_headers, params={**base, **params})
+        assert response.status_code == expected, (url, response.text)
+        if expected == 400:
+            assert 'unknown staff_id' in response.json()['detail'], url
 
 
 @pytest.mark.asyncio

@@ -43,6 +43,9 @@ test('a list travels as one comma-separated param and parses back', () => {
   assert.equal(idListParam(['1', '2', '1']), '1,2');
   assert.equal(idListParam([]), '');
   assert.deepEqual(parseIdList('1, 2,,2'), ['1', '2']);
+  // The demo tenant's branches and staff have negative ids; a link carrying them must keep them.
+  assert.deepEqual(parseIdList('-1, -2,,-1'), ['-1', '-2']);
+  assert.equal(idListParam(['-1', '-3']), '-1,-3');
   assert.deepEqual(parseIdList(''), []);
   assert.deepEqual(parseIdList(null), []);
 });
