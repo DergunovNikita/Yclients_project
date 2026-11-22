@@ -21,6 +21,7 @@ import reports_services
 import reports_team
 from dashboard_service import DateRange, StaffSelection, _appointment_company_ids
 from models import Company, Staff
+from payment_methods import DAILY_ENTRY_FROM
 from report_payload import ReportInputError, ReportRequest
 
 REPORT_GRANULARITIES = {'day', 'week', 'month'}
@@ -128,7 +129,7 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         title='Яндекс Пэй по сменам',
         description=(
             'Доля Яндекс Пэй, введённого администратором, в безналичной выручке его смен: по администраторам '
-            'и периодам, с 01.12.2026.'
+            f'и периодам, с {DAILY_ENTRY_FROM:%d.%m.%Y}.'
         ),
         group='finance',
         themes=('выручка', 'смены'),

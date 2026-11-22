@@ -42,7 +42,7 @@ MAX_AMOUNT = Decimal(int(dashboard_service.MAX_INPUT_VALUE))
 CENT = Decimal('0.01')
 CONFLICT_DETAIL = 'Value was changed by someone else; reload and try again'
 # From this day Yandex Pay is entered per day and administrator (`yandex_pay_daily`); earlier months stay monthly.
-DAILY_ENTRY_FROM = date(2026, 12, 1)
+DAILY_ENTRY_FROM = date(2026, 11, 1)
 REASON_STARTS_MID_MONTH = 'period_starts_mid_month'
 REASON_BEYOND_PERIOD = 'value_beyond_period'
 
@@ -199,8 +199,8 @@ async def fetch_yandex_pay_editor(
     default_through, max_through = entry_dates(month_start, month_end, today)
     by_type = {}
     # A month that has not started has no revenue to check against (and `9999-12` would overflow
-    # the day window).
-    if company_ids and editable:
+    # the day window); a started month closed by the daily entry still shows its real cashless sum.
+    if company_ids and month_start <= today.replace(day=1):
         by_type = await fetch_revenue_by_account_type(
             db, DateRange(month_start, month_end), company_ids, dashboard_service.factual_now()
         )
@@ -220,8 +220,9 @@ async def fetch_yandex_pay_editor(
             'default_data_through': _iso(default_through),
             'max_data_through': _iso(max_through),
             'cashless_yclients': _money(by_type.get(branch_id, {}).get(ACCOUNT_TYPE_BUCKETS[1], 0.0)),
-            # Same anchor as the report cut: the stored row is judged by its period_end.
-            'counted': window is None or window.covers(month_end),
+            # Same anchor as the report cut: the stored row is judged by its period_end. A month entered by day
+            # counts only its daily rows, so a monthly total left in it (November 2026 had some) counts nowhere.
+            'counted': month_start < DAILY_ENTRY_FROM and (window is None or window.covers(month_end)),
             'updated_at': item.updated_at.isoformat() if item is not None and item.updated_at else None,
             'updated_by': item.updated_by_user_id if item is not None else None,
         })

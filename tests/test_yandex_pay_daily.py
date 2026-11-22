@@ -195,7 +195,7 @@ async def test_a_shift_across_midnight_covers_a_payment_after_local_midnight(see
 
 @pytest.mark.asyncio
 async def test_days_before_daily_entry_are_not_distributed(seeded):
-    last_monthly_day = date(2026, 11, 30)
+    last_monthly_day = date(2026, 10, 31)
     seeded.add_all([_pay(1, 9, 100.0, day=last_monthly_day), _shift(ADMIN_A, 10, 22, day=last_monthly_day)])
     await seeded.commit()
 
@@ -337,11 +337,12 @@ async def test_days_outside_the_entry_range(client, seeded):
     assert 'day' in future.json()['detail']
     assert (await _save(client, [_item(ADMIN_A, 1.0)], day=date(2026, 12, 16))).status_code == 400
 
-    old = await _get(client, day=date(2026, 11, 30))
+    old = await _get(client, day=date(2026, 10, 31))
     assert (old['editable'], old['rows']) == (False, [])
-    refused = await _save(client, [_item(ADMIN_A, 1.0)], day=date(2026, 11, 30))
+    refused = await _save(client, [_item(ADMIN_A, 1.0)], day=date(2026, 10, 31))
     assert refused.status_code == 400
     assert await _stored(seeded) == []
+    assert (await _get(client, day=date(2026, 11, 1)))['editable'] is True
 
 
 @pytest.mark.asyncio
@@ -475,23 +476,35 @@ async def test_a_shift_outside_the_reporting_window_is_not_a_shift(seeded):
 
 
 @pytest.mark.asyncio
-async def test_the_monthly_editor_closes_from_the_daily_cutover_and_keeps_november(client, seeded):
+async def test_the_monthly_editor_closes_from_the_daily_cutover_and_keeps_october(client, seeded):
     monthly = '/dashboard/payments/yandex_pay'
-    december = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-12'})
-    assert december.json()['data']['editable'] is False
-    assert december.json()['data']['daily_from'] == DAILY_ENTRY_FROM.isoformat()
+    seeded.add_all([
+        ManualPaymentAmount(
+            period_start=date(2026, 11, 1), period_end=date(2026, 11, 30), company_id=1, method_code='yandex_pay',
+            amount=700, data_through=date(2026, 11, 17), source='dashboard', updated_at=FROZEN_NOW,
+        ),
+        _pay(10, 9, 5000.0, day=date(2026, 11, 10)),
+    ])
+    await seeded.commit()
+    november = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-11'})
+    assert november.json()['data']['editable'] is False
+    # A total typed before November went by day is still shown, marked as counting nowhere, next to the real cashless.
+    [stored] = [row for row in november.json()['data']['rows'] if row['company_id'] == 1]
+    assert (stored['value'], stored['counted'], stored['cashless_yclients']) == (700.0, False, 5000.0)
+    assert november.json()['data']['total_value'] == 0
+    assert november.json()['data']['daily_from'] == DAILY_ENTRY_FROM.isoformat()
     refused = await client.post(
-        monthly, headers=_auth('owner'), json={'month': '2026-12', 'items': [{'company_id': 1, 'value': 5}]}
+        monthly, headers=_auth('owner'), json={'month': '2026-11', 'items': [{'company_id': 1, 'value': 5}]}
     )
     assert refused.status_code == 400
 
-    november = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-11'})
-    assert november.json()['data']['editable'] is True
+    october = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-10'})
+    assert october.json()['data']['editable'] is True
     saved = await client.post(
-        monthly, headers=_auth('owner'), json={'month': '2026-11', 'items': [{'company_id': 1, 'value': 5}]}
+        monthly, headers=_auth('owner'), json={'month': '2026-10', 'items': [{'company_id': 1, 'value': 5}]}
     )
     assert saved.status_code == 200
-    assert await seeded.scalar(select(func.count()).select_from(ManualPaymentAmount)) == 1
+    assert await seeded.scalar(select(func.count()).select_from(ManualPaymentAmount)) == 2
 
 
 @pytest.mark.asyncio
@@ -583,32 +596,38 @@ async def test_a_branch_with_no_rows_at_all_has_no_figure_not_zero(seeded):
 async def test_a_period_across_the_cutover_adds_the_monthly_total_and_the_daily_rows(seeded):
     await _december(seeded)
     seeded.add_all([
-        _pay(10, 9, 5000.0, day=date(2026, 11, 10)),
+        _pay(10, 9, 5000.0, day=date(2026, 10, 10)),
+        ManualPaymentAmount(
+            period_start=date(2026, 10, 1), period_end=date(2026, 10, 31), company_id=1, method_code='yandex_pay',
+            amount=1000, data_through=date(2026, 10, 31), source='dashboard', updated_at=FROZEN_NOW,
+        ),
+        # A monthly total of a by-day month counts nowhere: November is entered by day.
         ManualPaymentAmount(
             period_start=date(2026, 11, 1), period_end=date(2026, 11, 30), company_id=1, method_code='yandex_pay',
-            amount=1000, data_through=date(2026, 11, 30), source='dashboard', updated_at=FROZEN_NOW,
+            amount=700, data_through=date(2026, 11, 17), source='dashboard', updated_at=FROZEN_NOW,
         ),
+        _entry(date(2026, 11, 18), ADMIN_A, 3),
     ])
     await seeded.commit()
 
-    month, branch = await _breakdown(seeded, date(2026, 11, 1), date(2026, 12, 31))
+    month, branch = await _breakdown(seeded, date(2026, 10, 1), date(2026, 12, 31))
 
-    assert branch['yandex_pay'] == 1035.0
+    assert branch['yandex_pay'] == 1038.0
     assert branch['yandex_pay_missing_months'] == []
     assert [(row['month'], row['yandex_pay']) for row in month['monthly']] == [
-        ('2026-11', 1000.0), ('2026-12', 35.0),
+        ('2026-10', 1000.0), ('2026-11', 3.0), ('2026-12', 35.0),
     ]
 
 
 @pytest.mark.asyncio
 async def test_a_legacy_month_that_blocks_the_branch_takes_the_daily_rows_down_with_it(seeded):
     await _december(seeded)
-    seeded.add(_pay(10, 9, 5000.0, day=date(2026, 11, 20)))
+    seeded.add(_pay(10, 9, 5000.0, day=date(2026, 10, 20)))
     await seeded.commit()
 
-    month, branch = await _breakdown(seeded, date(2026, 11, 15), date(2026, 12, 31))
+    month, branch = await _breakdown(seeded, date(2026, 10, 15), date(2026, 12, 31))
 
-    # All or nothing, as before the cutover: the period starts mid-November, which has no honest monthly figure.
+    # All or nothing, as before the cutover: the period starts mid-October, which has no honest monthly figure.
     assert branch['yandex_pay'] is None and branch['yandex_pay_applied'] is False
     assert branch['yandex_pay_unapplied_reason'] == payment_methods.REASON_STARTS_MID_MONTH
     assert branch['cashless'] == branch['cashless_yclients']
@@ -794,7 +813,7 @@ async def test_a_staff_filter_narrows_to_those_people_and_shows_nothing_of_the_b
 
 @pytest.mark.asyncio
 async def test_a_period_before_the_cutover_has_nothing_to_report(client, shifts):
-    data = await _shifts_report(client, start_date='2026-11-01', end_date='2026-11-30')
+    data = await _shifts_report(client, start_date='2026-10-01', end_date='2026-10-31')
 
     assert (data['cards'], data['tables'], data['charts']) == ([], [], [])
     assert [note['kind'] for note in data['notes']] == ['info']
@@ -925,22 +944,22 @@ async def test_an_administrator_cannot_widen_their_own_rows_with_a_group(client,
 @pytest.mark.asyncio
 async def test_the_monthly_editor_takes_a_branch_group(client, seeded):
     monthly = '/dashboard/payments/yandex_pay'
-    both = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-11', 'company_ids': '1,2'})
+    both = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-10', 'company_ids': '1,2'})
     assert {row['company_id'] for row in both.json()['data']['rows']} == {1, 2}
-    only_two = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-11', 'company_ids': '2'})
+    only_two = await client.get(monthly, headers=_auth('owner'), params={'month': '2026-10', 'company_ids': '2'})
     assert {row['company_id'] for row in only_two.json()['data']['rows']} == {2}
 
     outside = await client.post(
         monthly,
         headers=_auth('owner'),
-        json={'month': '2026-11', 'company_ids': [2], 'items': [{'company_id': 1, 'value': 5}]},
+        json={'month': '2026-10', 'company_ids': [2], 'items': [{'company_id': 1, 'value': 5}]},
     )
     assert outside.status_code == 400
     assert await seeded.scalar(select(func.count()).select_from(ManualPaymentAmount)) == 0
     saved = await client.post(
         monthly,
         headers=_auth('owner'),
-        json={'month': '2026-11', 'company_ids': [1, 2], 'items': [{'company_id': 2, 'value': 5}]},
+        json={'month': '2026-10', 'company_ids': [1, 2], 'items': [{'company_id': 2, 'value': 5}]},
     )
     assert saved.status_code == 200
     assert await seeded.scalar(select(func.count()).select_from(ManualPaymentAmount)) == 1
