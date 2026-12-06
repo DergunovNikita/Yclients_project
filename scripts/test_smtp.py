@@ -28,7 +28,7 @@ def main() -> int:
     try:
         send_auth_email(
             args.to,
-            'Тест — YClients Portal',
+            'Тест — SOAP Platform',
             (
                 'Это тестовое письмо.\n\n'
                 'Если вы видите его в почте, SMTP настроен правильно.\n'

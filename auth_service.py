@@ -9,6 +9,7 @@ import smtplib
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 
 import bcrypt
 import jwt
@@ -253,10 +254,14 @@ def send_auth_email(to_email: str, subject: str, body: str) -> None:
             print(f'[auth-email] To: {to_email}\nSubject: {subject}\n{body}\n')
         return
 
+    sender = SMTP_FROM or SMTP_USER
     message = EmailMessage()
     message['Subject'] = subject
-    message['From'] = SMTP_FROM or SMTP_USER
+    message['From'] = sender
     message['To'] = to_email
+    # Gmail rejects mail without a Message-ID, and a missing Date raises the spam score.
+    message['Date'] = formatdate(localtime=True)
+    message['Message-ID'] = make_msgid(domain=parseaddr(sender)[1].rpartition('@')[2] or None)
     message.set_content(body, charset='utf-8')
 
     if SMTP_USE_SSL or SMTP_PORT == 465:
@@ -304,7 +309,7 @@ async def send_verification_email(db: AsyncSession, user: PortalUser) -> None:
         user,
         purpose=TOKEN_PURPOSE_VERIFY,
         page='/verify-email.html',
-        subject='Подтверждение регистрации — YClients Portal',
+        subject='Подтверждение регистрации — SOAP Platform',
         body=lambda name, link: (
             f'Здравствуйте, {name}!\n\n'
             'Для завершения регистрации перейдите по ссылке (действует 48 часов):\n'
@@ -321,7 +326,7 @@ async def send_password_reset_email(db: AsyncSession, user: PortalUser) -> None:
         user,
         purpose=TOKEN_PURPOSE_RESET,
         page='/reset-password.html',
-        subject='Сброс пароля — YClients Portal',
+        subject='Сброс пароля — SOAP Platform',
         body=lambda name, link: (
             f'Здравствуйте, {name}!\n\n'
             'Чтобы задать новый пароль, перейдите по ссылке (действует 2 часа):\n'
@@ -338,7 +343,7 @@ async def send_account_invite_email(db: AsyncSession, user: PortalUser) -> None:
         user,
         purpose=TOKEN_PURPOSE_RESET,
         page='/reset-password.html',
-        subject='Доступ к YClients Portal',
+        subject='Доступ к SOAP Platform',
         ttl_hours=INVITE_TTL_HOURS,
         body=lambda name, link: (
             f'Здравствуйте, {name}!\n\n'

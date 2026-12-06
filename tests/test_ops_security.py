@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 import subprocess
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,46 @@ def test_console_mail_prints_the_link_only_outside_production(monkeypatch, is_pr
     assert 'user@example.com' in out
     assert 'Reset your password' in out
     assert ('SECRET-TOKEN' in out) is link_visible
+
+
+def test_smtp_mail_carries_date_and_a_message_id_on_the_sender_domain(monkeypatch):
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message):
+            sent.append(message)
+
+    monkeypatch.setattr(auth_service, 'AUTH_CONSOLE_EMAIL', False)
+    monkeypatch.setattr(auth_service, 'smtp_is_configured', lambda: True)
+    monkeypatch.setattr(auth_service, 'SMTP_HOST', 'smtp.example.test')
+    monkeypatch.setattr(auth_service, 'SMTP_PORT', 587)
+    monkeypatch.setattr(auth_service, 'SMTP_USE_SSL', False)
+    monkeypatch.setattr(auth_service, 'SMTP_USER', 'key-id')
+    monkeypatch.setattr(auth_service, 'SMTP_PASSWORD', 'secret')
+    monkeypatch.setattr(auth_service, 'SMTP_FROM', 'SOAP Platform <noreply@soap.example>')
+    monkeypatch.setattr(auth_service.smtplib, 'SMTP', FakeSMTP)
+
+    auth_service.send_auth_email('user@example.com', 'Reset your password', f'Open {RESET_LINK}')
+
+    [message] = sent
+    assert message['From'] == 'SOAP Platform <noreply@soap.example>'
+    assert parsedate_to_datetime(message['Date']) is not None
+    assert message['Message-ID'].endswith('@soap.example>')
 
 
 def test_async_engine_has_a_statement_timeout_and_the_sync_engine_does_not(monkeypatch):
