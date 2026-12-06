@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 
 REVIEWS_QTY_CODE = 'reviews_qty'
 OPZ_QTY_CODE = 'opz_qty'
 
-PLAN_FACT_METRICS: tuple[dict[str, str], ...] = (
+# The KPI-group columns sit between `clients` and `cosmo_qty`; the owner defines them (see `MetricCatalog`).
+METRICS_BEFORE_GROUPS: tuple[dict[str, str], ...] = (
     {'code': 'revenue', 'label': 'Выручка', 'format': 'money'},
     {'code': 'avg_check_total', 'label': 'СЧ общий', 'format': 'money'},
     {'code': 'clients', 'label': 'Завершённые визиты', 'format': 'number'},
-    {'code': 'wax_qty', 'label': 'Воск, шт', 'format': 'number'},
-    {'code': 'camouflage_qty', 'label': 'Камуфляж, шт', 'format': 'number'},
-    {'code': 'face_care_qty', 'label': 'Уход лицо, шт', 'format': 'number'},
-    {'code': 'head_care_qty', 'label': 'Уход голова, шт', 'format': 'number'},
+)
+METRICS_AFTER_GROUPS: tuple[dict[str, str], ...] = (
     {'code': 'cosmo_qty', 'label': 'Космо, шт', 'format': 'number'},
     {'code': 'cosmo_sum', 'label': 'Космо сумм.', 'format': 'money'},
     {'code': 'opz_qty', 'label': 'ОПЗ, шт', 'format': 'number'},
@@ -105,27 +104,49 @@ def money_payload_keys(hidden_codes: frozenset[str], group: str) -> set[str]:
     return keys
 
 
-RAW_PLAN_FACT_CODES = {
+STATIC_RAW_PLAN_FACT_CODES = frozenset({
     'revenue',
     'clients',
     'avg_check_denominator',
-    'wax_qty',
-    'camouflage_qty',
-    'face_care_qty',
-    'head_care_qty',
     'cosmo_qty',
     'cosmo_sum',
     'opz_qty',
     'extra_services_qty',
     'extra_services_denominator',
     REVIEWS_QTY_CODE,
-}
+})
 
-BARBER_METRIC_CODES = tuple(
-    metric['code']
-    for metric in PLAN_FACT_METRICS
-    if metric['code'] != REVIEWS_QTY_CODE
-)
+
+class MetricCatalog:
+    """The plan/fact metrics of one request: the static ones plus the owner's active KPI groups.
+
+    `groups` are `(code, title, counts_as_extra)` in display order. Every place that used to read a fixed list of
+    metrics reads this object, so a group the owner adds is a column, a plan and a total everywhere at once.
+    """
+
+    def __init__(self, groups: Sequence[tuple[str, str, bool]] = ()):
+        self.groups = tuple((code, title, bool(counts_as_extra)) for code, title, counts_as_extra in groups)
+        self.group_codes = tuple(code for code, _, _ in self.groups)
+        self.extra_codes = tuple(code for code, _, counts_as_extra in self.groups if counts_as_extra)
+        group_metrics = tuple(
+            {'code': code, 'label': f'{title}, шт', 'format': 'number', 'kpi_group': True}
+            for code, title, _ in self.groups
+        )
+        self.metrics: tuple[dict[str, Any], ...] = (*METRICS_BEFORE_GROUPS, *group_metrics, *METRICS_AFTER_GROUPS)
+        self.raw_codes = STATIC_RAW_PLAN_FACT_CODES | frozenset(self.group_codes)
+        self.barber_codes = tuple(metric['code'] for metric in self.metrics if metric['code'] != REVIEWS_QTY_CODE)
+
+    def for_category(self, category: str | None) -> tuple[dict[str, Any], ...]:
+        codes = set(ADMIN_METRIC_CODES if category == 'administrator' else self.barber_codes)
+        return tuple(metric for metric in self.metrics if metric['code'] in codes)
+
+    def sets_payload(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            'branch': list(self.metrics),
+            **{category: list(self.for_category(category)) for category in STAFF_CATEGORIES},
+        }
+
+
 # No revenue / average check: an administrator's are mostly cosmetics over goods-sale "visits" (owner, 2026-10-16);
 # their money plan and fact is cosmo_sum.
 ADMIN_METRIC_CODES = (
@@ -139,10 +160,7 @@ ADMIN_METRIC_CODES = (
     REVIEWS_QTY_CODE,
 )
 
-STAFF_CATEGORY_METRIC_CODES = {
-    'barber': BARBER_METRIC_CODES,
-    'administrator': ADMIN_METRIC_CODES,
-}
+STAFF_CATEGORIES = ('barber', 'administrator')
 
 STAFF_CATEGORY_LABELS = {
     'barber': 'Барберы',
@@ -194,12 +212,6 @@ def normalize_staff_category(value: Any) -> str | None:
         if alias in text:
             return category
     return None
-
-
-def metrics_for_category(category: str | None) -> tuple[dict[str, str], ...]:
-    codes = STAFF_CATEGORY_METRIC_CODES.get(category or '', BARBER_METRIC_CODES)
-    allowed = set(codes)
-    return tuple(metric for metric in PLAN_FACT_METRICS if metric['code'] in allowed)
 
 
 def metric_scope_for_category(category: str | None, code: str) -> str:

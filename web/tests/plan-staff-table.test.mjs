@@ -99,3 +99,13 @@ test('rows of several branches share one barber block and are told apart by bran
   assert.equal(spansBranches([barber(1)]), false);
   assert.equal(spansBranches(), false);
 });
+
+test('an owner-created kpi_<id> column appears for barbers and stays empty for administrators', () => {
+  const groupMetrics = [...metrics, { code: 'kpi_9', kpi_group: true }];
+  const sets = { ...metricSets, barber: [...metricSets.barber, { code: 'kpi_9', kpi_group: true }] };
+  const withKpi = { ...barber(1), metrics: [...barber(1).metrics, cell('kpi_9')] };
+  const { columns, blocks } = mergedStaffTable({ groups: [withKpi, admin(2)], metrics: groupMetrics, metricSets: sets });
+  assert.ok(columns.some((column) => column.code === 'kpi_9'));
+  assert.equal(blocks[0].groups[0].cells.has('kpi_9'), true);
+  assert.equal(blocks[1].groups[0].cells.has('kpi_9'), false);
+});

@@ -1,12 +1,22 @@
 export const BRANCH_PLAN_SETTING_FIELDS = [
-  'wax_pct',
-  'head_care_pct',
-  'face_care_pct',
-  'camouflage_pct',
   'cosmo_pct',
   'opz_pct',
   'cosmo_price',
 ];
+
+// A KPI group's percent input is addressed by this field name: `branch:{company}:group:{id}` in drafts.
+export const planSettingsGroupField = (groupId) => `group:${groupId}`;
+
+// Groups of the branch's own tenant: the server lists them in `group_pcts`; one it does not list is not editable there.
+export function planSettingsRowGroups(row, groups = []) {
+  if (!row?.group_pcts) return groups;
+  return groups.filter((group) => Object.hasOwn(row.group_pcts, String(group.id)));
+}
+
+export function planSettingsBranchValue(row, field) {
+  if (!field.startsWith('group:')) return row[field];
+  return row.group_pcts?.[field.slice('group:'.length)] ?? null;
+}
 
 export const STAFF_PLAN_SETTING_FIELDS_BY_CATEGORY = {
   barber: ['clients', 'avg_check_total'],
@@ -58,6 +68,11 @@ function valuesFor(fields, scope, row, readValue) {
 export function buildPlanSettingsPayload(data, readValue) {
   const branches = (data?.branches || []).map((row) => ({
     company_id: Number(row.company_id),
+    group_pcts: Object.fromEntries(
+      planSettingsRowGroups(row, data?.groups).map(
+        (group) => [String(group.id), readValue('branch', row, planSettingsGroupField(group.id))],
+      ),
+    ),
     ...valuesFor(BRANCH_PLAN_SETTING_FIELDS, 'branch', row, readValue),
   }));
   const staff = (data?.staff || []).map((row) => ({

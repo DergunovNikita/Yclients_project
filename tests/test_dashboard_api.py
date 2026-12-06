@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import event, insert, select, text
+from sqlalchemy import delete, event, insert, select, text
 from sqlalchemy.exc import OperationalError
 
 from clock import utcnow
@@ -24,6 +24,8 @@ from dashboard_service import _staff_leaderboards_payload, fetch_plan_fact
 from report_helpers import get_summary, table_rows
 from helpers import cached_password_hash
 from api import app
+from kpi_group_admin import fetch_dashboard_services, save_service_management
+from kpi_helpers import FOUR_GROUP_ID_BY_CODE, extra_service, four_groups, group_member, group_plan_pct, kpi_group
 from models import (
     AccountCatalog,
     Appointment,
@@ -37,15 +39,16 @@ from models import (
     Group,
     ManualFactMetric,
     PortalAccount,
+    KpiGroupService,
     PortalAuditEvent,
     PortalBranch,
     PortalUser,
     PortalUserBranch,
+    PlanBranchGroupSetting,
     PlanBranchSetting,
     PlanMetric,
     PlanStaffInput,
     ServiceCatalog,
-    ServiceLabel,
     Staff,
     StaffSchedule,
     SyncSourceState,
@@ -2600,7 +2603,7 @@ async def test_reporting_end_takes_the_branch_out_of_the_staff_and_service_lists
         async_session, start=date(2025, 9, 1), end=date(2025, 9, 30)
     )
     unscoped = await dashboard_service.fetch_staff(async_session)
-    services = await dashboard_service.fetch_dashboard_services(async_session)
+    services = await fetch_dashboard_services(async_session)
 
     assert {row['name'] for row in august} == {'Stays Barber', 'Left Barber'}
     assert {row['name'] for row in september} == {'Stays Barber'}
@@ -4569,7 +4572,7 @@ async def test_goods_report_revenue_matches_paid_overview_component(async_sessio
 async def test_service_breakdowns_use_the_overview_physical_account_filter(async_session):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
+        Company(portal_account_id=1, id=1, title='Salon', group_id=1),
         Staff(id=1, name='Master', position='Барбер', company_id=1),
         AccountCatalog(
             company_id=1,
@@ -4607,13 +4610,7 @@ async def test_service_breakdowns_use_the_overview_physical_account_filter(async
             title='Воск',
             updated_at=datetime(2025, 1, 1),
         ),
-        ServiceLabel(
-            company_id=1,
-            service_id=10,
-            is_extra=True,
-            source='test',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
         FinancialTransaction(
             id=1,
             company_id=1,
@@ -4695,70 +4692,12 @@ async def test_dashboard_staff_leaderboard_report_returns_retryable_503_on_total
     }
 
 
-def test_title_matches_folds_case_in_either_alphabet():
-    """The KPI group is decided on the lowered title, Cyrillic included.
-
-    The rule used to be a list of LIKE spellings, which caught 'Воск' and 'ВОСК' but not
-    'ВоСк'. It now runs in Python, where lower() folds both alphabets, so the enumerated
-    spellings are gone and PostgreSQL and SQLite answer the same.
-    """
-    for spelling in ('воск', 'Воск', 'ВОСК', 'ВоСк', 'Воск бровей'):
-        assert dashboard_service._title_matches(spelling, dashboard_service.WAX_TITLE_PARTS)
-    assert not dashboard_service._title_matches('стрижка', dashboard_service.WAX_TITLE_PARTS)
-    assert not dashboard_service._title_matches(None, dashboard_service.WAX_TITLE_PARTS)
-
-
-@pytest.mark.asyncio
-async def test_service_group_counts_read_both_sides_of_the_title(async_session):
-    """A transaction's own title wins; a transaction without one falls back to the catalog."""
-    async_session.add_all([
-        Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
-        Staff(id=1, name='Master', position='Барбер', company_id=1),
-        ServiceCatalog(company_id=1, service_id=11, title='КАМУФЛЯЖ седины', updated_at=datetime(2025, 1, 1)),
-    ])
-    await async_session.flush()
-    async_session.add(
-        Appointment(
-            id=1,
-            company_id=1,
-            staff_id=1,
-            date=date(2025, 1, 10),
-            datetime=datetime(2025, 1, 10, 12, 0, 0),
-            attendance=1,
-        )
-    )
-    await async_session.flush()
-    async_session.add_all([
-        Transaction(id=1, appointment_id=1, service_id=10, service_title='ВоСк бровей', amount=2, company_id=1),
-        Transaction(id=2, appointment_id=1, service_id=11, service_title=None, amount=3, company_id=1),
-        Transaction(id=3, appointment_id=1, service_id=12, service_title='Стрижка', amount=9, company_id=1),
-        # An empty copy of the title is no title, like a missing one (as in the top services and the title lookup).
-        Transaction(id=4, appointment_id=1, service_id=11, service_title='', amount=4, company_id=1),
-    ])
-    await async_session.commit()
-
-    counts = await _branch_plan_fact_facts(async_session, date(2025, 1, 1), date(2025, 1, 31))
-    assert counts['wax_qty'] == 2.0
-    assert counts['camouflage_qty'] == 7.0
-    assert counts['face_care_qty'] == 0.0
-    assert counts['head_care_qty'] == 0.0
-
-
 @pytest.mark.asyncio
 async def test_dashboard_staff_leaderboard_returns_partial_with_null_optional_sums(async_session, monkeypatch):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1, fired=0))
-    async_session.add(
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        )
-    )
+    async_session.add_all(extra_service(1, 10))
     async_session.add(
         Appointment(id=1, company_id=1, staff_id=1, date=date(2025, 1, 10), attendance=1)
     )
@@ -5102,9 +5041,9 @@ async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_sess
 
     async_session.add_all([
         Group(id=1, title='G'),
-        Company(id=1, title='Salon', group_id=1),
+        Company(portal_account_id=1, id=1, title='Salon', group_id=1),
         Staff(id=1, name='Master', position='Барбер', company_id=1),
-        ServiceLabel(service_id=10, company_id=1, is_extra=True, source='dashboard', updated_at=datetime(2026, 1, 1)),
+        *extra_service(1, 10),
     ])
     await async_session.flush()
     started_before = datetime.combine(day, time(11))
@@ -5851,7 +5790,7 @@ async def test_dashboard_summary_revenue_and_change(async_session):
 @pytest.mark.asyncio
 async def test_dashboard_summary_split_revenue_and_average_checks(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
     async_session.add_all([
         Client(id=1, name='Client 1', company_id=1, visits_count=1, last_visit_date=date(2025, 1, 10)),
@@ -6001,13 +5940,7 @@ async def test_dashboard_summary_split_revenue_and_average_checks(async_session)
                 company_id=1,
                 date=datetime(2025, 1, 11, 12, 0, 0),
             ),
-            ServiceLabel(
-                service_id=11,
-                company_id=1,
-                is_extra=True,
-                source='google_sheet:services',
-                updated_at=datetime(2025, 1, 1, 0, 0, 0),
-            ),
+            *extra_service(1, 11),
         ]
     )
     await async_session.commit()
@@ -6784,8 +6717,8 @@ async def test_plan_fact_network_avg_check_uses_completed_appointments_across_br
 @pytest.mark.asyncio
 async def test_dashboard_top_services_merges_same_service_name_across_branches(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon 1', group_id=1))
-    async_session.add(Company(id=2, title='Salon 2', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=1, title='Salon 1', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=2, title='Salon 2', group_id=1))
     async_session.add(Staff(id=1, name='Master 1', position='Барбер', company_id=1))
     async_session.add(Staff(id=2, name='Master 2', position='Барбер', company_id=2))
     async_session.add(Client(id=1, name='Client 1', company_id=1, visits_count=1, last_visit_date=date(2025, 1, 10)))
@@ -6925,20 +6858,8 @@ async def test_dashboard_top_services_merges_same_service_name_across_branches(a
                 master_id=1,
                 company_id=1,
             ),
-            ServiceLabel(
-                service_id=10,
-                company_id=1,
-                is_extra=True,
-                source='google_sheet:services',
-                updated_at=datetime(2025, 1, 1, 0, 0, 0),
-            ),
-            ServiceLabel(
-                service_id=20,
-                company_id=2,
-                is_extra=True,
-                source='google_sheet:services',
-                updated_at=datetime(2025, 1, 1, 0, 0, 0),
-            ),
+            *extra_service(1, 10),
+            *extra_service(2, 20),
         ]
     )
     await async_session.commit()
@@ -6983,7 +6904,7 @@ async def test_dashboard_top_services_merges_same_service_name_across_branches(a
 @pytest.mark.asyncio
 async def test_dashboard_bundle_returns_all_extra_services_without_default_limit(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
     async_session.add(Client(id=1, name='Client', company_id=1))
     await async_session.flush()
@@ -7002,15 +6923,7 @@ async def test_dashboard_bundle_returns_all_extra_services_without_default_limit
     )
     for index in range(55):
         service_id = 1000 + index
-        async_session.add(
-            ServiceLabel(
-                service_id=service_id,
-                company_id=1,
-                is_extra=True,
-                source='test',
-                updated_at=datetime(2025, 1, 1, 0, 0, 0),
-            )
-        )
+        async_session.add_all(extra_service(1, service_id))
         async_session.add(
             Transaction(
                 id=index + 1,
@@ -7057,8 +6970,8 @@ async def test_dashboard_bundle_returns_all_extra_services_without_default_limit
 @pytest.mark.asyncio
 async def test_extra_service_labels_are_scoped_to_branch_in_calculations(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon 1', group_id=1))
-    async_session.add(Company(id=2, title='Salon 2', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=1, title='Salon 1', group_id=1))
+    async_session.add(Company(portal_account_id=1, id=2, title='Salon 2', group_id=1))
     async_session.add(Staff(id=1, name='Master 1', position='Барбер', company_id=1))
     async_session.add(Staff(id=2, name='Master 2', position='Барбер', company_id=2))
     async_session.add(Client(id=1, name='Client 1', company_id=1, visits_count=1, last_visit_date=date(2025, 1, 10)))
@@ -7133,13 +7046,7 @@ async def test_extra_service_labels_are_scoped_to_branch_in_calculations(async_s
                 master_id=2,
                 company_id=2,
             ),
-            ServiceLabel(
-                service_id=10,
-                company_id=1,
-                is_extra=True,
-                source='google_sheet:services',
-                updated_at=datetime(2025, 1, 1, 0, 0, 0),
-            ),
+            *extra_service(1, 10),
         ]
     )
     await async_session.commit()
@@ -7251,19 +7158,19 @@ async def test_dashboard_branch_scope_applies_to_plan_settings_write(async_sessi
         allowed_save = await client.post(
             '/dashboard/plan/settings',
             headers=headers,
-            json={'month': '2025-05', 'branches': [{'company_id': 1, 'wax_pct': 10}], 'staff': []},
+            json={'month': '2025-05', 'branches': [{'company_id': 1, 'cosmo_pct': 10}], 'staff': []},
         )
         forbidden_save = await client.post(
             '/dashboard/plan/settings',
             headers=headers,
-            json={'month': '2025-05', 'branches': [{'company_id': 2, 'wax_pct': 10}], 'staff': []},
+            json={'month': '2025-05', 'branches': [{'company_id': 2, 'cosmo_pct': 10}], 'staff': []},
         )
         forbidden_staff_save = await client.post(
             '/dashboard/plan/settings',
             headers=headers,
             json={
                 'month': '2025-05',
-                'branches': [{'company_id': 1, 'wax_pct': 10}],
+                'branches': [{'company_id': 1, 'cosmo_pct': 10}],
                 'staff': [{
                     'company_id': 2,
                     'staff_id': 200,
@@ -7319,7 +7226,7 @@ async def test_plan_settings_save_rejects_foreign_company_when_branch_company_id
     async with AsyncClient(transport=transport, base_url='http://test') as client:
         response = await client.post(
             '/dashboard/plan/settings',
-            json={'month': '2025-05', 'branches': [{'company_id': 1, 'wax_pct': 10}], 'staff': []},
+            json={'month': '2025-05', 'branches': [{'company_id': 1, 'cosmo_pct': 10}], 'staff': []},
         )
     app.dependency_overrides.clear()
 
@@ -7760,24 +7667,14 @@ async def test_goods_revenue_uses_stock_operation_seller_not_appointment_master(
 @pytest.mark.asyncio
 async def test_dashboard_plan_fact_uses_plan_and_fact_formulas(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
     async_session.add(Client(id=1, name='Client', company_id=1, visits_count=1, last_visit_date=date(2025, 1, 10)))
     async_session.add_all([
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
-        ServiceLabel(
-            service_id=11,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        kpi_group(1, 'wax_qty'),
+        kpi_group(2, 'camouflage_qty'),
+        group_member(1, 10, 1),
+        group_member(1, 11, 2),
     ])
     await async_session.flush()
 
@@ -8040,9 +7937,9 @@ async def test_dashboard_plan_fact_uses_plan_and_fact_formulas(async_session):
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_recognizes_current_face_and_head_care_titles(async_session):
+async def test_plan_fact_counts_the_groups_of_the_pairs_whatever_the_titles_say(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
     async_session.add(
         PlanMetric(
@@ -8056,6 +7953,11 @@ async def test_plan_fact_recognizes_current_face_and_head_care_titles(async_sess
             updated_at=datetime(2025, 1, 1),
         )
     )
+    async_session.add_all([
+        kpi_group(1, 'face_care_qty'),
+        kpi_group(2, 'head_care_qty'),
+        *(group_member(1, service_id, 1 if service_id <= 3 else 2) for service_id in range(1, 6)),
+    ])
     await async_session.flush()
 
     service_titles = [
@@ -8106,8 +8008,8 @@ async def test_plan_fact_recognizes_current_face_and_head_care_titles(async_sess
 @pytest.mark.asyncio
 async def test_plan_fact_returns_staff_leaderboards_and_goods_kpis_by_scope(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon 1', group_id=1))
-    async_session.add(Company(id=2, title='Salon 2', group_id=1))
+    async_session.add(Company(id=1, title='Salon 1', group_id=1, portal_account_id=1))
+    async_session.add(Company(id=2, title='Salon 2', group_id=1, portal_account_id=1))
     async_session.add_all([
         Staff(id=1, name='Alpha', position='Барбер', company_id=1, fired=0),
         Staff(id=2, name='Bravo', position='Барбер', company_id=1, fired=0),
@@ -8115,16 +8017,14 @@ async def test_plan_fact_returns_staff_leaderboards_and_goods_kpis_by_scope(asyn
         Staff(id=4, name='Delta Admin', position='Администратор', company_id=1, fired=0, user_id=900),
     ])
     async_session.add_all([
-        *[
-            ServiceLabel(
-                service_id=service_id,
-                company_id=company_id,
-                is_extra=True,
-                source='dashboard',
-                updated_at=datetime(2025, 1, 1),
-            )
-            for company_id, service_id in ((1, 10), (1, 11), (1, 12), (2, 13))
-        ],
+        kpi_group(1, 'wax_qty'),
+        kpi_group(2, 'camouflage_qty'),
+        kpi_group(3, 'face_care_qty'),
+        kpi_group(4, 'head_care_qty'),
+        group_member(1, 10, 1),
+        group_member(1, 11, 2),
+        group_member(1, 12, 3),
+        group_member(2, 13, 4),
     ])
     async_session.add_all([
         Client(id=1, name='Client 1', company_id=1),
@@ -11382,7 +11282,8 @@ async def test_manual_review_facts_respect_reporting_start_date(async_session):
 @pytest.mark.asyncio
 async def test_plan_settings_empty_month_lists_branches_and_staff(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
+    async_session.add_all(four_groups())
     async_session.add(Staff(id=10, name='Barber', position='Барбер', company_id=1, fired=0, user_id=100))
     async_session.add(Staff(id=20, name='Admin', position='Администратор', company_id=1, fired=0, user_id=200))
     await async_session.commit()
@@ -11400,7 +11301,14 @@ async def test_plan_settings_empty_month_lists_branches_and_staff(async_session)
     data = response.json()['data']
     assert data['period'] == {'start': '2025-05-01', 'end': '2025-05-31'}
     assert data['last_saved_at'] is None
-    assert [(row['company_id'], row['wax_pct']) for row in data['branches']] == [(1, None)]
+    assert [(group['id'], group['code'], group['title'], group['counts_as_extra']) for group in data['groups']] == [
+        (1, 'wax_qty', 'Воск', True), (2, 'camouflage_qty', 'Камуфляж', True),
+        (3, 'face_care_qty', 'Уход лицо', True), (4, 'head_care_qty', 'Уход голова', True),
+    ]
+    assert [(row['company_id'], row['group_pcts']) for row in data['branches']] == [
+        (1, {'1': None, '2': None, '3': None, '4': None}),
+    ]
+    assert all('wax_pct' not in row for row in data['branches'])
     assert [(row['staff_id'], row['staff_category'], row['clients']) for row in data['staff']] == [
         (20, 'administrator', None),
         (10, 'barber', None),
@@ -11419,14 +11327,14 @@ async def test_plan_settings_last_saved_at_is_scoped_to_allowed_branches(async_s
             period_start=date(2025, 5, 1),
             period_end=date(2025, 5, 31),
             company_id=1,
-            wax_pct=0.1,
+            cosmo_pct=0.1,
             updated_at=datetime(2025, 5, 2),
         ),
         PlanBranchSetting(
             period_start=date(2025, 5, 1),
             period_end=date(2025, 5, 31),
             company_id=2,
-            wax_pct=0.2,
+            cosmo_pct=0.2,
             updated_at=datetime(2025, 5, 20),
         ),
         PlanStaffInput(
@@ -11456,7 +11364,8 @@ async def test_plan_settings_last_saved_at_is_scoped_to_allowed_branches(async_s
 @pytest.mark.asyncio
 async def test_plan_settings_copy_from_month_does_not_write(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
+    async_session.add_all(four_groups())
     async_session.add(Staff(id=10, name='Barber', position='Барбер', company_id=1, fired=0, user_id=100))
     await async_session.commit()
 
@@ -11470,7 +11379,7 @@ async def test_plan_settings_copy_from_month_does_not_write(async_session):
             '/dashboard/plan/settings',
             json={
                 'month': '2025-05',
-                'branches': [{'company_id': 1, 'wax_pct': '20', 'cosmo_price': 2000}],
+                'branches': [{'company_id': 1, 'group_pcts': {'1': '20'}, 'cosmo_price': 2000}],
                 'staff': [{
                     'company_id': 1,
                     'staff_id': 10,
@@ -11492,7 +11401,7 @@ async def test_plan_settings_copy_from_month_does_not_write(async_session):
     assert data['month'] == '2025-06'
     assert data['copy_from'] == '2025-05'
     assert data['last_saved_at'] is None
-    assert data['branches'][0]['wax_pct'] == 20.0
+    assert data['branches'][0]['group_pcts'] == {'1': 20.0, '2': None, '3': None, '4': None}
     assert data['staff'][0]['clients'] == 100.0
 
     june_branch_settings = (
@@ -11500,6 +11409,11 @@ async def test_plan_settings_copy_from_month_does_not_write(async_session):
             select(PlanBranchSetting).where(PlanBranchSetting.period_start == date(2025, 6, 1))
         )
     ).scalars().all()
+    assert (
+        await async_session.execute(
+            select(PlanBranchGroupSetting).where(PlanBranchGroupSetting.period_start == date(2025, 6, 1))
+        )
+    ).scalars().all() == []
     june_staff_inputs = (
         await async_session.execute(
             select(PlanStaffInput).where(PlanStaffInput.period_start == date(2025, 6, 1))
@@ -11515,14 +11429,16 @@ async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_se
     august_end = date(2025, 8, 31)
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
+        Company(id=1, title='Salon', group_id=1, portal_account_id=1),
+        *four_groups(),
+        group_plan_pct(1, 1, 0.2, august_start, august_end),
         Staff(id=10, name='Active barber', position='Барбер', company_id=1, fired=0),
         Staff(id=20, name='Former admin', position='Администратор', company_id=1, fired=1),
         PlanBranchSetting(
             period_start=august_start,
             period_end=august_end,
             company_id=1,
-            wax_pct=0.2,
+            cosmo_pct=0.2,
             updated_at=datetime(2025, 8, 1),
         ),
         PlanStaffInput(
@@ -11626,6 +11542,8 @@ async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_se
     assert preview['clients'] == 100
     assert preview['revenue'] == 300000.0
     assert preview['wax_qty'] == 20
+    assert next(cell for cell in copied['branches'][0]['preview'] if cell['code'] == 'wax_qty')['kpi_group'] is True
+    assert 'kpi_group' not in next(cell for cell in copied['branches'][0]['preview'] if cell['code'] == 'clients')
     assert 'reviews_qty' not in preview
     assert save_response.status_code == 200
 
@@ -11657,7 +11575,8 @@ async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_se
 @pytest.mark.asyncio
 async def test_plan_settings_save_generates_historical_plan_metrics(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
+    async_session.add_all(four_groups())
     async_session.add(Staff(id=10, name='Barber', position='Барбер', company_id=1, fired=0, user_id=100))
     async_session.add(Staff(id=20, name='Admin', position='Администратор', company_id=1, fired=0, user_id=200))
     await async_session.commit()
@@ -11667,10 +11586,7 @@ async def test_plan_settings_save_generates_historical_plan_metrics(async_sessio
             'month': month,
             'branches': [{
                 'company_id': 1,
-                'wax_pct': wax_pct,
-                'head_care_pct': 10,
-                'face_care_pct': 5,
-                'camouflage_pct': 5,
+                'group_pcts': {'1': wax_pct, '4': 10, '3': 5, '2': 5},
                 'cosmo_pct': 10,
                 'opz_pct': 25,
                 'cosmo_price': 2000,
@@ -11878,7 +11794,8 @@ async def test_plan_settings_preserve_period_plan_for_fired_administrator(async_
 @pytest.mark.asyncio
 async def test_plan_settings_percent_api_uses_one_to_hundred(async_session):
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
+    async_session.add_all(four_groups())
     await async_session.commit()
 
     async def override_db():
@@ -11887,7 +11804,7 @@ async def test_plan_settings_percent_api_uses_one_to_hundred(async_session):
     def payload(value):
         return {
             'month': '2025-05',
-            'branches': [{'company_id': 1, 'wax_pct': value}],
+            'branches': [{'company_id': 1, 'group_pcts': {'1': value}}],
             'staff': [],
         }
 
@@ -11902,15 +11819,16 @@ async def test_plan_settings_percent_api_uses_one_to_hundred(async_session):
     assert zero.status_code == 400
     assert too_large.status_code == 400
     assert saved.status_code == 200
-    assert saved.json()['data']['branches'][0]['wax_pct'] == 7.5
+    assert saved.json()['data']['branches'][0]['group_pcts']['1'] == 7.5
 
-    setting = await async_session.scalar(
-        select(PlanBranchSetting).where(
-            PlanBranchSetting.period_start == date(2025, 5, 1),
-            PlanBranchSetting.company_id == 1,
+    stored = await async_session.scalar(
+        select(PlanBranchGroupSetting).where(
+            PlanBranchGroupSetting.period_start == date(2025, 5, 1),
+            PlanBranchGroupSetting.company_id == 1,
+            PlanBranchGroupSetting.group_id == 1,
         )
     )
-    assert setting.wax_pct == pytest.approx(0.075)
+    assert stored.pct == pytest.approx(0.075)
 
 
 @pytest.mark.asyncio
@@ -12350,18 +12268,12 @@ async def test_admin_double_shift_split_gives_the_creator_his_own_bookings_first
 async def test_admin_extra_services_go_to_the_one_administrator_the_visit_is_credited_to(async_session):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
+        Company(portal_account_id=1, id=1, title='Salon', group_id=1),
         Staff(id=1, name='Barber', position='Барбер', company_id=1),
         Staff(id=2, name='Admin A', position='Администратор', company_id=1),
         Staff(id=3, name='Admin B', position='Администратор', company_id=1),
         Staff(id=4, name='Admin without shift', position='Администратор', company_id=1),
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
     ])
     await async_session.flush()
     async_session.add_all([
@@ -12423,7 +12335,7 @@ async def test_admin_extra_services_go_to_the_one_administrator_the_visit_is_cre
 async def test_admin_extra_services_include_early_moscow_visit_before_utc_day_rollover(async_session):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(
+        Company(portal_account_id=1, 
             id=1,
             title='Salon',
             group_id=1,
@@ -12432,13 +12344,7 @@ async def test_admin_extra_services_include_early_moscow_visit_before_utc_day_ro
         ),
         Staff(id=1, name='Barber', position='Барбер', company_id=1),
         Staff(id=2, name='Admin', position='Администратор', company_id=1),
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
         StaffSchedule(
             staff_id=2,
             company_id=1,
@@ -12498,7 +12404,7 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
     monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(
+        Company(portal_account_id=1, 
             id=1,
             title='Salon',
             group_id=1,
@@ -12507,13 +12413,7 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
         ),
         Staff(id=1, name='Barber', position='Барбер', company_id=1),
         Staff(id=2, name='Admin', position='Администратор', company_id=1),
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
         StaffSchedule(
             staff_id=2,
             company_id=1,
@@ -12683,13 +12583,7 @@ async def test_administrator_service_scope_fails_closed_without_schedule_coverag
         ),
         Staff(id=1, name='Barber', position='Барбер', company_id=1),
         Staff(id=2, name='Admin', position='Администратор', company_id=1),
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
     ])
     await async_session.flush()
     async_session.add_all([
@@ -12777,7 +12671,7 @@ async def test_administrator_service_scope_follows_monthly_role_transitions(
 ):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(
+        Company(portal_account_id=1, 
             id=1,
             title='Salon',
             group_id=1,
@@ -12786,13 +12680,7 @@ async def test_administrator_service_scope_follows_monthly_role_transitions(
         ),
         Staff(id=1, name='Other barber', position='Барбер', company_id=1),
         Staff(id=2, name='Role transition', position=current_position, company_id=1),
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
         PlanStaffInput(
             period_start=date(2025, 1, 1),
             period_end=date(2025, 1, 31),
@@ -13002,7 +12890,7 @@ async def test_administrator_service_scope_fails_closed_without_appointment_time
 ):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(
+        Company(portal_account_id=1, 
             id=1,
             title='Salon',
             group_id=1,
@@ -13025,7 +12913,7 @@ async def test_administrator_service_scope_fails_closed_without_appointment_time
             slot_from=time(10),
             slot_to=time(22),
         ),
-        ServiceLabel(service_id=10, company_id=1, is_extra=True, source='dashboard', updated_at=datetime(2025, 1, 1)),
+        *extra_service(1, 10),
         Transaction(id=1, appointment_id=1, company_id=1, service_id=10, service_title='Care', amount=2),
         SyncSourceState(
             company_id=1,
@@ -13082,7 +12970,7 @@ async def test_administrator_service_scope_fails_closed_without_appointment_time
 async def test_admin_extra_services_are_credited_without_schedule_coverage(async_session):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(
+        Company(portal_account_id=1, 
             id=1,
             title='Salon',
             group_id=1,
@@ -13090,7 +12978,7 @@ async def test_admin_extra_services_are_credited_without_schedule_coverage(async
         ),
         Staff(id=1, name='Barber', position='Барбер', company_id=1),
         Staff(id=2, name='Admin', position='Администратор', company_id=1),
-        ServiceLabel(service_id=10, company_id=1, is_extra=True, source='dashboard', updated_at=datetime(2025, 1, 1)),
+        *extra_service(1, 10),
     ])
     await async_session.flush()
     async_session.add_all([
@@ -13959,16 +13847,10 @@ async def test_plan_fact_excludes_fired_staff(async_session):
 async def test_plan_fact_includes_fired_admin_with_period_schedule(async_session):
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
+        Company(portal_account_id=1, id=1, title='Salon', group_id=1),
         Staff(id=1, name='Barber', position='Барбер', company_id=1, fired=0),
         Staff(id=2, name='Former admin', position='Администратор', company_id=1, fired=1),
-        ServiceLabel(
-            service_id=10,
-            company_id=1,
-            is_extra=True,
-            source='dashboard',
-            updated_at=datetime(2025, 1, 1),
-        ),
+        *extra_service(1, 10),
         StaffSchedule(
             staff_id=2,
             company_id=1,
@@ -14272,57 +14154,21 @@ async def test_opz_period_uses_future_appointment_create_date(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_services_api_updates_extra_label_and_metrics(async_session):
+async def test_dashboard_services_api_assigns_a_kpi_group(async_session):
     async_session.add(PortalAccount(id=1, label='Tenant', created_at=datetime(2025, 1, 1)))
     async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
-    async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
-    async_session.add(Client(id=1, name='Client', company_id=1))
-    async_session.add(
+    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
+    async_session.add(kpi_group(1, 'wax_qty', tenant_id=1))
+    async_session.add_all([
         ServiceCatalog(
-            company_id=1,
-            service_id=10,
-            title='Black Mask',
-            price_min=500,
-            duration=30,
-            category_title='Care',
+            company_id=1, service_id=10, title='Black Mask', price_min=500, duration=30, category_title='Care',
             updated_at=datetime(2025, 1, 1, 0, 0, 0),
-        )
-    )
-    async_session.add(
+        ),
         ServiceCatalog(
-            company_id=1,
-            service_id=20,
-            title='Unused legacy service',
-            category_title='Care',
+            company_id=1, service_id=20, title='Unused legacy service', category_title='Care',
             updated_at=datetime(2025, 1, 1, 0, 0, 0),
-        )
-    )
-    async_session.add(
-        Appointment(
-            id=1,
-            company_id=1,
-            staff_id=1,
-            client_id=1,
-            date=date(2025, 1, 10),
-            datetime=datetime(2025, 1, 10, 12, 0, 0),
-            attendance=1,
-        )
-    )
-    async_session.add(
-        Transaction(id=1, appointment_id=1, company_id=1, service_id=10, service_title='Black Mask', amount=2)
-    )
-    async_session.add(
-        FinancialTransaction(
-            id=1,
-            company_id=1,
-            record_id=1,
-            date=datetime(2025, 1, 10, 12, 30, 0),
-            amount=1000,
-            sold_item_id=10,
-            sold_item_type='service',
-        )
-    )
+        ),
+    ])
     await async_session.commit()
 
     async def override_db():
@@ -14335,57 +14181,50 @@ async def test_dashboard_services_api_updates_extra_label_and_metrics(async_sess
     ) as client:
         listed = await client.get('/dashboard/services', params={'company_id': 1})
         assert listed.status_code == 200
-        row = listed.json()['data']['rows'][0]
-        assert [item['service_id'] for item in listed.json()['data']['rows']] == [10, 20]
-        assert row['service_id'] == 10
-        assert row['is_extra'] is False
+        data = listed.json()['data']
+        assert [item['service_id'] for item in data['rows']] == [10, 20]
+        assert [(item['kpi_group_id'], item['reviewed']) for item in data['rows']] == [(None, False)] * 2
+        assert data['unreviewed_count'] == 2 and data['total'] == 2
+        assert [group['id'] for group in data['groups']] == [1]
 
         patched = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
+            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 1}],
         })
         assert patched.status_code == 200
-
-        summary = await client.get('/dashboard/bundle', params={
-            'start_date': '2025-01-01',
-            'end_date': '2025-01-31',
-            'company_id': 1,
-        })
-        assert summary.status_code == 200
-        revenue = summary.json()['data']['summary']['revenue']
-        assert revenue['extra_service_count'] == 2.0
-        assert revenue['extra_service_revenue'] == 1000.0
+        grouped = (await client.get('/dashboard/services', params={'company_id': 1})).json()['data']
+        assert [(r['kpi_group_id'], r['reviewed']) for r in grouped['rows']] == [(1, True), (None, False)]
+        assert grouped['unreviewed_count'] == 1
 
         unpatched = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': False}],
+            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
         })
         assert unpatched.status_code == 200
-        listed_again = await client.get('/dashboard/services', params={'company_id': 1})
-        assert listed_again.json()['data']['rows'][0]['is_extra'] is False
+        again = (await client.get('/dashboard/services', params={'company_id': 1})).json()['data']
+        # Reviewed without a group is not the same as never looked at.
+        assert (again['rows'][0]['kpi_group_id'], again['rows'][0]['reviewed']) == (None, True)
 
     app.dependency_overrides.clear()
 
 
-@pytest.mark.asyncio
-async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_session):
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
+async def _seed_one_tenant_with_two_services(async_session):
     async_session.add_all([
+        PortalAccount(id=1, label='Tenant', created_at=datetime(2025, 1, 1)),
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1, portal_account_id=1),
+        kpi_group(1, 'wax_qty', tenant_id=1),
         ServiceCatalog(
-            company_id=1,
-            service_id=10,
-            title='Black Mask',
-            category_title='Care',
-            updated_at=datetime(2025, 1, 1, 0, 0, 0),
+            company_id=1, service_id=10, title='Black Mask', category_title='Care', updated_at=datetime(2025, 1, 1),
         ),
         ServiceCatalog(
-            company_id=1,
-            service_id=20,
-            title='Head Care',
-            category_title='Care',
-            updated_at=datetime(2025, 1, 1, 0, 0, 0),
+            company_id=1, service_id=20, title='Head Care', category_title='Care', updated_at=datetime(2025, 1, 1),
         ),
     ])
     await async_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_session):
+    await _seed_one_tenant_with_two_services(async_session)
 
     async def override_db():
         yield async_session
@@ -14394,17 +14233,16 @@ async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_ses
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url='http://test') as client:
         updated = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
+            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 1}],
         })
-        unlabelled = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': False}],
+        ungrouped = await client.patch('/dashboard/services', json={
+            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
         })
         no_op = await client.patch('/dashboard/services', json={'row_changes': []})
-
         rolled_back = await client.patch('/dashboard/services', json={
             'row_changes': [
-                {'company_id': 1, 'service_id': 20, 'is_extra': True},
-                {'company_id': 1, 'service_id': 999, 'is_extra': True},
+                {'company_id': 1, 'service_id': 20, 'kpi_group_id': 1},
+                {'company_id': 1, 'service_id': 999, 'kpi_group_id': 1},
             ],
         })
 
@@ -14412,126 +14250,66 @@ async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_ses
 
     assert updated.status_code == 200, updated.text
     normalized_row = updated.json()['data']['rows'][0]
-    assert {key: normalized_row[key] for key in ('company_id', 'service_id', 'is_extra')} == {
+    assert {key: normalized_row[key] for key in ('company_id', 'service_id', 'kpi_group_id', 'reviewed')} == {
         'company_id': 1,
         'service_id': 10,
-        'is_extra': True,
+        'kpi_group_id': 1,
+        'reviewed': True,
     }
-    assert normalized_row['label_updated_at']
     assert normalized_row['mutation_updated_at']
-    assert unlabelled.status_code == 200
-    assert unlabelled.json()['data']['rows'][0]['is_extra'] is False
+    assert ungrouped.status_code == 200
+    assert ungrouped.json()['data']['rows'][0]['kpi_group_id'] is None
     assert no_op.status_code == 200
     assert no_op.json()['data'] == {'rows': []}
     assert rolled_back.status_code == 400
     assert rolled_back.json()['detail'] == 'unknown service for company'
 
-    labels = (await async_session.execute(select(ServiceLabel))).scalars().all()
-    assert labels == []
+    members = (await async_session.execute(select(KpiGroupService))).scalars().all()
+    assert [(row.company_id, row.service_id, row.group_id) for row in members] == [(1, 10, None)]
 
     events = (await async_session.execute(
-        select(PortalAuditEvent).where(PortalAuditEvent.action == 'service_labels.updated')
+        select(PortalAuditEvent).where(PortalAuditEvent.action == 'kpi_group_services.updated')
     )).scalars().all()
-    # Two saves changed labels; the empty batch and the rejected one left no trace.
+    # Two saves changed memberships; the empty batch and the rejected one left no trace.
     assert [event.metadata_json['rows'] for event in events] == [
-        [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
-        [{'company_id': 1, 'service_id': 10, 'is_extra': False}],
+        [{'company_id': 1, 'service_id': 10, 'old_group_id': None, 'new_group_id': 1, 'old_reviewed': False}],
+        [{'company_id': 1, 'service_id': 10, 'old_group_id': 1, 'new_group_id': None, 'old_reviewed': True}],
     ]
 
 
 @pytest.mark.asyncio
-async def test_dashboard_service_batch_reports_a_lost_first_label_race_as_conflict(async_session, monkeypatch):
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
-    async_session.add(ServiceCatalog(
-        company_id=1, service_id=10, title='Black Mask', category_title='Care', updated_at=datetime(2025, 1, 1),
-    ))
-    await async_session.commit()
+async def test_dashboard_service_batch_reports_a_lost_first_membership_race_as_conflict(async_session, monkeypatch):
+    await _seed_one_tenant_with_two_services(async_session)
+    real_flush = async_session.flush
 
-    async def apply_after_rival_insert(db, catalog, *, is_extra, now):
-        # The other tab's label lands after this save looked for one and found none.
-        await db.execute(insert(ServiceLabel).values(
-            company_id=1, service_id=10, is_extra=True, source='dashboard', updated_at=now,
+    async def flush_after_rival_insert(*args, **kwargs):
+        # The other tab's first membership row lands after this save looked for one and found none.
+        monkeypatch.setattr(async_session, 'flush', real_flush)
+        await async_session.execute(insert(KpiGroupService).values(
+            company_id=1, service_id=10, group_id=1, updated_at=datetime(2025, 1, 2),
         ))
-        db.add(ServiceLabel(company_id=1, service_id=10, is_extra=True, source='dashboard', updated_at=now))
+        await real_flush(*args, **kwargs)
 
     async def override_db():
         yield async_session
 
-    monkeypatch.setattr(dashboard_service, '_apply_service_label', apply_after_rival_insert)
+    monkeypatch.setattr(async_session, 'flush', flush_after_rival_insert)
     app.dependency_overrides[api.get_async_db] = override_db
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
             response = await client.patch('/dashboard/services', json={
-                'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
+                'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
             })
     finally:
         app.dependency_overrides.clear()
 
     assert response.status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_dashboard_service_batch_reports_a_lost_race_met_on_a_later_autoflush_as_conflict(
-    async_session, monkeypatch
-):
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
-    async_session.add_all([
-        ServiceCatalog(company_id=1, service_id=sid, title=f'S{sid}', updated_at=datetime(2025, 1, 1))
-        for sid in (10, 20)
-    ])
-    await async_session.commit()
-    real_apply = dashboard_service._apply_service_label
-
-    async def apply_with_rival_label(db, catalog, *, is_extra, now):
-        if catalog.service_id == 10:
-            await db.execute(insert(ServiceLabel).values(
-                company_id=1, service_id=10, is_extra=True, source='dashboard', updated_at=now,
-            ))
-            db.add(ServiceLabel(company_id=1, service_id=10, is_extra=True, source='dashboard', updated_at=now))
-        else:
-            # The pending insert is flushed by this statement, not by the explicit flush after the loop.
-            await real_apply(db, catalog, is_extra=is_extra, now=now)
-
-    async def override_db():
-        yield async_session
-
-    monkeypatch.setattr(dashboard_service, '_apply_service_label', apply_with_rival_label)
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            response = await client.patch('/dashboard/services', json={
-                'row_changes': [
-                    {'company_id': 1, 'service_id': 10, 'is_extra': True},
-                    {'company_id': 1, 'service_id': 20, 'is_extra': False},
-                ],
-            })
-    finally:
-        app.dependency_overrides.clear()
-
-    assert response.status_code == 409
+    assert (await async_session.execute(select(PortalAuditEvent))).scalars().all() == []
 
 
 @pytest.mark.asyncio
 async def test_dashboard_service_batch_rolls_back_after_partial_apply(async_session, monkeypatch):
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
-    async_session.add_all([
-        ServiceCatalog(
-            company_id=1,
-            service_id=10,
-            title='Black Mask',
-            updated_at=datetime(2025, 1, 1),
-        ),
-        ServiceCatalog(
-            company_id=1,
-            service_id=20,
-            title='Head Care',
-            updated_at=datetime(2025, 1, 1),
-        ),
-    ])
-    await async_session.commit()
+    await _seed_one_tenant_with_two_services(async_session)
 
     async def failing_commit():
         raise RuntimeError('forced failure at commit')
@@ -14539,28 +14317,27 @@ async def test_dashboard_service_batch_rolls_back_after_partial_apply(async_sess
     monkeypatch.setattr(async_session, 'commit', failing_commit)
 
     with pytest.raises(RuntimeError, match='forced failure at commit'):
-        await dashboard_service.save_service_management(
+        await save_service_management(
             async_session,
             row_changes=[
-                {'company_id': 1, 'service_id': 10, 'is_extra': True},
-                {'company_id': 1, 'service_id': 20, 'is_extra': True},
+                {'company_id': 1, 'service_id': 10, 'kpi_group_id': 1},
+                {'company_id': 1, 'service_id': 20, 'kpi_group_id': 1},
             ],
             allowed_company_ids=[1],
             actor_user_id=None,
             portal_account_id=None,
         )
 
-    # Both labels were flushed before the commit failed; the rollback must take them back.
-    labels = (await async_session.execute(select(ServiceLabel))).scalars().all()
-    assert labels == []
+    # Both memberships were flushed before the commit failed; the rollback must take them back.
+    assert (await async_session.execute(select(KpiGroupService))).scalars().all() == []
 
 
 @pytest.mark.asyncio
 async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_session):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
-        Company(id=1, title='Allowed', group_id=1),
-        Company(id=2, title='Foreign', group_id=1),
+        Company(id=1, title='Allowed', group_id=1, portal_account_id=1),
+        Company(id=2, title='Foreign', group_id=1, portal_account_id=2),
         PortalAccount(id=1, label='Tenant', created_at=datetime(2025, 1, 1)),
         PortalAccount(id=2, label='Other tenant', created_at=datetime(2025, 1, 1)),
         PortalBranch(portal_account_id=1, company_id=1),
@@ -14585,28 +14362,33 @@ async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url='http://test') as client:
         foreign = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 2, 'service_id': 20, 'is_extra': True}],
+            'row_changes': [{'company_id': 2, 'service_id': 20, 'kpi_group_id': None}],
         })
         empty_row = await client.patch('/dashboard/services', json={
             'row_changes': [{'company_id': 1, 'service_id': 10}],
         })
+        legacy_flag = await client.patch('/dashboard/services', json={
+            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
+        })
         duplicate_rows = await client.patch('/dashboard/services', json={
             'row_changes': [
-                {'company_id': 1, 'service_id': 10, 'is_extra': True},
-                {'company_id': 1, 'service_id': 10, 'is_extra': False},
+                {'company_id': 1, 'service_id': 10, 'kpi_group_id': None},
+                {'company_id': 1, 'service_id': 10, 'kpi_group_id': None},
             ],
         })
-        null_label = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': None}],
+        text_group = await client.patch('/dashboard/services', json={
+            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 'wax'}],
         })
 
     app.dependency_overrides.clear()
 
     assert foreign.status_code == 400
     assert foreign.json()['detail'] == 'company is not allowed'
+    # The group key is required: a stale tab still sending `is_extra` must not silently mark a service reviewed.
     assert empty_row.status_code == 422
+    assert legacy_flag.status_code == 422
     assert duplicate_rows.status_code == 422
-    assert null_label.status_code == 422
+    assert text_group.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -15539,14 +15321,19 @@ def test_staff_leaderboard_average_check_is_empty_without_quantity_or_revenue():
 
 
 async def _seed_plan_rules_branch(async_session, *, settings=None, reporting_end_date=None, month=(2025, 1)):
-    """One branch with a saved month plan; `settings` are the stored fractions of its rule row."""
+    """One branch with a saved month plan; `settings` are the stored fractions of its rule row.
+
+    The `wax_pct`-style keys are the four seeded groups' percents, stored per group.
+    """
     year, month_number = month
     month_start = date(year, month_number, 1)
     month_end = date(year, month_number, monthrange(year, month_number)[1])
+    settings = dict(settings) if settings is not None else None
     async_session.add_all([
         Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1, reporting_end_date=reporting_end_date),
+        Company(id=1, title='Salon', group_id=1, portal_account_id=1, reporting_end_date=reporting_end_date),
         Staff(id=1, name='Master', position='Барбер', company_id=1),
+        *four_groups(),
     ])
     await async_session.flush()
     async_session.add(PlanMetric(
@@ -15558,6 +15345,11 @@ async def _seed_plan_rules_branch(async_session, *, settings=None, reporting_end
         updated_at=datetime(2025, 1, 1),
     ))
     if settings is not None:
+        for code, group_id in FOUR_GROUP_ID_BY_CODE.items():
+            field = {'wax_qty': 'wax_pct', 'camouflage_qty': 'camouflage_pct', 'face_care_qty': 'face_care_pct',
+                     'head_care_qty': 'head_care_pct'}[code]
+            if (fraction := settings.pop(field, None)) is not None:
+                async_session.add(group_plan_pct(1, group_id, fraction, month_start, month_end))
         async_session.add(PlanBranchSetting(
             period_start=month_start,
             period_end=month_end,
@@ -15604,8 +15396,7 @@ async def test_plan_fact_plan_rules_omit_null_fields_and_collapse_to_none(async_
 
     assert partial['plan_rules'] == {'wax_qty': 25.0}
 
-    setting = await async_session.scalar(select(PlanBranchSetting))
-    setting.wax_pct = None
+    await async_session.execute(delete(PlanBranchGroupSetting))
     await async_session.commit()
     async_session.info.clear()
 

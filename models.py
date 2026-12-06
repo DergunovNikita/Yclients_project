@@ -7,7 +7,6 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     Integer,
     JSON,
@@ -117,22 +116,64 @@ class ServiceCatalog(Base):
     )
 
 
-class ServiceLabel(Base):
-    """Branch-scoped service labels maintained from the dashboard."""
+class KpiGroup(Base):
+    """A service group the tenant owner defines; its units sold are a KPI and, when flagged, count as extra services."""
 
-    __tablename__ = 'service_labels'
+    __tablename__ = 'kpi_groups'
 
-    service_id = Column(Integer, primary_key=True)
-    company_id = Column(Integer, ForeignKey('companies.id'), primary_key=True, index=True)
-    is_extra = Column(Boolean, nullable=False, default=False)
-    source = Column(String, default='dashboard')
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    portal_account_id = Column(
+        Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id', ondelete='CASCADE'), nullable=False
+    )
+    # Never changes: the four migrated groups keep their historical plan metric codes, new ones are `kpi_<id>`.
+    code = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    counts_as_extra = Column(Boolean, nullable=False, default=True, server_default='true')
+    is_active = Column(Boolean, nullable=False, default=True, server_default='true')
+    sort_order = Column(Integer, nullable=False, default=0, server_default='0')
+    created_at = Column(DateTime, nullable=False)
     updated_at = Column(DateTime, nullable=False)
 
     __table_args__ = (
-        ForeignKeyConstraint(
-            ['company_id', 'service_id'],
-            ['service_catalog.company_id', 'service_catalog.service_id'],
-            ondelete='CASCADE',
+        Index('uq_kpi_groups_account_code', 'portal_account_id', 'code', unique=True),
+    )
+
+
+class KpiGroupService(Base):
+    """The group of a branch's service. No row: not reviewed yet; `group_id` NULL: reviewed, in no group.
+
+    No foreign key to `service_catalog` on purpose: old visit lines reference services the catalog no longer has.
+    """
+
+    __tablename__ = 'kpi_group_services'
+
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
+    service_id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, ForeignKey('kpi_groups.id', ondelete='CASCADE'), nullable=True, index=True)
+    updated_at = Column(DateTime, nullable=False)
+
+
+class PlanBranchGroupSetting(Base):
+    """Monthly plan percent of one KPI group in one branch (a fraction, like `PlanBranchSetting`)."""
+
+    __tablename__ = 'plan_branch_group_settings'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    period_start = Column(Date, nullable=False)
+    period_end = Column(Date, nullable=False)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
+    group_id = Column(Integer, ForeignKey('kpi_groups.id', ondelete='CASCADE'), nullable=False, index=True)
+    pct = Column(Float, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index(
+            'uq_plan_branch_group_setting_period_company_group',
+            'period_start',
+            'period_end',
+            'company_id',
+            'group_id',
+            unique=True,
         ),
     )
 
@@ -455,10 +496,6 @@ class PlanBranchSetting(Base):
     period_start = Column(Date, nullable=False, index=True)
     period_end = Column(Date, nullable=False, index=True)
     company_id = Column(Integer, ForeignKey('companies.id'), nullable=False, index=True)
-    wax_pct = Column(Float)
-    head_care_pct = Column(Float)
-    face_care_pct = Column(Float)
-    camouflage_pct = Column(Float)
     cosmo_pct = Column(Float)
     opz_pct = Column(Float)
     cosmo_price = Column(Float)

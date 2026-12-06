@@ -5,7 +5,7 @@ from sqlalchemy import delete, select
 
 from clock import utcnow
 from data_sources import SOURCE_YCLIENTS, YClientsDataSourceAdapter, normalize_source_type
-from models import Company, Group, PortalAccount, PortalBranch, PortalUser
+from models import Company, Group, KpiGroup, KpiGroupService, PortalAccount, PortalBranch, PortalUser
 
 
 class FakeYClientsAPI:
@@ -176,3 +176,33 @@ async def test_materialize_branches_uses_the_prefetched_listing_when_given(async
 
     company = await async_session.get(Company, company_ids[0])
     assert (company.external_id, company.title, company.portal_account_id) == (101, 'Branch A', 1)
+
+
+@pytest.mark.asyncio
+async def test_a_company_taken_over_by_another_tenant_loses_the_old_tenants_group_rows(async_session):
+    async_session.add_all([
+        PortalAccount(id=1, label='Prepared tenant', created_at=utcnow()),
+        PortalAccount(id=2, label='Owner tenant', created_at=utcnow()),
+    ])
+    await async_session.flush()
+    adapter = YClientsDataSourceAdapter(
+        'partner', 'login', 'password',
+        api_factory=lambda *args, **kwargs: FakeYClientsAPI(
+            *args,
+            groups=[{'id': 10, 'title': 'Network', 'companies': [{'id': 101, 'title': 'Branch'}]}],
+            **kwargs,
+        ),
+    )
+    [company_id] = await adapter.materialize_branches(async_session, 1, [101])
+    now = utcnow()
+    group = KpiGroup(portal_account_id=1, title='Wax', code='wax_qty', sort_order=1, created_at=now, updated_at=now)
+    async_session.add(group)
+    await async_session.flush()
+    async_session.add(KpiGroupService(company_id=company_id, service_id=7, group_id=group.id, updated_at=utcnow()))
+    await async_session.execute(delete(PortalBranch))  # only the company row carries the old tenant
+    await async_session.flush()
+
+    await adapter.materialize_branches(async_session, 2, [101])
+    await async_session.commit()
+
+    assert (await async_session.execute(select(KpiGroupService))).scalars().all() == []

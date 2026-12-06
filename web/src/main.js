@@ -37,6 +37,23 @@ import {
   apiKey,
 } from './dashboardApi.js';
 import {
+  canEditKpiGroups,
+  decodeSelection,
+  groupFilterOptions,
+  kpiGroupChanges,
+  kpiGroupControls,
+  kpiGroupOptions,
+  kpiGroupsProblem,
+  normalizeGroupTitle,
+  groupTitleProblem,
+  kpiGroupErrorKey,
+  kpiGroupsStateStale,
+  planSettingsGroupGone,
+  rowCountsAsExtra,
+  sortedGroups,
+  validGroupFilter,
+} from './kpiGroups.js';
+import {
   createLatestRequestScope,
   filterServiceManagementResult,
   latestServiceManagementTimestamp,
@@ -70,6 +87,9 @@ import {
 } from './overviewCards.js';
 import {
   BRANCH_PLAN_SETTING_FIELDS,
+  planSettingsBranchValue,
+  planSettingsRowGroups,
+  planSettingsGroupField,
   STAFF_PLAN_SETTING_FIELDS_BY_CATEGORY,
   buildPlanSettingsPayload,
   applyPlanSettingsCells,
@@ -245,7 +265,22 @@ const els = {
   serviceFilterBranch: document.getElementById('service-filter-branch'),
   serviceFilterCategory: document.getElementById('service-filter-category'),
   serviceFilterQuery: document.getElementById('service-filter-query'),
-  serviceFilterExtra: document.getElementById('service-filter-extra'),
+  serviceFilterGroup: document.getElementById('service-filter-group'),
+  serviceUnreviewedNotice: document.getElementById('service-unreviewed-notice'),
+  serviceUnreviewedText: document.getElementById('service-unreviewed-text'),
+  serviceUnreviewedShow: document.getElementById('service-unreviewed-show'),
+  kpiGroupsPanel: document.getElementById('kpi-groups-panel'),
+  kpiGroupsMeta: document.getElementById('kpi-groups-meta'),
+  kpiGroupsHint: document.getElementById('kpi-groups-hint'),
+  kpiGroupsError: document.getElementById('kpi-groups-error'),
+  kpiGroupsTable: document.getElementById('kpi-groups-table'),
+  kpiGroupsDirty: document.getElementById('kpi-groups-dirty'),
+  kpiGroupsReset: document.getElementById('kpi-groups-reset'),
+  kpiGroupsSave: document.getElementById('kpi-groups-save'),
+  kpiGroupAddForm: document.getElementById('kpi-group-add-form'),
+  kpiGroupAddTitle: document.getElementById('kpi-group-add-title'),
+  kpiGroupAddExtra: document.getElementById('kpi-group-add-extra'),
+  kpiGroupAddSubmit: document.getElementById('kpi-group-add-submit'),
   serviceFilterLoad: document.getElementById('service-filter-load'),
   serviceCatalogMeta: document.getElementById('service-catalog-meta'),
   serviceCatalogTable: document.getElementById('service-catalog-table'),
@@ -361,7 +396,11 @@ let planSettingsDirty = false;
 let planSettingsLoadedMonth = '';
 let planSettingsSaving = false;
 let planSettingsLoading = false;
-let serviceManagementData = { rows: [], categories: [] };
+let serviceManagementData = { rows: [], categories: [], groups: [], unreviewed_count: 0 };
+let kpiGroupsData = { groups: [] };
+let kpiGroupsSavedSnapshot = '';
+let kpiGroupsDirty = false;
+let kpiGroupsBusy = false;
 let serviceManagementSavedData = null;
 let serviceManagementSavedSnapshot = '';
 let serviceManagementDirty = false;
@@ -531,11 +570,12 @@ function updateFloatingEditorSave() {
 
 async function runDashboardNavigation(action) {
   if (!serviceManagementNavigationAllowed({
-    mutationPending: serviceManagementMutationPending,
+    mutationPending: serviceManagementMutationPending || kpiGroupsBusy,
     activeView,
   })) return false;
   if (!confirmDiscardServiceManagement()) return false;
   if (serviceManagementDirty) setServiceManagementDirty(false);
+  if (kpiGroupsDirty) setKpiGroupsDirty(false);
   return protectedChangesGuard.run(action);
 }
 
@@ -602,7 +642,9 @@ function hasUnsavedEditorWork() {
     || planSettingsSaving
     || Object.values(manualEditors.byView).some((editor) => editor.dirty || editor.saving)
     || serviceManagementDirty
-    || serviceManagementMutationPending;
+    || serviceManagementMutationPending
+    || kpiGroupsDirty
+    || kpiGroupsBusy;
 }
 registerUnsavedWork(hasUnsavedEditorWork);
 
@@ -1737,7 +1779,7 @@ function renderPlanInsights(planFact) {
     });
   }
 
-  // The goods KPI chart repeats the count chart's wax/camouflage/care metrics,
+  // The goods KPI chart repeats the count chart's KPI-group metrics,
   // so only show it in the network/branch view, never for a selected employee.
   if (goodsKpis.length && !selectedStaffPlan) {
     panels.push(`
@@ -2138,7 +2180,7 @@ function renderStaffWithoutRowsNote(people) {
   return `<p class="plan-footnote">${escapeHtml(t('dash.staffWithoutRows', { names }))}</p>`;
 }
 
-function renderPlanSettingInput(scope, row, field) {
+function renderPlanSettingInput(scope, row, field, value = row[field]) {
   return `
     <input
       type="text"
@@ -2147,17 +2189,20 @@ function renderPlanSettingInput(scope, row, field) {
       data-company-id="${escapeHtml(row.company_id)}"
       ${row.staff_id ? `data-staff-id="${escapeHtml(row.staff_id)}"` : ''}
       data-field="${escapeHtml(field)}"
-      value="${escapeHtml(formatInputNumber(row[field]))}"
+      value="${escapeHtml(formatInputNumber(value))}"
     />
   `;
 }
 
-function renderPlanSettingsBranches(rows) {
+function renderPlanSettingsBranches(rows, groups = []) {
   if (!rows.length) {
     els.planSettingsBranches.innerHTML = `<div class="empty compact">${t('dash.noBranches')}</div>`;
     return;
   }
-  const fields = BRANCH_PLAN_SETTING_FIELDS.map((field) => [field, planSettingFieldLabel(field)]);
+  const fields = [
+    ...groups.map((group) => [planSettingsGroupField(group.id), t('dash.kpiGroupPct', { title: group.title })]),
+    ...BRANCH_PLAN_SETTING_FIELDS.map((field) => [field, planSettingFieldLabel(field)]),
+  ];
   els.planSettingsBranchMeta.textContent = t('dash.branchesMeta', { count: rows.length });
   els.planSettingsBranches.innerHTML = `
     <div class="table-scroll plan-settings-scroll">
@@ -2170,12 +2215,19 @@ function renderPlanSettingsBranches(rows) {
         </thead>
         <tbody>
           ${rows
-            .map((row) => `
+            .map((row) => {
+              const rowGroupFields = new Set(planSettingsRowGroups(row, groups).map((group) => planSettingsGroupField(group.id)));
+              return `
               <tr>
                 <td>${escapeHtml(branchRowTitle(row, t))}</td>
-                ${fields.map(([field]) => `<td class="number">${renderPlanSettingInput('branch', row, field)}</td>`).join('')}
+                ${fields.map(([field]) => (
+                  rowGroupFields.has(field) || !field.startsWith('group:')
+                    ? `<td class="number">${renderPlanSettingInput('branch', row, field, planSettingsBranchValue(row, field))}</td>`
+                    : '<td class="number readonly"></td>'
+                )).join('')}
               </tr>
-            `)
+            `;
+            })
             .join('')}
         </tbody>
       </table>
@@ -2247,10 +2299,6 @@ function setPlanSettingsDirty(isDirty) {
 
 function planSettingFieldLabel(field) {
   const translationKeys = {
-    wax_pct: 'dash.waxPct',
-    head_care_pct: 'dash.headCarePct',
-    face_care_pct: 'dash.faceCarePct',
-    camouflage_pct: 'dash.camouflagePct',
     cosmo_pct: 'dash.cosmoPct',
     opz_pct: 'dash.opzPct',
     cosmo_price: 'dash.cosmoPrice',
@@ -2335,7 +2383,7 @@ function renderPlanSettings(data, { updateSnapshot = true, dirty = false } = {})
   planSettingsData = data;
   els.planSettingsMonth.value = data.month;
   planSettingsLoadedMonth = data.month;
-  renderPlanSettingsBranches(data.branches || []);
+  renderPlanSettingsBranches(data.branches || [], data.groups || []);
   renderPlanSettingsStaff(data.staff || []);
   els.planSettingsSaved.textContent = data.last_saved_at
     ? t('dash.lastSaveAt', { value: formatBranchDateTime(data.last_saved_at) ?? data.last_saved_at })
@@ -2351,7 +2399,8 @@ function renderPlanSettings(data, { updateSnapshot = true, dirty = false } = {})
 }
 
 function confirmDiscardServiceManagement() {
-  return !serviceManagementDirty || window.confirm(t('dash.confirmDiscardServiceManagement'));
+  if (serviceManagementDirty && !window.confirm(t('dash.confirmDiscardServiceManagement'))) return false;
+  return !kpiGroupsDirty || window.confirm(t('dash.confirmDiscardKpiGroups'));
 }
 
 function setPlanSettingsLoading(isLoading) {
@@ -2427,6 +2476,11 @@ async function savePlanSettings() {
       // because the sum of two people's edits is nobody's intent. The server's detail is English.
       const reloaded = await loadPlanSettings({ month: planSettingsData?.month || els.planSettingsMonth.value });
       if (reloaded) showError(t('dash.planSettingsConflict'), { apiStatus: 'ready' });
+    } else if (planSettingsGroupGone(error)) {
+      // A group was archived in another tab: the rows drawn here are stale, and retrying would be rejected again.
+      discardPlanSettingsDraft();
+      const reloaded = await loadPlanSettings({ month: planSettingsData?.month || els.planSettingsMonth.value });
+      if (reloaded) showError(t('dash.planSettingsGroupGone'), { apiStatus: 'ready' });
     } else {
       showError(error.message, { apiStatus: error.apiStatus, retry: () => savePlanSettings() });
     }
@@ -2466,6 +2520,23 @@ function renderServiceBranchOptions() {
   els.serviceFilterBranch.value = options.some((branch) => String(branch.id) === selected) ? selected : '';
 }
 
+function kpiGroupLabels() {
+  return {
+    all: t('dash.kpiGroupFilterAll'),
+    unreviewed: t('dash.kpiGroupFilterUnreviewed'),
+    unreviewedRow: t('dash.kpiGroupUnreviewed'),
+    none: t('dash.kpiGroupNone'),
+    extra: t('dash.kpiGroupFilterExtra'),
+    archived: (name) => t('dash.kpiGroupArchivedName', { name }),
+  };
+}
+
+function optionsHtml(options) {
+  return options.map((option) => `
+    <option value="${escapeHtml(option.value)}"${option.selected ? ' selected' : ''}${option.disabled ? ' disabled' : ''}>${escapeHtml(option.label)}</option>
+  `).join('');
+}
+
 function renderServiceFilterOptions(data) {
   const selectedCategory = els.serviceFilterCategory.value;
   els.serviceFilterCategory.innerHTML = `<option value="">${t('dash.allCategories')}</option>`;
@@ -2476,14 +2547,25 @@ function renderServiceFilterOptions(data) {
     els.serviceFilterCategory.appendChild(option);
   });
   els.serviceFilterCategory.value = (data.categories || []).includes(selectedCategory) ? selectedCategory : '';
+  const selectedGroup = validGroupFilter(els.serviceFilterGroup.value, data.groups);
+  els.serviceFilterGroup.innerHTML = optionsHtml(
+    groupFilterOptions(data.groups, kpiGroupLabels()).map((option) => ({ ...option, selected: option.value === selectedGroup })),
+  );
 }
 
-function renderServiceCatalog(rows) {
+function renderUnreviewedNotice(data) {
+  const count = Number(data.unreviewed_count) || 0;
+  els.serviceUnreviewedNotice.hidden = count <= 0;
+  els.serviceUnreviewedText.textContent = t('dash.unreviewedServicesNotice', { count });
+}
+
+function renderServiceCatalog(rows, groups) {
   els.serviceCatalogMeta.textContent = t('dash.servicesCount', { count: rows.length });
   if (!rows.length) {
     els.serviceCatalogTable.innerHTML = `<div class="empty compact">${t('dash.noServicesForFilters')}</div>`;
     return;
   }
+  const labels = kpiGroupLabels();
   els.serviceCatalogTable.innerHTML = `
     <div class="table-scroll service-catalog-scroll">
       <table class="service-table">
@@ -2493,7 +2575,8 @@ function renderServiceCatalog(rows) {
             <th>${t('dash.category')}</th>
             <th class="number">ID</th>
             <th>${t('dash.name')}</th>
-            <th>${t('dash.extraService')}</th>
+            <th>${t('dash.kpiGroup')}</th>
+            <th>${t('dash.kpiGroupExtraCol')}</th>
             <th>${t('dash.updated')}</th>
           </tr>
         </thead>
@@ -2505,17 +2588,15 @@ function renderServiceCatalog(rows) {
               <td class="number readonly">${escapeHtml(row.service_id)}</td>
               <td>${escapeHtml(row.title)}</td>
               <td>
-                <input
-                  class="service-extra-input"
-                  type="checkbox"
+                <select
+                  class="service-group-select"
                   data-company-id="${escapeHtml(row.company_id)}"
                   data-service-id="${escapeHtml(row.service_id)}"
-                  ${row.is_extra ? 'checked' : ''}
-                />
+                >${optionsHtml(kpiGroupOptions(groups, row, labels))}</select>
               </td>
+              <td class="service-extra-mark">${rowCountsAsExtra(row, groups) ? '✓' : ''}</td>
               <td>${escapeHtml(formatBranchDateTime(latestServiceManagementTimestamp(
                 row.updated_at,
-                row.label_updated_at,
                 row.mutation_updated_at,
               )) || '')}</td>
             </tr>
@@ -2527,12 +2608,21 @@ function renderServiceCatalog(rows) {
 }
 
 function collectServiceManagementPayload() {
-  const rows = [...els.serviceCatalogTable.querySelectorAll('.service-extra-input')].map((input) => ({
-    company_id: Number(input.dataset.companyId),
-    service_id: Number(input.dataset.serviceId),
-    is_extra: input.checked,
+  const rows = [...els.serviceCatalogTable.querySelectorAll('.service-group-select')].map((select) => ({
+    company_id: Number(select.dataset.companyId),
+    service_id: Number(select.dataset.serviceId),
+    ...decodeSelection(select.value),
   }));
   return { rows };
+}
+
+// The «Доп.» column follows the select, so the reader sees what the choice will count as before saving.
+function refreshServiceExtraMarks() {
+  const groups = serviceManagementData.groups || [];
+  els.serviceCatalogTable.querySelectorAll('.service-group-select').forEach((select) => {
+    const cell = select.closest('tr')?.querySelector('.service-extra-mark');
+    if (cell) cell.textContent = rowCountsAsExtra(decodeSelection(select.value), groups) ? '✓' : '';
+  });
 }
 
 function setServiceManagementDirty(isDirty) {
@@ -2542,13 +2632,15 @@ function setServiceManagementDirty(isDirty) {
 }
 
 function updateServiceManagementDirtyFromForm() {
+  refreshServiceExtraMarks();
   setServiceManagementDirty(JSON.stringify(collectServiceManagementPayload()) !== serviceManagementSavedSnapshot);
 }
 
 function renderServiceManagement(data) {
-  serviceManagementData = data || { rows: [], categories: [] };
+  serviceManagementData = { rows: [], categories: [], groups: [], unreviewed_count: 0, ...data };
   renderServiceFilterOptions(serviceManagementData);
-  renderServiceCatalog(serviceManagementData.rows || []);
+  renderUnreviewedNotice(serviceManagementData);
+  renderServiceCatalog(serviceManagementData.rows, serviceManagementData.groups);
   serviceManagementSavedData = structuredClone(serviceManagementData);
   serviceManagementSavedSnapshot = JSON.stringify(collectServiceManagementPayload());
   setServiceManagementDirty(false);
@@ -2559,7 +2651,7 @@ function serviceManagementParams() {
     company_id: els.serviceFilterBranch.value,
     category: els.serviceFilterCategory.value,
     q: els.serviceFilterQuery.value.trim(),
-    is_extra: els.serviceFilterExtra.checked ? true : undefined,
+    kpi_group: els.serviceFilterGroup.value || undefined,
   };
 }
 
@@ -2580,13 +2672,15 @@ function updateServiceManagementControls() {
     loading: serviceManagementLoading,
     hasData: Boolean(serviceManagementSavedData),
     dirty: serviceManagementDirty,
+    groupsDirty: kpiGroupsDirty || kpiGroupsBusy,
   });
   els.serviceFilterLoad.disabled = controls.refreshDisabled;
   [
     els.serviceFilterBranch,
     els.serviceFilterCategory,
-    els.serviceFilterExtra,
+    els.serviceFilterGroup,
     els.serviceFilterQuery,
+    els.serviceUnreviewedShow,
   ].forEach((filter) => {
     filter.disabled = controls.filtersDisabled;
   });
@@ -2595,16 +2689,19 @@ function updateServiceManagementControls() {
   });
   els.serviceManagementSave.disabled = controls.saveDisabled;
   els.serviceManagementReset.disabled = controls.resetDisabled;
+  updateKpiGroupControls();
 }
 
 async function loadServiceManagement() {
   if (!serviceManagementLoadAllowed({
     loading: serviceManagementLoading,
     dirty: serviceManagementDirty,
+    groupsDirty: kpiGroupsDirty || kpiGroupsBusy,
   })) return;
   const request = beginViewRequest('serviceManagement');
   clearError();
   setServiceManagementLoading(true);
+  void loadKpiGroups();
   try {
     const payload = await fetchJson('/dashboard/services', serviceManagementParams(), {
       retry: () => loadServiceManagement(),
@@ -2624,6 +2721,14 @@ async function loadServiceManagement() {
   } finally {
     settleServiceManagementLoad(request, setServiceManagementLoading);
   }
+}
+
+// Someone else changed the groups or the assignments: their state wins, what was typed is not merged in.
+async function reloadAfterKpiConflict(messageKey = 'dash.kpiGroupsConflict') {
+  setServiceManagementDirty(false);
+  setKpiGroupsDirty(false);
+  await loadServiceManagement();
+  showError(t(messageKey), { apiStatus: 'ready' });
 }
 
 async function saveServiceManagement() {
@@ -2648,10 +2753,216 @@ async function saveServiceManagement() {
         setApiState(t('dash.apiConnected'), 'ok');
       },
       onError: (error) => {
-        showError(error.message, { apiStatus: error.apiStatus, retry: () => saveServiceManagement() });
+        if (kpiGroupsStateStale(error)) {
+          void reloadAfterKpiConflict(kpiGroupErrorKey(error) || 'dash.kpiGroupServiceRejected');
+          return;
+        }
+        const key = kpiGroupErrorKey(error);
+        showError(key ? t(key) : error.message, {
+          apiStatus: error.apiStatus,
+          retry: key ? null : () => saveServiceManagement(),
+        });
       },
     },
   );
+}
+
+// ---- KPI-group panel ------------------------------------------------------------------------
+
+function kpiGroupsEditable() {
+  return canEditKpiGroups({
+    role: currentUser?.role,
+    hasApiKey: Boolean(apiKey) && !currentUser,
+    isDemo: currentUser?.is_demo === true,
+  });
+}
+
+function showKpiGroupsError(message) {
+  els.kpiGroupsError.textContent = message || '';
+  els.kpiGroupsError.hidden = !message;
+}
+
+function renderKpiGroups() {
+  const groups = kpiGroupsData.groups;
+  const editable = kpiGroupsEditable();
+  els.kpiGroupsMeta.textContent = t('dash.kpiGroupsCount', { count: groups.length })
+    + (editable ? '' : ` · ${t('dash.kpiGroupsReadOnly')}`);
+  els.kpiGroupAddForm.hidden = !editable;
+  els.kpiGroupsReset.hidden = !editable;
+  els.kpiGroupsSave.hidden = !editable;
+  els.kpiGroupsDirty.hidden = !editable;
+  if (!groups.length) {
+    els.kpiGroupsTable.innerHTML = '';
+  } else {
+    els.kpiGroupsTable.innerHTML = `
+      <div class="table-scroll">
+        <table class="service-table kpi-group-table">
+          <thead>
+            <tr>
+              <th>${t('dash.kpiGroupTitle')}</th>
+              <th>${t('dash.kpiGroupCountsAsExtra')}</th>
+              <th class="number">${t('dash.kpiGroupOrder')}</th>
+              <th class="number">${t('dash.kpiGroupServiceCount')}</th>
+              <th>${t('dash.kpiGroupStatus')}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${groups.map((group) => `
+              <tr data-group-id="${escapeHtml(group.id)}" data-active="${group.is_active ? '1' : '0'}"
+                class="${group.is_active ? '' : 'is-archived'}">
+                <td>${editable
+                  ? `<input type="text" class="kpi-group-title" maxlength="60" value="${escapeHtml(group.title)}" />`
+                  : escapeHtml(group.title)}</td>
+                <td>${editable
+                  ? `<input type="checkbox" class="kpi-group-extra"${group.counts_as_extra ? ' checked' : ''} />`
+                  : (group.counts_as_extra ? '✓' : '')}</td>
+                <td class="number">${editable
+                  ? `<input type="number" step="1" class="kpi-group-order" value="${escapeHtml(group.sort_order)}" />`
+                  : escapeHtml(group.sort_order)}</td>
+                <td class="number readonly">${escapeHtml(group.service_count ?? 0)}</td>
+                <td class="kpi-group-status">${escapeHtml(group.is_active ? t('dash.kpiGroupActive') : t('dash.kpiGroupArchived'))}</td>
+                <td>${editable
+                  ? `<button type="button" class="secondary kpi-group-toggle">${escapeHtml(group.is_active ? t('dash.kpiGroupArchive') : t('dash.kpiGroupRestore'))}</button>`
+                  : ''}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+  kpiGroupsSavedSnapshot = JSON.stringify(collectKpiGroupsPayload());
+  setKpiGroupsDirty(false);
+}
+
+function collectKpiGroupsPayload() {
+  const groups = [...els.kpiGroupsTable.querySelectorAll('tr[data-group-id]')].map((row) => {
+    const titleInput = row.querySelector('.kpi-group-title');
+    const orderInput = row.querySelector('.kpi-group-order');
+    const source = kpiGroupsData.groups.find((group) => String(group.id) === row.dataset.groupId) || {};
+    if (!titleInput) return { ...source };
+    const order = orderInput.value.trim();
+    return {
+      id: Number(row.dataset.groupId),
+      title: normalizeGroupTitle(titleInput.value),
+      counts_as_extra: row.querySelector('.kpi-group-extra').checked,
+      is_active: row.dataset.active === '1',
+      sort_order: order === '' ? Number.NaN : Number(order),
+    };
+  });
+  return { groups };
+}
+
+function setKpiGroupsDirty(isDirty) {
+  kpiGroupsDirty = isDirty;
+  els.kpiGroupsDirty.classList.toggle('visible', isDirty);
+  updateServiceManagementControls();
+}
+
+function updateKpiGroupControls() {
+  const controls = kpiGroupControls({
+    canEdit: kpiGroupsEditable(),
+    loading: kpiGroupsBusy,
+    dirty: kpiGroupsDirty,
+    servicesDirty: serviceManagementDirty,
+    servicesLoading: serviceManagementLoading,
+  });
+  els.kpiGroupsTable.querySelectorAll('input, button').forEach((editor) => {
+    editor.disabled = controls.inputsDisabled;
+  });
+  [els.kpiGroupAddTitle, els.kpiGroupAddExtra].forEach((field) => {
+    field.disabled = controls.addDisabled;
+  });
+  els.kpiGroupAddSubmit.disabled = controls.addDisabled;
+  els.kpiGroupsSave.disabled = controls.saveDisabled;
+  els.kpiGroupsReset.disabled = controls.resetDisabled;
+}
+
+function updateKpiGroupsDirtyFromForm() {
+  setKpiGroupsDirty(JSON.stringify(collectKpiGroupsPayload()) !== kpiGroupsSavedSnapshot);
+}
+
+let kpiGroupsLoadSequence = 0;
+async function loadKpiGroups() {
+  const sequence = ++kpiGroupsLoadSequence;
+  try {
+    const payload = await fetchJson('/dashboard/kpi-groups', {});
+    if (sequence !== kpiGroupsLoadSequence || kpiGroupsDirty || kpiGroupsBusy) return;
+    kpiGroupsData = { groups: sortedGroups(payload.data?.groups || []) };
+    showKpiGroupsError('');
+  } catch (error) {
+    if (isSupersededRequest(error) || sequence !== kpiGroupsLoadSequence) return;
+    kpiGroupsData = { groups: [] };
+    showKpiGroupsError(error.message || t('dash.kpiGroupsLoadFailed'));
+  }
+  renderKpiGroups();
+}
+
+async function runKpiGroupsMutation(mutate) {
+  kpiGroupsBusy = true;
+  updateServiceManagementControls();
+  clearError();
+  showKpiGroupsError('');
+  setApiState(t('dash.apiSaving'), 'warn');
+  let failure = null;
+  try {
+    await mutate();
+  } catch (error) {
+    failure = error;
+    setApiState(t('dash.apiConnected'), 'ok');
+  } finally {
+    kpiGroupsBusy = false;
+    updateServiceManagementControls();
+  }
+  if (failure) {
+    if (kpiGroupsStateStale(failure)) {
+      await reloadAfterKpiConflict();
+    } else {
+      const key = kpiGroupErrorKey(failure);
+      showKpiGroupsError(key ? t(key) : failure.message);
+    }
+    return false;
+  }
+  // Selects, filters and the notice depend on the groups: re-read the catalogue with them.
+  setKpiGroupsDirty(false);
+  await loadServiceManagement();
+  return true;
+}
+
+async function saveKpiGroups() {
+  if (kpiGroupsBusy || !kpiGroupsDirty) return;
+  const current = collectKpiGroupsPayload();
+  const problem = kpiGroupsProblem(current);
+  if (problem) {
+    showKpiGroupsError(t(problem));
+    return;
+  }
+  const changes = kpiGroupChanges(current, JSON.parse(kpiGroupsSavedSnapshot));
+  if (!changes.changes.length) {
+    setKpiGroupsDirty(false);
+    return;
+  }
+  await runKpiGroupsMutation(() => patchJson('/dashboard/kpi-groups', changes));
+}
+
+async function addKpiGroup(event) {
+  event.preventDefault();
+  if (kpiGroupsBusy || kpiGroupsDirty) return;
+  const problem = groupTitleProblem(els.kpiGroupAddTitle.value);
+  if (problem) {
+    showKpiGroupsError(t(problem));
+    return;
+  }
+  const body = {
+    title: normalizeGroupTitle(els.kpiGroupAddTitle.value),
+    counts_as_extra: els.kpiGroupAddExtra.checked,
+  };
+  const ok = await runKpiGroupsMutation(() => postJson('/dashboard/kpi-groups', body));
+  if (ok) {
+    els.kpiGroupAddTitle.value = '';
+    els.kpiGroupAddExtra.checked = true;
+  }
 }
 
 // Which window the deltas are measured against depends on the preset, and the same dates
@@ -3309,6 +3620,8 @@ async function init() {
   renderServicesTable([]);
   renderExtraServicesTable([]);
   renderServiceManagement({ rows: [], categories: [] });
+  kpiGroupsData = { groups: [] };
+  renderKpiGroups();
   await startSession();
 }
 
@@ -3416,7 +3729,15 @@ els.planSettingsSave.addEventListener('click', () => savePlanSettings());
 els.serviceFilterLoad.addEventListener('click', () => loadServiceManagement());
 els.serviceFilterBranch.addEventListener('change', () => loadServiceManagement());
 els.serviceFilterCategory.addEventListener('change', () => loadServiceManagement());
-els.serviceFilterExtra.addEventListener('change', () => loadServiceManagement());
+els.serviceFilterGroup.addEventListener('change', () => loadServiceManagement());
+els.serviceUnreviewedShow.addEventListener('click', () => {
+  // The notice counts the whole backlog, so the list it opens must not stay narrowed by an earlier branch or search.
+  els.serviceFilterBranch.value = '';
+  els.serviceFilterCategory.value = '';
+  els.serviceFilterQuery.value = '';
+  els.serviceFilterGroup.value = 'unreviewed';
+  loadServiceManagement();
+});
 els.serviceFilterQuery.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') loadServiceManagement();
 });
@@ -3424,6 +3745,27 @@ els.serviceFilterQuery.addEventListener('keydown', (event) => {
   if (editEventChecksDraft(event)) updateServiceManagementDirtyFromForm();
 }));
 els.serviceManagementSave.addEventListener('click', () => saveServiceManagement());
+['input', 'change'].forEach((type) => els.kpiGroupsTable.addEventListener(type, (event) => {
+  if (editEventChecksDraft(event)) updateKpiGroupsDirtyFromForm();
+}));
+els.kpiGroupsTable.addEventListener('click', (event) => {
+  const button = event.target.closest('.kpi-group-toggle');
+  if (!button || button.disabled) return;
+  const row = button.closest('tr');
+  const active = row.dataset.active !== '1';
+  row.dataset.active = active ? '1' : '0';
+  row.classList.toggle('is-archived', !active);
+  row.querySelector('.kpi-group-status').textContent = active ? t('dash.kpiGroupActive') : t('dash.kpiGroupArchived');
+  button.textContent = active ? t('dash.kpiGroupArchive') : t('dash.kpiGroupRestore');
+  updateKpiGroupsDirtyFromForm();
+});
+els.kpiGroupAddForm.addEventListener('submit', (event) => addKpiGroup(event));
+els.kpiGroupsSave.addEventListener('click', () => saveKpiGroups());
+els.kpiGroupsReset.addEventListener('click', () => {
+  if (kpiGroupsBusy) return;
+  showKpiGroupsError('');
+  renderKpiGroups();
+});
 els.serviceManagementReset.addEventListener('click', () => {
   if (serviceManagementSavedData) {
     renderServiceManagement(structuredClone(serviceManagementSavedData));
@@ -3517,7 +3859,7 @@ els.profileSettingsLink?.addEventListener('click', async (event) => {
 function navigationNeedsGuard() {
   return protectedSavePending()
     || hasProtectedDirtyChanges()
-    || (activeView === 'serviceManagement' && (serviceManagementDirty || serviceManagementMutationPending));
+    || (activeView === 'serviceManagement' && (serviceManagementDirty || serviceManagementMutationPending || kpiGroupsDirty || kpiGroupsBusy));
 }
 
 window.addEventListener('popstate', async (event) => {

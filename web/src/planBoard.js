@@ -3,9 +3,11 @@
 
 import { spansBranches } from './planStaffTable.js';
 
+// The owner's KPI groups (`kpi_group` metrics, payload order) sit between the average check and the cosmetics.
+const KPI_GROUPS_AT = 'kpi_groups';
 const BARBER_ROWS = [
-  'revenue', 'clients', 'avg_check_total', 'wax_qty', 'head_care_qty', 'face_care_qty',
-  'camouflage_qty', 'cosmo_qty', 'cosmo_sum', 'opz_pct', 'opz_qty', 'extra_services_qty', 'extra_services_pct',
+  'revenue', 'clients', 'avg_check_total', KPI_GROUPS_AT,
+  'cosmo_qty', 'cosmo_sum', 'opz_pct', 'opz_qty', 'extra_services_qty', 'extra_services_pct',
 ];
 const ADMIN_ROWS = [
   'reviews_qty', 'opz_qty', 'opz_pct', 'cosmo_sum', 'cosmo_qty', 'clients', 'extra_services_qty', 'extra_services_pct',
@@ -25,6 +27,7 @@ function planOf(group, code) {
 
 function section(key, groups, codes, metricsByCode, { rules = null, ruleCodes = null, allAggregate = false } = {}) {
   const rows = codes
+    .flatMap((code) => (code === KPI_GROUPS_AT ? [...metricsByCode.values()].filter((m) => m.kpi_group).map((m) => m.code) : [code]))
     .filter((code) => metricsByCode.has(code))
     .map((code) => ({
       code,

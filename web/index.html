@@ -637,6 +637,9 @@
     .demo-mode #plan-settings-reset,
     .demo-mode #service-management-save,
     .demo-mode #service-management-reset,
+    .demo-mode #kpi-groups-save,
+    .demo-mode #kpi-groups-reset,
+    .demo-mode #kpi-group-add-form,
     .demo-mode #review-fact-save,
     .demo-mode #opz-fact-save,
     .demo-mode #yandex-pay-save,
@@ -1364,7 +1367,55 @@
     }
 
     .services-toolbar {
-      grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) minmax(180px, 1.2fr) auto auto;
+      grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) minmax(180px, 1.2fr) minmax(160px, 1fr) auto;
+    }
+
+    .service-table select {
+      width: 100%;
+      min-width: 150px;
+    }
+
+    .service-table td.service-extra-mark {
+      text-align: center;
+    }
+
+    .service-unreviewed-notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+      padding: 10px 14px;
+      border: 1px solid #fcd34d;
+      border-radius: 8px;
+      background: #fffbeb;
+      color: #92400e;
+      font-size: 14px;
+    }
+
+    .kpi-groups-panel { margin-top: 16px; }
+    .kpi-groups-panel #kpi-groups-hint { text-align: left; }
+
+    .kpi-groups-error {
+      margin-bottom: 8px;
+      color: #b91c1c;
+      font-size: 13px;
+    }
+
+    .kpi-group-table td { vertical-align: middle; }
+
+    .kpi-group-table input[type="number"] { width: 90px; }
+
+    .kpi-group-table input[type="text"] { width: 100%; min-width: 160px; }
+
+    .kpi-group-table tr.is-archived input[type="text"] { color: #64748b; }
+
+    .kpi-group-add {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) auto auto;
+      align-items: end;
+      gap: 12px;
+      margin-top: 14px;
     }
 
     .checkline {
@@ -1877,7 +1928,11 @@
       }
 
       .services-toolbar {
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+
+      .kpi-group-add {
+        grid-template-columns: minmax(0, 1fr);
       }
 
       .toolbar button {
@@ -2483,14 +2538,19 @@
           <span data-i18n="dash.search">Cerca</span>
           <input type="search" id="service-filter-query" placeholder="Nome o ID" data-i18n-attr="placeholder:dash.searchNameId" />
         </label>
-        <label class="checkline">
-          <input type="checkbox" id="service-filter-extra" />
-          <span data-i18n="dash.onlyExtra">Solo servizi extra</span>
+        <label>
+          <span data-i18n="dash.kpiGroup">Gruppo KPI</span>
+          <select id="service-filter-group"></select>
         </label>
         <button type="button" id="service-filter-load" data-i18n="dash.refresh">Aggiorna</button>
       </section>
 
       <div class="view-loader" hidden></div>
+
+      <div class="service-unreviewed-notice" id="service-unreviewed-notice" hidden>
+        <span id="service-unreviewed-text"></span>
+        <button type="button" class="secondary" id="service-unreviewed-show" data-i18n="dash.show">Mostra</button>
+      </div>
 
       <div class="panel wide">
         <div class="panel-title">
@@ -2502,6 +2562,32 @@
           <span id="service-management-dirty" class="plan-settings-dirty" data-i18n="dash.unsavedChanges">Ci sono modifiche non salvate</span>
           <button type="button" class="secondary" id="service-management-reset" data-i18n="dash.resetChanges">Annulla modifiche</button>
           <button type="button" id="service-management-save" data-i18n="dash.save">Salva</button>
+        </div>
+      </div>
+
+      <div class="panel wide kpi-groups-panel" id="kpi-groups-panel">
+        <div class="panel-title">
+          <h2 data-i18n="dash.kpiGroups">Gruppi KPI</h2>
+          <span class="meta" id="kpi-groups-meta"></span>
+        </div>
+        <p class="meta" id="kpi-groups-hint" data-i18n="dash.kpiGroupsHint"></p>
+        <div id="kpi-groups-error" class="kpi-groups-error" role="alert" hidden></div>
+        <div id="kpi-groups-table"></div>
+        <form class="kpi-group-add" id="kpi-group-add-form" novalidate>
+          <label>
+            <span data-i18n="dash.kpiGroupTitle">Nome</span>
+            <input type="text" id="kpi-group-add-title" maxlength="60" autocomplete="off" />
+          </label>
+          <label class="checkline">
+            <input type="checkbox" id="kpi-group-add-extra" checked />
+            <span data-i18n="dash.kpiGroupCountsAsExtra">Rientra nei servizi extra</span>
+          </label>
+          <button type="submit" id="kpi-group-add-submit" data-i18n="dash.kpiGroupAdd">Aggiungi gruppo</button>
+        </form>
+        <div class="plan-settings-actions">
+          <span id="kpi-groups-dirty" class="plan-settings-dirty" data-i18n="dash.unsavedChanges">Ci sono modifiche non salvate</span>
+          <button type="button" class="secondary" id="kpi-groups-reset" data-i18n="dash.resetChanges">Annulla modifiche</button>
+          <button type="button" id="kpi-groups-save" data-i18n="dash.save">Salva</button>
         </div>
       </div>
     </section>

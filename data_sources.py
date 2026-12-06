@@ -12,7 +12,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Company, Group, PortalBranch, YClientsCredential
-from portal_tenant_ownership import can_reassign_branch_from_tenant, reassign_branch_from_admin_only_tenant
+from portal_tenant_ownership import (
+    can_reassign_branch_from_tenant,
+    drop_branch_group_rows,
+    reassign_branch_from_admin_only_tenant,
+)
 from yclients_api import YClientsAPI
 from yclients_credentials import decrypt_secret
 
@@ -268,6 +272,8 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
                         db, other.portal_account_id, portal_account_id
                     ):
                         company = other
+                        if company.portal_account_id != portal_account_id:
+                            await drop_branch_group_rows(db, company.id)
                         company.portal_account_id = portal_account_id
                         break
             if company is None:

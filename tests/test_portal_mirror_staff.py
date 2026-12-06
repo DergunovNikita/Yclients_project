@@ -188,7 +188,7 @@ async def test_saving_the_plan_survives_a_fired_mirror_row_with_a_saved_plan_inp
     await dashboard_service.save_plan_settings(
         async_session,
         '2025-03',
-        [{'company_id': 1, 'wax_pct': 10}],
+        [{'company_id': 1, 'cosmo_pct': 10}],
         [{
             'company_id': 1, 'staff_id': 1, 'staff_category': barber['staff_category'],
             'clients': 40, 'avg_check_total': 1000,

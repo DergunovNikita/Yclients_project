@@ -55,7 +55,9 @@ from models import (
     GoodCatalog,
     GoodCategoryCatalog,
     GoodTransaction,
+    KpiGroup,
     ManualFactMetric,
+    PlanBranchGroupSetting,
     PlanBranchSetting,
     PlanMetric,
     PlanStaffInput,
@@ -63,7 +65,6 @@ from models import (
     PortalUser,
     PORTAL_MIRROR_POSITIONS,
     ServiceCatalog,
-    ServiceLabel,
     Staff,
     StaffPositionMonth,
     StaffSchedule,
@@ -76,16 +77,25 @@ from portal_audit import log_portal_audit
 from plan_config import (
     ADMIN_METRIC_CODES,
     OPZ_QTY_CODE,
-    PLAN_FACT_METRICS,
-    RAW_PLAN_FACT_CODES,
     REVIEWS_QTY_CODE,
+    STAFF_CATEGORIES,
     STAFF_CATEGORY_LABELS,
-    STAFF_CATEGORY_METRIC_CODES,
+    MetricCatalog,
     metric_scope_for_category,
     is_visible_staff_plan,
-    metrics_for_category,
     normalize_plan_text,
     normalize_staff_category,
+)
+from kpi_groups import (
+    ACTIVE_GROUP_LINK,
+    IS_EXTRA_GROUP,
+    GroupInfo,
+    TenantGroup,
+    active_groups,
+    metric_catalog,
+    tenant_groups,
+    financial_group_on,
+    transaction_group_on,
 )
 from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE
 
@@ -95,7 +105,6 @@ GOODS_SALE_TYPE_ID = 1
 SERVICE_SOLD_ITEM_TYPE = 'service'
 GOODS_SOLD_ITEM_TYPE = 'goods_transaction'
 PLAN_SETTINGS_SOURCE = 'dashboard_plan_settings'
-GOODS_KPI_CODES = ('wax_qty', 'camouflage_qty', 'face_care_qty', 'head_care_qty')
 COMPLETED_ATTENDANCE = 1
 # Months asked per query of `_fired_staff_active_months`: every month binds its own dates and branch ids, and one
 # query for a window of the whole allowed calendar (2000-2099) would exceed the driver's limit on parameters.
@@ -114,52 +123,16 @@ PERSONAL_ACCOUNT_EXPENSE_MARKERS = ('пополн', 'личн', 'депозит'
 NON_CASH_ACCOUNT_MARKERS = ('бонус', 'скид', 'лояльн', 'сертификат')
 NON_COSMETICS_GOODS_MARKERS = ('сертификат', 'абонемент', 'налог')
 
-WAX_TITLE_PARTS = ('воск',)
-CAMOUFLAGE_TITLE_PARTS = ('камуфляж',)
-FACE_CARE_TITLE_PARTS = (
-    'spa volcano',
-    'спа volcano',
-    'black mask',
-    'спа для лица',
-    'для лица',
-    'уход за кожей лица',
-    'уход за бородой и кожей лица',
-    'кожей лица',
-)
-HEAD_CARE_TITLE_PARTS = (
-    'пилинг',
-    'компл. мойка',
-    'комплексное мытье головы',
-    'комплексное мытьё головы',
-    'мытье головы',
-    'мытьё головы',
-    'уход за гол',
-    'уход за кожей головы',
-    'кожей головы',
-)
-
 BRANCH_SETTING_FIELDS = (
-    'wax_pct',
-    'head_care_pct',
-    'face_care_pct',
-    'camouflage_pct',
     'cosmo_pct',
     'opz_pct',
     'cosmo_price',
 )
 PERCENT_SETTING_FIELDS = (
-    'wax_pct',
-    'head_care_pct',
-    'face_care_pct',
-    'camouflage_pct',
     'cosmo_pct',
     'opz_pct',
 )
 PLAN_RULE_METRIC_CODES = {
-    'wax_pct': 'wax_qty',
-    'head_care_pct': 'head_care_qty',
-    'face_care_pct': 'face_care_qty',
-    'camouflage_pct': 'camouflage_qty',
     'cosmo_pct': 'cosmo_qty',
     'opz_pct': 'opz_qty',
 }
@@ -1876,72 +1849,6 @@ async def _client_recency_block(
     }
 
 
-def _title_matches(title: Optional[str], parts: tuple[str, ...]) -> bool:
-    """Whether a service title belongs to a KPI group, by substring.
-
-    The one definition of the rule. It runs in Python rather than SQL because the whole
-    database holds under 200 distinct service titles: resolving the group once over that
-    list and pushing the answer back as an equality beats re-testing a few dozen
-    substrings on every fact row. It also settles the dialect split the SQL version had to
-    work around by hand — PostgreSQL's lower() folds Cyrillic, SQLite's does not, while
-    Python's str.lower() folds both.
-    """
-    haystack = (title or '').lower()
-    return any(part.lower() in haystack for part in parts)
-
-
-def _service_qty_sum(title_expr, titles: list[str]):
-    """Sum of transaction amounts whose service title is one of `titles`."""
-    return func.coalesce(
-        func.sum(
-            case(
-                (title_expr.in_(titles), func.coalesce(Transaction.amount, 0)),
-                else_=0,
-            )
-        ),
-        0,
-    )
-
-
-# The KPI groups a service title can fall into, and the substrings that put it there.
-SERVICE_GROUP_TITLE_PARTS = {
-    'wax_qty': WAX_TITLE_PARTS,
-    'camouflage_qty': CAMOUFLAGE_TITLE_PARTS,
-    'face_care_qty': FACE_CARE_TITLE_PARTS,
-    'head_care_qty': HEAD_CARE_TITLE_PARTS,
-}
-
-
-async def _service_group_titles(db: AsyncSession) -> dict[str, list[str]]:
-    """Service titles of each KPI group, resolved once per session.
-
-    Both sides of the coalesce the fact queries read (`_kpi_service_title`) are collected — the
-    transaction's own copy of the title and the catalog's — so the answer can be compared against
-    that raw expression, with no lower() for the two dialects to disagree on.
-    """
-    cached = db.info.get('service_group_titles')
-    if cached is not None:
-        return cached
-    # Two DISTINCTs merged here rather than one SQL UNION: the union hashes both inputs
-    # together in a single non-parallel pass, which measured 536ms against 51ms for the
-    # separate scans, and this runs on every request including the ones showing a month.
-    titles = set()
-    for column in (Transaction.service_title, ServiceCatalog.title):
-        rows = (await db.execute(select(column).where(column.is_not(None)).distinct())).all()
-        titles.update(row[0] for row in rows)
-    resolved = {
-        code: sorted(title for title in titles if _title_matches(title, parts))
-        for code, parts in SERVICE_GROUP_TITLE_PARTS.items()
-    }
-    db.info['service_group_titles'] = resolved
-    return resolved
-
-
-def _kpi_service_title():
-    """The title a KPI group is matched against: the visit line's own, else the catalog's, never an empty string."""
-    return func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, '')
-
-
 def _service_group_key(title_expr, service_id_expr):
     normalized_title = func.lower(func.replace(title_expr, 'ё', 'е'))
     return func.coalesce(func.nullif(normalized_title, ''), cast(service_id_expr, String))
@@ -1964,24 +1871,10 @@ def _transaction_title_lookup():
     )
 
 
-def _transaction_service_label_join():
-    return and_(
-        ServiceLabel.service_id == Transaction.service_id,
-        ServiceLabel.company_id == Appointment.company_id,
-    )
-
-
 def _financial_account_join():
     return and_(
         AccountCatalog.company_id == FinancialTransaction.company_id,
         AccountCatalog.account_id == FinancialTransaction.account_id,
-    )
-
-
-def _financial_service_label_join():
-    return and_(
-        ServiceLabel.service_id == FinancialTransaction.sold_item_id,
-        ServiceLabel.company_id == Appointment.company_id,
     )
 
 
@@ -2023,9 +1916,6 @@ def _derive_metric_values(
     ):
         out['opz_pct'] = 100.0 * out.get('opz_qty', 0.0) / clients if clients else 0.0
 
-    if 'extra_services_qty' not in out and any(code in out for code in GOODS_KPI_CODES):
-        out['extra_services_qty'] = sum(out.get(code, 0.0) for code in GOODS_KPI_CODES)
-
     if (not prefer_explicit or 'extra_services_pct' not in out) and (
         include_zero_derived
         or ('extra_services_qty' in out and 'clients' in out)
@@ -2040,10 +1930,10 @@ def _derive_metric_values(
     return out
 
 
-def _sum_metric_components(component_rows: list[dict[str, float]]) -> dict[str, float]:
+def _sum_metric_components(component_rows: list[dict[str, float]], catalog: MetricCatalog) -> dict[str, float]:
     summed: dict[str, float] = {}
     for values in component_rows:
-        for code in RAW_PLAN_FACT_CODES:
+        for code in catalog.raw_codes:
             if code in values:
                 summed[code] = summed.get(code, 0.0) + float(values[code] or 0.0)
     return _derive_metric_values(summed, include_zero_derived=False, prefer_explicit=False)
@@ -2136,7 +2026,7 @@ async def _revenue_block(
         allowed_company_ids=allowed_company_ids,
         factual_at=factual_at,
     )
-    extra_condition = ServiceLabel.is_extra.is_(True)
+    extra_condition = IS_EXTRA_GROUP
     if extra_appointment_condition is not None:
         extra_condition = and_(
             extra_condition,
@@ -2164,7 +2054,7 @@ async def _revenue_block(
         )
         .select_from(Appointment)
         .outerjoin(Transaction, Transaction.appointment_id == Appointment.id)
-        .outerjoin(ServiceLabel, _transaction_service_label_join())
+        .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on())
         .where(cond)
     )
     # Only extra_amount is projected: the plain per-row amount would let us sum a
@@ -2180,7 +2070,7 @@ async def _revenue_block(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .outerjoin(ServiceLabel, _financial_service_label_join())
+            .outerjoin(ACTIVE_GROUP_LINK, financial_group_on())
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
                 _service_paid_filters(
@@ -2673,7 +2563,7 @@ async def fetch_year_over_year_facts(
         )
     ]
     extra_amount = case(
-        (ServiceLabel.is_extra.is_(True), func.coalesce(Transaction.amount, 0)),
+        (IS_EXTRA_GROUP, func.coalesce(Transaction.amount, 0)),
         else_=0,
     )
     appointment_annual_rows = (
@@ -2686,7 +2576,7 @@ async def fetch_year_over_year_facts(
             )
             .select_from(Appointment)
             .outerjoin(Transaction, Transaction.appointment_id == Appointment.id)
-            .outerjoin(ServiceLabel, _transaction_service_label_join())
+            .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on())
             .where(*appointment_filters)
             .group_by(appointment_year)
         )
@@ -3050,227 +2940,6 @@ async def fetch_revenue_daily(
     return rows
 
 
-async def fetch_dashboard_services(
-    db: AsyncSession,
-    *,
-    company_id: int | None = None,
-    q: str | None = None,
-    category: str | None = None,
-    is_extra: bool | None = None,
-    allowed_company_ids: list[int] | None = None,
-) -> dict[str, Any]:
-    label_join = and_(
-        ServiceLabel.company_id == ServiceCatalog.company_id,
-        ServiceLabel.service_id == ServiceCatalog.service_id,
-    )
-    stmt = (
-        select(
-            ServiceCatalog.company_id,
-            Company.title.label('company_title'),
-            ServiceCatalog.service_id,
-            ServiceCatalog.title,
-            ServiceCatalog.category_title,
-            ServiceCatalog.updated_at,
-            ServiceLabel.is_extra,
-            ServiceLabel.updated_at.label('label_updated_at'),
-        )
-        .select_from(ServiceCatalog)
-        .join(Company, Company.id == ServiceCatalog.company_id)
-        .outerjoin(ServiceLabel, label_join)
-    )
-    # The catalogue is a setting, not a report, so there is no period to cut against: the
-    # question is whether the branch is the tenant's today. A branch that has left keeps its
-    # history in the reports, but its services stop being ours to edit.
-    today = factual_branch_date()
-    filters = [
-        ServiceCatalog.is_active.is_(True),
-        branch_window_overlap_clause(ServiceCatalog.company_id, today, today),
-    ]
-    if company_id is not None:
-        filters.append(ServiceCatalog.company_id == company_id)
-    elif allowed_company_ids is not None:
-        filters.append(ServiceCatalog.company_id.in_(allowed_company_ids))
-    if q:
-        needle = f'%{q.strip().lower()}%'
-        filters.append(
-            or_(
-                func.lower(ServiceCatalog.title).like(needle),
-                cast(ServiceCatalog.service_id, String).like(f'%{q.strip()}%'),
-            )
-        )
-    if is_extra is True:
-        filters.append(ServiceLabel.is_extra.is_(True))
-    elif is_extra is False:
-        filters.append(or_(ServiceLabel.service_id.is_(None), ServiceLabel.is_extra.is_(False)))
-    stmt = stmt.where(*filters)
-    # company_id/service_id (the table's own primary key) as the final tiebreaker: two
-    # services can otherwise share a company+category+title and swap places whenever the
-    # query plan changes.
-    stmt = stmt.order_by(
-        *branch_order_by(),
-        ServiceCatalog.category_title.asc(),
-        ServiceCatalog.title.asc(),
-        ServiceCatalog.company_id.asc(),
-        ServiceCatalog.service_id.asc(),
-    )
-    rows = (await db.execute(stmt)).all()
-
-    out_rows = [
-        {
-            'company_id': int(row.company_id),
-            'company_title': row.company_title,
-            'service_id': int(row.service_id),
-            'title': row.title or '',
-            'category_title': _service_display_category(row.category_title, row.title),
-            'updated_at': _iso_datetime(row.updated_at),
-            'is_extra': bool(row.is_extra) if row.is_extra is not None else False,
-            'label_updated_at': _iso_datetime(row.label_updated_at),
-        }
-        for row in rows
-    ]
-    categories = sorted({row['category_title'] for row in out_rows if row['category_title']})
-    if category:
-        out_rows = [row for row in out_rows if row['category_title'] == category]
-
-    return {'rows': out_rows, 'categories': categories}
-
-
-async def _editable_service_catalog(
-    db: AsyncSession,
-    company_id: int,
-    service_id: int,
-    *,
-    allowed_company_ids: list[int] | None,
-) -> ServiceCatalog:
-    if allowed_company_ids is not None and company_id not in set(allowed_company_ids):
-        raise ValueError('company is not allowed')
-    # The listing hides a branch that has left the tenant; a stale tab must not relabel its services,
-    # which would rewrite the extra-service figures of history the reports still show.
-    window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
-    if window is not None and window.end is not None and window.end < factual_branch_date():
-        raise ValueError('company is not allowed')
-    catalog = await db.get(ServiceCatalog, {'company_id': company_id, 'service_id': service_id})
-    if catalog is None:
-        raise ValueError('unknown service for company')
-    return catalog
-
-
-async def _apply_service_label(
-    db: AsyncSession,
-    catalog: ServiceCatalog,
-    *,
-    is_extra: bool,
-    now: datetime,
-) -> None:
-    company_id = int(catalog.company_id)
-    service_id = int(catalog.service_id)
-    if is_extra:
-        label = await db.get(ServiceLabel, {'company_id': company_id, 'service_id': service_id})
-        if label is None:
-            db.add(
-                ServiceLabel(
-                    company_id=company_id,
-                    service_id=service_id,
-                    is_extra=True,
-                    source='dashboard',
-                    updated_at=now,
-                )
-            )
-        else:
-            label.is_extra = True
-            label.source = 'dashboard'
-            label.updated_at = now
-    else:
-        await db.execute(
-            delete(ServiceLabel).where(
-                ServiceLabel.company_id == company_id,
-                ServiceLabel.service_id == service_id,
-            )
-        )
-
-
-async def _rows_by_service_key(db: AsyncSession, model, keys: list[tuple[int, int]]) -> dict[tuple[int, int], Any]:
-    """Load company_id/service_id-keyed rows for the given keys in one query."""
-    if not keys:
-        return {}
-    rows = await db.execute(
-        select(model).where(tuple_(model.company_id, model.service_id).in_(keys))
-    )
-    return {(int(row.company_id), int(row.service_id)): row for row in rows.scalars()}
-
-
-SERVICE_LABELS_CONFLICT_DETAIL = 'Service labels were changed by someone else; reload and try again'
-
-
-class ServiceLabelsConflict(Exception):
-    """A concurrent save created the same first label this one was about to insert."""
-
-
-async def save_service_management(
-    db: AsyncSession,
-    *,
-    row_changes: list[dict[str, Any]],
-    allowed_company_ids: list[int] | None,
-    actor_user_id: Optional[int],
-    portal_account_id: Optional[int],
-) -> dict[str, list[dict[str, Any]]]:
-    """Validate and persist a service-label batch in one transaction, with one audit event."""
-    if not row_changes:
-        return {'rows': []}
-
-    try:
-        catalogs: dict[tuple[int, int], ServiceCatalog] = {}
-        for change in row_changes:
-            key = (int(change['company_id']), int(change['service_id']))
-            catalogs[key] = await _editable_service_catalog(
-                db,
-                *key,
-                allowed_company_ids=allowed_company_ids,
-            )
-
-        now = factual_now()
-        for change in row_changes:
-            key = (int(change['company_id']), int(change['service_id']))
-            await _apply_service_label(db, catalogs[key], is_extra=bool(change['is_extra']), now=now)
-
-        await db.flush()
-        keys = list(catalogs)
-        labels = await _rows_by_service_key(db, ServiceLabel, keys)
-        normalized_rows = []
-        for company_id, service_id in keys:
-            label = labels.get((company_id, service_id))
-            normalized_rows.append({
-                'company_id': company_id,
-                'service_id': service_id,
-                'is_extra': bool(label.is_extra) if label is not None else False,
-                'label_updated_at': _iso_datetime(label.updated_at) if label is not None else None,
-                'mutation_updated_at': _iso_datetime(now),
-            })
-
-        await log_portal_audit(
-            db,
-            actor_user_id=actor_user_id,
-            portal_account_id=portal_account_id,
-            action='service_labels.updated',
-            target_type='service_labels',
-            metadata={
-                'rows': [
-                    {'company_id': row['company_id'], 'service_id': row['service_id'], 'is_extra': row['is_extra']}
-                    for row in normalized_rows
-                ],
-            },
-        )
-        await db.commit()
-        return {'rows': normalized_rows}
-    except IntegrityError:
-        # The rival's first label can surface at any autoflush of the batch, not only the explicit flush.
-        await db.rollback()
-        raise ServiceLabelsConflict(SERVICE_LABELS_CONFLICT_DETAIL) from None
-    except Exception:
-        await db.rollback()
-        raise
-
-
 async def fetch_top_services(
     db: AsyncSession,
     start: date,
@@ -3291,7 +2960,7 @@ async def fetch_top_services(
     attribution `_staff_rows` uses); rows then carry `staff_id`, `staff_name` and `company_title`.
     The counted rows are the same either way, so totals do not move.
 
-    `only_extra` keeps the services labelled as extra (`ServiceLabel.is_extra`). Such a list is
+    `only_extra` keeps the services of the active groups that count as extra. Such a list is
     keyed by the counted rows alone — a paid-only service is not listed — and ordered by units
     sold before revenue, the reverse of the plain list.
     """
@@ -3320,7 +2989,7 @@ async def fetch_top_services(
     title_expr = func.trim(func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, ''))
     group_key = _service_group_key(title_expr, Transaction.service_id)
     staff_group = (Appointment.staff_id,) if group_by_staff else ()
-    extra_filter = [ServiceLabel.is_extra.is_(True)] if only_extra else []
+    extra_filter = [IS_EXTRA_GROUP] if only_extra else []
     count_stmt = (
         select(
             group_key.label('group_key'),
@@ -3343,7 +3012,7 @@ async def fetch_top_services(
         .join(Appointment, Appointment.id == Transaction.appointment_id)
     )
     if only_extra:
-        count_stmt = count_stmt.join(ServiceLabel, _transaction_service_label_join())
+        count_stmt = count_stmt.join(ACTIVE_GROUP_LINK, transaction_group_on())
     count_stmt = (
         count_stmt.outerjoin(ServiceCatalog, _transaction_service_catalog_join())
         .where(
@@ -3411,7 +3080,7 @@ async def fetch_top_services(
             )
         )
         if only_extra:
-            branch = branch.join(ServiceLabel, _financial_service_label_join())
+            branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on())
         branch = (
             branch.outerjoin(ServiceCatalog, _financial_service_catalog_join())
             .outerjoin(AccountCatalog, _financial_account_join())
@@ -3601,40 +3270,32 @@ async def _service_group_counts(
     company_id: int,
     factual_at: Optional[datetime] = None,
 ) -> dict[str, float]:
-    group_titles = await _service_group_titles(db)
-    title_expr = _kpi_service_title()
+    """Units sold per active KPI group of the branch (zero without sales) and the extra-services sum."""
+    groups = await active_groups(db, [company_id])
     stmt = (
         select(
-            _service_qty_sum(title_expr, group_titles['wax_qty']).label('wax_qty'),
-            _service_qty_sum(title_expr, group_titles['camouflage_qty']).label('camouflage_qty'),
-            _service_qty_sum(title_expr, group_titles['face_care_qty']).label('face_care_qty'),
-            _service_qty_sum(title_expr, group_titles['head_care_qty']).label('head_care_qty'),
-            func.coalesce(
-                func.sum(
-                    case(
-                        (ServiceLabel.is_extra.is_(True), func.coalesce(Transaction.amount, 0)),
-                        else_=0,
-                    )
-                ),
-                0,
-            ).label('extra_services_qty'),
+            KpiGroup.code,
+            KpiGroup.counts_as_extra,
+            func.coalesce(func.sum(func.coalesce(Transaction.amount, 0)), 0).label('qty'),
         )
         .select_from(Transaction)
         .join(Appointment, Appointment.id == Transaction.appointment_id)
-        .outerjoin(ServiceCatalog, _transaction_service_catalog_join())
-        .outerjoin(ServiceLabel, _transaction_service_label_join())
-        .where(
-            _appt_revenue_filters(start, end, company_id, factual_at=factual_at)
-        )
+        .join(ACTIVE_GROUP_LINK, transaction_group_on())
+        .where(_appt_revenue_filters(start, end, company_id, factual_at=factual_at))
+        .group_by(KpiGroup.code, KpiGroup.counts_as_extra)
     )
-    row = (await db.execute(stmt)).one()
-    return {
-        'wax_qty': float(row.wax_qty or 0),
-        'camouflage_qty': float(row.camouflage_qty or 0),
-        'face_care_qty': float(row.face_care_qty or 0),
-        'head_care_qty': float(row.head_care_qty or 0),
-        'extra_services_qty': float(row.extra_services_qty or 0),
-    }
+    return _group_facts(groups, (await db.execute(stmt)).all())
+
+
+def _group_facts(groups: list[GroupInfo], rows) -> dict[str, float]:
+    """Facts of one scope from `(code, counts_as_extra, qty)` rows: every catalog code plus `extra_services_qty`."""
+    facts = {group.code: 0.0 for group in groups}
+    facts['extra_services_qty'] = 0.0
+    for row in rows:
+        facts[row.code] = facts.get(row.code, 0.0) + float(row.qty or 0)
+        if row.counts_as_extra:
+            facts['extra_services_qty'] += float(row.qty or 0)
+    return facts
 
 
 async def _extra_service_revenue_by_staff(
@@ -3644,7 +3305,7 @@ async def _extra_service_revenue_by_staff(
     company_ids: list[int] | None,
     factual_at: Optional[datetime] = None,
 ) -> dict[int, float] | None:
-    """Paid revenue of dashboard-labeled extra services, per visit master.
+    """Paid revenue of the services of extra-service groups, per visit master.
 
     Grouped by ``Appointment.staff_id`` to match how the plan/fact quantities are attributed.
     """
@@ -3658,7 +3319,7 @@ async def _extra_service_revenue_by_staff(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .join(ServiceLabel, _financial_service_label_join())
+            .join(ACTIVE_GROUP_LINK, financial_group_on())
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
                 _service_paid_filters(
@@ -3670,7 +3331,7 @@ async def _extra_service_revenue_by_staff(
                     factual_at=factual_at,
                 ),
                 _physical_account_condition(),
-                ServiceLabel.is_extra.is_(True),
+                IS_EXTRA_GROUP,
                 Appointment.staff_id.is_not(None),
             )
         )
@@ -4707,7 +4368,7 @@ async def _resolve_staff_role_periods(
                 PlanMetric.company_id.in_(company_ids),
                 PlanMetric.period_start <= plan_end,
                 PlanMetric.period_end >= plan_start,
-                PlanMetric.staff_category.in_(STAFF_CATEGORY_METRIC_CODES),
+                PlanMetric.staff_category.in_(STAFF_CATEGORIES),
             )
         )
     ).all()
@@ -4735,7 +4396,7 @@ async def _resolve_staff_role_periods(
                 input_candidates = [
                     row for row in input_by_staff.get((company_id, staff_id), [])
                     if row.period_start <= slice_end and row.period_end >= slice_start
-                    and row.staff_category in STAFF_CATEGORY_METRIC_CODES
+                    and row.staff_category in STAFF_CATEGORIES
                 ]
                 metric_candidates = [
                     row for row in metric_by_staff.get((company_id, staff_id), [])
@@ -5195,10 +4856,10 @@ async def _admin_extra_services_by_staff(
                 )
                 .select_from(Transaction)
                 .join(Appointment, Appointment.id == Transaction.appointment_id)
-                .join(ServiceLabel, _transaction_service_label_join())
+                .join(ACTIVE_GROUP_LINK, transaction_group_on())
                 .where(
                     _appt_revenue_filters(start, end, company_id, factual_at=factual_at),
-                    ServiceLabel.is_extra.is_(True),
+                    IS_EXTRA_GROUP,
                 )
                 .group_by(Transaction.appointment_id)
             )
@@ -5503,48 +5164,28 @@ async def _staff_fact_components_by_branch(
         if row.master_id is not None
     }
 
-    group_titles = await _service_group_titles(db)
-    title_expr = _kpi_service_title()
+    groups = await active_groups(db, [company_id])
     service_group_rows = (
         await db.execute(
             select(
                 Appointment.staff_id,
-                _service_qty_sum(title_expr, group_titles['wax_qty']).label('wax_qty'),
-                _service_qty_sum(title_expr, group_titles['camouflage_qty']).label('camouflage_qty'),
-                _service_qty_sum(title_expr, group_titles['face_care_qty']).label('face_care_qty'),
-                _service_qty_sum(title_expr, group_titles['head_care_qty']).label('head_care_qty'),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (ServiceLabel.is_extra.is_(True), func.coalesce(Transaction.amount, 0)),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ).label('extra_services_qty'),
+                KpiGroup.code,
+                KpiGroup.counts_as_extra,
+                func.coalesce(func.sum(func.coalesce(Transaction.amount, 0)), 0).label('qty'),
             )
             .select_from(Transaction)
             .join(Appointment, Appointment.id == Transaction.appointment_id)
-            .outerjoin(ServiceCatalog, _transaction_service_catalog_join())
-            .outerjoin(ServiceLabel, _transaction_service_label_join())
-            .where(
-                _appt_revenue_filters(
-                    start, end, company_id, factual_at=factual_at
-                )
-            )
-            .group_by(Appointment.staff_id)
+            .join(ACTIVE_GROUP_LINK, transaction_group_on())
+            .where(_appt_revenue_filters(start, end, company_id, factual_at=factual_at))
+            .group_by(Appointment.staff_id, KpiGroup.code, KpiGroup.counts_as_extra)
         )
     ).all()
+    rows_by_staff: dict[int, list] = defaultdict(list)
+    for row in service_group_rows:
+        if row.staff_id is not None:
+            rows_by_staff[int(row.staff_id)].append(row)
     service_groups_by_staff = {
-        int(row.staff_id): {
-            'wax_qty': float(row.wax_qty or 0.0),
-            'camouflage_qty': float(row.camouflage_qty or 0.0),
-            'face_care_qty': float(row.face_care_qty or 0.0),
-            'head_care_qty': float(row.head_care_qty or 0.0),
-            'extra_services_qty': float(row.extra_services_qty or 0.0),
-        }
-        for row in service_group_rows
-        if row.staff_id is not None
+        staff_id: _group_facts(groups, rows) for staff_id, rows in rows_by_staff.items()
     }
 
     barber_opz_by_staff: dict[int, float] = defaultdict(float)
@@ -5583,7 +5224,7 @@ async def _staff_fact_components_by_branch(
                 'extra_services_denominator': denominator,
                 'opz_qty': barber_opz_by_staff.get(staff_id, 0.0),
             }
-            values.update(service_groups_by_staff.get(staff_id, {}))
+            values.update(service_groups_by_staff.get(staff_id) or _group_facts(groups, []))
         values.update(goods_metrics_by_staff.get(staff_id, {}))
         facts_by_staff[staff_id] = _derive_metric_values(
             values,
@@ -5593,15 +5234,58 @@ async def _staff_fact_components_by_branch(
     return facts_by_staff
 
 
+def _with_derived_extras_plan(values: dict[str, float], catalog: MetricCatalog) -> dict[str, float]:
+    """A barber's or branch's plan of extra services is the sum of the plans of the groups counting as extra.
+
+    Read, not stored: the stored `extra_services_qty` / `_pct` are dropped, so clearing a group's flag or archiving
+    it moves plan and fact together in every period. Only groups with a plan add to it; none has one — no extras plan.
+    """
+    out = {code: value for code, value in values.items() if code not in ('extra_services_qty', 'extra_services_pct')}
+    if any(code in out for code in catalog.extra_codes):
+        out['extra_services_qty'] = sum(out.get(code, 0.0) for code in catalog.extra_codes)
+    return out
+
+
+async def _group_plan_pcts(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_ids: list[int],
+) -> dict[int, dict[int, tuple[str, bool, float]]]:
+    """`{company: {group_id: (code, is_active, fraction)}}` of the group percents saved for exactly this period."""
+    if not company_ids:
+        return {}
+    rows = await db.execute(
+        select(
+            PlanBranchGroupSetting.company_id,
+            PlanBranchGroupSetting.group_id,
+            KpiGroup.code,
+            KpiGroup.is_active,
+            PlanBranchGroupSetting.pct,
+        )
+        .join(KpiGroup, KpiGroup.id == PlanBranchGroupSetting.group_id)
+        .where(
+            PlanBranchGroupSetting.period_start == start,
+            PlanBranchGroupSetting.period_end == end,
+            PlanBranchGroupSetting.company_id.in_(company_ids),
+        )
+    )
+    out: dict[int, dict[int, tuple[str, bool, float]]] = {}
+    for company_id, group_id, code, is_active, pct in rows:
+        out.setdefault(int(company_id), {})[int(group_id)] = (code, bool(is_active), float(pct))
+    return out
+
+
 async def _plan_metric_components_by_company(
     db: AsyncSession,
     start: date,
     end: date,
     company_ids: list[int],
+    catalog: MetricCatalog,
 ) -> dict[int, dict[str, float]]:
     if not company_ids:
         return {}
-    metric_codes = {metric['code'] for metric in PLAN_FACT_METRICS}
+    metric_codes = {metric['code'] for metric in catalog.metrics}
     stmt = (
         select(PlanMetric.company_id, PlanMetric.metric_code, PlanMetric.value)
         .where(
@@ -5621,7 +5305,7 @@ async def _plan_metric_components_by_company(
     for row in rows:
         out.setdefault(row.company_id, {})[row.metric_code] = float(row.value or 0)
     return {
-        company_id: _derive_metric_values(values, include_zero_derived=False)
+        company_id: _derive_metric_values(_with_derived_extras_plan(values, catalog), include_zero_derived=False)
         for company_id, values in out.items()
     }
 
@@ -5631,6 +5315,7 @@ async def _plan_rules_for_branch(
     start: date,
     end: date,
     company_id: int,
+    catalog: MetricCatalog,
 ) -> dict[str, float] | None:
     """Percent rules the branch plan was generated from, keyed by the metric code each one produces."""
     setting = await db.scalar(
@@ -5640,14 +5325,18 @@ async def _plan_rules_for_branch(
             PlanBranchSetting.company_id == company_id,
         )
     )
+    group_pcts = (await _group_plan_pcts(db, start, end, [company_id])).get(company_id, {})
     window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
-    if setting is None or (window is not None and not window.covers(end)):
+    if window is not None and not window.covers(end):
         return None
-    rules = {
-        code: value
-        for field, code in PLAN_RULE_METRIC_CODES.items()
-        if (value := _setting_display_value(setting, field)) is not None
-    }
+    rules: dict[str, float] = {}
+    for code in catalog.group_codes:
+        for group_code, is_active, fraction in group_pcts.values():
+            if is_active and group_code == code:
+                rules[code] = _round_optional(fraction * 100.0)
+    for field, code in PLAN_RULE_METRIC_CODES.items():
+        if (value := _setting_display_value(setting, field)) is not None:
+            rules[code] = value
     return rules or None
 
 
@@ -5660,7 +5349,8 @@ async def _plan_metric_components_by_staff(
 ) -> tuple[dict[int, dict[str, float]], dict[int, str]]:
     if not staff_ids:
         return {}, {}
-    metric_codes = {metric['code'] for metric in PLAN_FACT_METRICS}
+    catalog = await metric_catalog(db, [company_id])
+    metric_codes = {metric['code'] for metric in catalog.metrics}
     stmt = (
         select(PlanMetric.staff_id, PlanMetric.staff_category, PlanMetric.metric_code, PlanMetric.value)
         .where(
@@ -5691,9 +5381,16 @@ async def _plan_metric_components_by_staff(
             PlanBranchSetting.company_id == company_id,
         )
     )
-    branch_values = {
+    branch_values: dict[str, Any] = {
         field: getattr(branch_setting, field, None)
         for field in BRANCH_SETTING_FIELDS
+    }
+    branch_values['group_pcts'] = {
+        code: fraction
+        for code, is_active, fraction in (await _group_plan_pcts(db, start, end, [company_id])).get(
+            company_id, {}
+        ).values()
+        if is_active
     }
     # The PlanMetric query above is cut by the window; input-derived values must follow it,
     # or a month the tenant does not own would keep its staff plans against a trimmed fact.
@@ -5711,22 +5408,26 @@ async def _plan_metric_components_by_staff(
                         },
                     },
                     branch_values,
+                    catalog,
                 )
             )
     categories: dict[int, str] = {
         int(row.staff_id): row.staff_category
         for row in input_rows
-        if row.staff_category in STAFF_CATEGORY_METRIC_CODES
+        if row.staff_category in STAFF_CATEGORIES
     }
     for row in rows:
         if row.staff_id is None:
             continue
         staff_id = int(row.staff_id)
         out.setdefault(staff_id, {})[row.metric_code] = float(row.value or 0)
-        if row.staff_category in STAFF_CATEGORY_METRIC_CODES:
+        if row.staff_category in STAFF_CATEGORIES:
             categories[staff_id] = row.staff_category
     return {
-        staff_id: _derive_metric_values(values, include_zero_derived=False)
+        staff_id: _derive_metric_values(
+            values if categories.get(staff_id) == 'administrator' else _with_derived_extras_plan(values, catalog),
+            include_zero_derived=False,
+        )
         for staff_id, values in out.items()
     }, categories
 
@@ -6057,7 +5758,7 @@ async def _resolve_plan_period(
 def _metric_cells(
     plan_values: dict[str, float],
     fact_values: dict[str, float],
-    metrics: tuple[dict[str, str], ...] = PLAN_FACT_METRICS,
+    metrics: tuple[dict[str, Any], ...],
 ) -> list[dict[str, Any]]:
     cells = []
     for metric in metrics:
@@ -6107,16 +5808,6 @@ def _is_visible_staff_row(
         or _has_fact_values(fact_values)
         or category == 'administrator'
     )
-
-
-def _metric_sets_payload() -> dict[str, list[dict[str, str]]]:
-    return {
-        'branch': list(PLAN_FACT_METRICS),
-        **{
-            category: list(metrics_for_category(category))
-            for category in STAFF_CATEGORY_METRIC_CODES
-        },
-    }
 
 
 def _metric_fact_value(group: dict[str, Any], code: str) -> float:
@@ -6341,10 +6032,10 @@ def _staff_leaderboards_payload(
     return payload
 
 
-def _goods_kpi_execution_payload(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    metric_by_code = {metric['code']: metric for metric in PLAN_FACT_METRICS}
+def _goods_kpi_execution_payload(groups: list[dict[str, Any]], catalog: MetricCatalog) -> list[dict[str, Any]]:
+    metric_by_code = {metric['code']: metric for metric in catalog.metrics}
     out = []
-    for code in GOODS_KPI_CODES:
+    for code in catalog.group_codes:
         metric = metric_by_code[code]
         plan_values = [
             plan
@@ -6366,6 +6057,7 @@ def _goods_kpi_execution_payload(groups: list[dict[str, Any]]) -> list[dict[str,
 def _selected_staff_plan_payload(
     selected_staff: dict[str, Any] | None,
     groups: list[dict[str, Any]],
+    catalog: MetricCatalog,
 ) -> dict[str, Any] | None:
     if not selected_staff:
         return None
@@ -6375,12 +6067,13 @@ def _selected_staff_plan_payload(
         return None
     cells_by_code = {cell['code']: cell for cell in group.get('metrics') or []}
     metrics = []
-    for metric in metrics_for_category(group.get('category')):
+    for metric in catalog.for_category(group.get('category')):
         cell = cells_by_code.get(metric['code'], {})
         metrics.append({
             'code': metric['code'],
             'label': metric['label'],
             'format': metric['format'],
+            **({'kpi_group': True} if metric.get('kpi_group') else {}),
             'plan': cell.get('plan'),
             'fact': cell.get('fact'),
             'remaining': cell.get('remaining'),
@@ -6427,10 +6120,10 @@ def _client_fact_diagnostics(branch_id: int, groups: list[dict[str, Any]]) -> li
 
 
 def _staff_category(staff_row: Any, plan_category: str | None, plan_values: dict[str, float] | None = None) -> str:
-    if plan_category in STAFF_CATEGORY_METRIC_CODES:
+    if plan_category in STAFF_CATEGORIES:
         return plan_category
     category = normalize_staff_category(getattr(staff_row, 'position', None))
-    if category in STAFF_CATEGORY_METRIC_CODES:
+    if category in STAFF_CATEGORIES:
         return category
     return 'barber' if plan_values else 'unknown'
 
@@ -6464,6 +6157,7 @@ async def _admin_staff_ids_by_company(
             )
         )
     ).all()
+    plan_metric_codes = {metric['code'] for metric in (await metric_catalog(db, company_ids)).metrics}
     plan_rows = (
         await db.execute(
             select(PlanMetric.staff_id, PlanMetric.staff_category)
@@ -6472,7 +6166,7 @@ async def _admin_staff_ids_by_company(
                 PlanMetric.period_end == plan_end,
                 PlanMetric.company_id.in_(company_ids),
                 PlanMetric.staff_id.is_not(None),
-                PlanMetric.metric_code.in_({metric['code'] for metric in PLAN_FACT_METRICS}),
+                PlanMetric.metric_code.in_(plan_metric_codes),
             )
             .distinct()
         )
@@ -6490,12 +6184,12 @@ async def _admin_staff_ids_by_company(
     plan_category_by_staff = {
         int(row.staff_id): row.staff_category
         for row in input_rows
-        if row.staff_category in STAFF_CATEGORY_METRIC_CODES
+        if row.staff_category in STAFF_CATEGORIES
     }
     plan_category_by_staff.update({
         int(row.staff_id): row.staff_category
         for row in plan_rows
-        if row.staff_category in STAFF_CATEGORY_METRIC_CODES
+        if row.staff_category in STAFF_CATEGORIES
     })
 
     out: dict[int, list[int]] = {int(company_id): [] for company_id in company_ids}
@@ -7069,8 +6763,9 @@ async def _staff_plan_groups_for_branch(
         )
         for sid, values in segment_facts.items():
             fact_components_by_staff.setdefault(sid, []).append(values)
+    catalog = await metric_catalog(db, [branch_id])
     facts_by_staff = {
-        sid: _sum_metric_components(component_rows)
+        sid: _sum_metric_components(component_rows, catalog)
         for sid, component_rows in fact_components_by_staff.items()
     }
 
@@ -7089,7 +6784,7 @@ async def _staff_plan_groups_for_branch(
         sid = int(staff.id)
         plan_values = plans_by_staff.get(sid, {})
         category = categories_by_staff_id[sid]
-        metrics = metrics_for_category(category)
+        metrics = catalog.for_category(category)
         metric_cells = _metric_cells(
             plan_values,
             facts_by_staff.get(sid, {}),
@@ -7444,11 +7139,21 @@ def _setting_display_value(setting: PlanBranchSetting | None, field: str) -> flo
     return _round_optional(value)
 
 
-def _payload_branch_setting(branch: dict[str, Any], setting: PlanBranchSetting | None) -> dict[str, Any]:
+def _payload_branch_setting(
+    branch: dict[str, Any],
+    setting: PlanBranchSetting | None,
+    group_rows: dict[int, tuple[str, bool, float]],
+    active_groups_of_tenant: list[TenantGroup],
+) -> dict[str, Any]:
     values = {field: _setting_display_value(setting, field) for field in BRANCH_SETTING_FIELDS}
+    group_pcts = {}
+    for group in active_groups_of_tenant:
+        row = group_rows.get(group.id)
+        group_pcts[str(group.id)] = _round_optional(row[2] * 100.0) if row is not None else None
     return {
         'company_id': int(branch['id']),
         'company_title': branch['title'],
+        'group_pcts': group_pcts,
         **values,
         'updated_at': setting.updated_at.isoformat() if setting is not None else None,
     }
@@ -7457,7 +7162,7 @@ def _payload_branch_setting(branch: dict[str, Any], setting: PlanBranchSetting |
 def _payload_staff_input(staff: dict[str, Any], item: PlanStaffInput | None) -> dict[str, Any]:
     category = (
         item.staff_category
-        if item is not None and item.staff_category in STAFF_CATEGORY_METRIC_CODES
+        if item is not None and item.staff_category in STAFF_CATEGORIES
         else _plan_staff_category(staff.get('position'))
     )
     return {
@@ -7468,7 +7173,7 @@ def _payload_staff_input(staff: dict[str, Any], item: PlanStaffInput | None) -> 
         'position': staff.get('position'),
         'user_id': staff.get('user_id'),
         'is_active': staff.get('is_active', True),
-        'staff_category': category if category in STAFF_CATEGORY_METRIC_CODES else 'barber',
+        'staff_category': category if category in STAFF_CATEGORIES else 'barber',
         'clients': _round_metric_value(item.clients, 'number') if item is not None else None,
         'avg_check_total': _round_optional(item.avg_check_total) if item is not None else None,
         'reviews_qty': _round_metric_value(item.reviews_qty, 'number') if item is not None else None,
@@ -7485,8 +7190,8 @@ async def _plan_settings_snapshot(
     db: AsyncSession,
     period_start: date,
     period_end: date,
-    company_ids: Optional[list[int]] = None,
-) -> tuple[dict[int, PlanBranchSetting], dict[int, PlanStaffInput]]:
+    company_ids: list[int],
+) -> tuple[dict[int, PlanBranchSetting], dict[int, PlanStaffInput], dict[int, dict[int, tuple[str, bool, float]]]]:
     branch_conditions = [
         PlanBranchSetting.period_start == period_start,
         PlanBranchSetting.period_end == period_end,
@@ -7501,10 +7206,9 @@ async def _plan_settings_snapshot(
         PlanMetric.staff_id.is_not(None),
         PlanMetric.metric_code.in_(STAFF_INPUT_FIELDS),
     ]
-    if company_ids is not None:
-        branch_conditions.append(PlanBranchSetting.company_id.in_(company_ids))
-        staff_conditions.append(PlanStaffInput.company_id.in_(company_ids))
-        legacy_conditions.append(PlanMetric.company_id.in_(company_ids))
+    branch_conditions.append(PlanBranchSetting.company_id.in_(company_ids))
+    staff_conditions.append(PlanStaffInput.company_id.in_(company_ids))
+    legacy_conditions.append(PlanMetric.company_id.in_(company_ids))
     branch_rows = (
         await db.execute(
             select(PlanBranchSetting).where(*branch_conditions)
@@ -7548,7 +7252,7 @@ async def _plan_settings_snapshot(
             staff_id=staff_id,
             staff_category=(
                 meta.staff_category
-                if meta.staff_category in STAFF_CATEGORY_METRIC_CODES
+                if meta.staff_category in STAFF_CATEGORIES
                 else _plan_staff_category(position_by_staff.get(staff_id))
             ),
             updated_at=meta.updated_at,
@@ -7557,13 +7261,16 @@ async def _plan_settings_snapshot(
     return (
         {int(row.company_id): row for row in branch_rows},
         staff_by_id,
+        await _group_plan_pcts(db, period_start, period_end, company_ids),
     )
 
 
 def _staff_metric_values_from_input(
     staff_input: dict[str, Any],
-    branch_setting: dict[str, float | None],
+    branch_setting: dict[str, Any],
+    catalog: MetricCatalog,
 ) -> dict[str, float]:
+    """Plan values of one staff row; `branch_setting['group_pcts']` maps group code to the branch's fraction."""
     category = staff_input.get('staff_category')
     clients = float(staff_input.get('clients') or 0.0)
     avg_check = float(staff_input.get('avg_check_total') or 0.0)
@@ -7594,29 +7301,34 @@ def _staff_metric_values_from_input(
     if clients <= 0 or avg_check <= 0:
         return {}
 
-    wax_qty = _round_half_up_int(clients * float(branch_setting.get('wax_pct') or 0.0))
-    head_care_qty = _round_half_up_int(clients * float(branch_setting.get('head_care_pct') or 0.0))
-    face_care_qty = _round_half_up_int(clients * float(branch_setting.get('face_care_pct') or 0.0))
-    camouflage_qty = _round_half_up_int(clients * float(branch_setting.get('camouflage_pct') or 0.0))
+    # No percent, no plan: a group the branch has not planned is "—", not a plan of zero.
+    group_pcts = branch_setting.get('group_pcts') or {}
+    group_qty = {
+        code: _round_half_up_int(clients * float(group_pcts[code]))
+        for code in catalog.group_codes
+        if group_pcts.get(code) is not None
+    }
     cosmo_qty = _round_half_up_int(clients * float(branch_setting.get('cosmo_pct') or 0.0))
     opz_qty = _round_half_up_int(clients * float(branch_setting.get('opz_pct') or 0.0))
     return {
         'revenue': clients * avg_check,
         'avg_check_total': avg_check,
         'clients': _round_half_up_int(clients),
-        'wax_qty': wax_qty,
-        'head_care_qty': head_care_qty,
-        'face_care_qty': face_care_qty,
-        'camouflage_qty': camouflage_qty,
+        **group_qty,
         'cosmo_qty': cosmo_qty,
         'cosmo_sum': cosmo_qty * cosmo_price,
         'opz_qty': opz_qty,
-        'extra_services_qty': wax_qty + head_care_qty + face_care_qty + camouflage_qty,
+        **(
+            {'extra_services_qty': sum(group_qty[code] for code in catalog.extra_codes if code in group_qty)}
+            if any(code in group_qty for code in catalog.extra_codes)
+            else {}
+        ),
     }
 
 
 def _branch_metric_values_from_staff(
     staff_metric_rows: list[tuple[str, dict[str, float]]],
+    catalog: MetricCatalog,
 ) -> dict[str, float]:
     values: dict[str, float] = {}
     for category, metrics in staff_metric_rows:
@@ -7624,10 +7336,7 @@ def _branch_metric_values_from_staff(
             for code in (
                 'revenue',
                 'clients',
-                'wax_qty',
-                'head_care_qty',
-                'face_care_qty',
-                'camouflage_qty',
+                *catalog.group_codes,
                 'cosmo_qty',
                 'cosmo_sum',
                 'opz_qty',
@@ -7640,9 +7349,9 @@ def _branch_metric_values_from_staff(
     return _derive_metric_values(values, include_zero_derived=False, prefer_explicit=False)
 
 
-def _metric_preview(metrics: dict[str, float]) -> list[dict[str, Any]]:
+def _metric_preview(metrics: dict[str, float], catalog: MetricCatalog) -> list[dict[str, Any]]:
     cells = []
-    for metric in PLAN_FACT_METRICS:
+    for metric in catalog.metrics:
         value = metrics.get(metric['code'])
         if value is None:
             continue
@@ -7650,6 +7359,7 @@ def _metric_preview(metrics: dict[str, float]) -> list[dict[str, Any]]:
             'code': metric['code'],
             'label': metric['label'],
             'format': metric['format'],
+            **({'kpi_group': True} if metric.get('kpi_group') else {}),
             'value': _round_metric_value(value, metric['format']),
         })
     return cells
@@ -7658,6 +7368,7 @@ def _metric_preview(metrics: dict[str, float]) -> list[dict[str, Any]]:
 def _calculate_plan_settings_metrics(
     branches: list[dict[str, Any]],
     staff_inputs: list[dict[str, Any]],
+    catalog: MetricCatalog,
 ) -> tuple[dict[int, dict[str, float]], dict[int, dict[str, float]]]:
     branch_settings = {int(branch['company_id']): branch for branch in branches}
     staff_metrics: dict[int, dict[str, float]] = {}
@@ -7665,16 +7376,17 @@ def _calculate_plan_settings_metrics(
     for item in staff_inputs:
         company_id = int(item['company_id'])
         staff_id = int(item['staff_id'])
-        values = _staff_metric_values_from_input(item, branch_settings.get(company_id, {}))
+        values = _staff_metric_values_from_input(item, branch_settings.get(company_id, {}), catalog)
         if not values:
             continue
-        category = item.get('staff_category') if item.get('staff_category') in STAFF_CATEGORY_METRIC_CODES else 'barber'
+        category = item.get('staff_category') if item.get('staff_category') in STAFF_CATEGORIES else 'barber'
         staff_metrics[staff_id] = _derive_metric_values(values, include_zero_derived=False)
         staff_rows_by_company.setdefault(company_id, []).append((category, values))
 
     branch_metrics = {
         int(branch['company_id']): _branch_metric_values_from_staff(
-            staff_rows_by_company.get(int(branch['company_id']), [])
+            staff_rows_by_company.get(int(branch['company_id']), []),
+            catalog,
         )
         for branch in branches
     }
@@ -7695,12 +7407,21 @@ async def fetch_plan_settings(
     # before it opened stays editable, like any value the `counted` flag marks as ignored.
     branches = await branches_not_yet_left(db, branches, period_start)
     company_ids = [int(branch['id']) for branch in branches]
-    branch_settings, staff_inputs = await _plan_settings_snapshot(
+    branch_settings, staff_inputs, group_settings = await _plan_settings_snapshot(
         db,
         source_start,
         source_end,
         company_ids,
     )
+    groups = [group for group in await tenant_groups(db, company_ids) if group.is_active]
+    catalog = await metric_catalog(db, company_ids)
+    tenant_by_company = dict(
+        (await db.execute(select(Company.id, Company.portal_account_id).where(Company.id.in_(company_ids)))).all()
+    ) if company_ids else {}
+    groups_by_company = {
+        company_id: [group for group in groups if group.portal_account_id == tenant_id]
+        for company_id, tenant_id in tenant_by_company.items()
+    }
     # No period here: the payload below already keeps only staff of the branches that
     # survived the cut above, and a period would disagree with it on months before opening.
     staff_rows = await fetch_staff(
@@ -7710,7 +7431,15 @@ async def fetch_plan_settings(
         include_staff_ids=list(staff_inputs),
     )
 
-    payload_branches = [_payload_branch_setting(branch, branch_settings.get(int(branch['id']))) for branch in branches]
+    payload_branches = [
+        _payload_branch_setting(
+            branch,
+            branch_settings.get(int(branch['id'])),
+            group_settings.get(int(branch['id']), {}),
+            groups_by_company.get(int(branch['id']), []),
+        )
+        for branch in branches
+    ]
     payload_staff = [
         _payload_staff_input(staff, staff_inputs.get(int(staff['id'])))
         for staff in staff_rows
@@ -7719,6 +7448,7 @@ async def fetch_plan_settings(
             and (copy_from is None or staff.get('is_active', True))
         )
     ]
+    code_by_group_id = {str(group.id): group.code for group in groups}
     calculation_branches = [
         {
             **branch,
@@ -7730,12 +7460,18 @@ async def fetch_plan_settings(
                 )
                 for field in PERCENT_SETTING_FIELDS
             },
+            'group_pcts': {
+                code_by_group_id[group_id]: float(pct) / 100.0
+                for group_id, pct in branch['group_pcts'].items()
+                if pct is not None
+            },
         }
         for branch in payload_branches
     ]
     branch_metrics, staff_metrics = _calculate_plan_settings_metrics(
         calculation_branches,
         payload_staff,
+        catalog,
     )
     saved_at_candidates = [
         value
@@ -7749,17 +7485,21 @@ async def fetch_plan_settings(
         'period': {'start': period_start.isoformat(), 'end': period_end.isoformat()},
         'copy_from': _month_value(source_start) if copy_from else None,
         'last_saved_at': last_saved_at,
+        'groups': [
+            {'id': group.id, 'code': group.code, 'title': group.title, 'counts_as_extra': group.counts_as_extra}
+            for group in groups
+        ],
         'branches': [
             {
                 **branch,
-                'preview': _metric_preview(branch_metrics.get(int(branch['company_id']), {})),
+                'preview': _metric_preview(branch_metrics.get(int(branch['company_id']), {}), catalog),
             }
             for branch in payload_branches
         ],
         'staff': [
             {
                 **staff,
-                'preview': _metric_preview(staff_metrics.get(int(staff['staff_id']), {})),
+                'preview': _metric_preview(staff_metrics.get(int(staff['staff_id']), {}), catalog),
             }
             for staff in payload_staff
         ],
@@ -7786,7 +7526,17 @@ def _normalize_plan_settings_payload(
             field: _parse_setting_number(row.get(field), field, percent=field in PERCENT_SETTING_FIELDS)
             for field in BRANCH_SETTING_FIELDS
         }
-        normalized_branches.append({'company_id': company_id, **values})
+        raw_group_pcts = row.get('group_pcts') or {}
+        group_pcts: dict[int, float | None] = {}
+        for raw_id, raw_value in raw_group_pcts.items():
+            try:
+                group_id = int(raw_id)
+            except (TypeError, ValueError):
+                raise ValueError(f'group_pcts key must be a group id: {raw_id}') from None
+            if isinstance(raw_value, bool):
+                raise ValueError(f'group_pcts[{group_id}] must be a number')
+            group_pcts[group_id] = _parse_setting_number(raw_value, f'group_pcts[{group_id}]', percent=True)
+        normalized_branches.append({'company_id': company_id, 'group_pcts': group_pcts, **values})
 
     normalized_staff: list[dict[str, Any]] = []
     seen_staff: set[tuple[int, int]] = set()
@@ -7800,7 +7550,7 @@ def _normalize_plan_settings_payload(
             raise ValueError(f'duplicate staff input for staff {staff_id}')
         seen_staff.add((company_id, staff_id))
         category = str(row.get('staff_category') or '').strip()
-        if category not in STAFF_CATEGORY_METRIC_CODES:
+        if category not in STAFF_CATEGORIES:
             raise ValueError(f'invalid staff category for staff {staff_id}')
         values = {
             field: _parse_setting_number(row.get(field), field)
@@ -7860,12 +7610,22 @@ async def save_plan_settings(
             raise ValueError(f'company is not allowed: {invalid[0]}')
 
     company_rows = (
-        await db.execute(select(Company.id).where(Company.id.in_(branch_ids)))
+        await db.execute(select(Company.id, Company.portal_account_id).where(Company.id.in_(branch_ids)))
     ).all()
     existing_company_ids = {int(row.id) for row in company_rows}
     missing_company_ids = sorted(set(branch_ids) - existing_company_ids)
     if missing_company_ids:
         raise ValueError(f'company does not exist: {missing_company_ids[0]}')
+    tenant_by_company = {int(row.id): row.portal_account_id for row in company_rows}
+    all_groups = await tenant_groups(db, branch_ids)
+    group_by_id = {group.id: group for group in all_groups}
+    for row in normalized_branches:
+        for group_id, pct in row['group_pcts'].items():
+            group = group_by_id.get(group_id)
+            if pct is None:
+                continue  # an empty cell asks for nothing, even of a group archived since the editor loaded
+            if group is None or not group.is_active or group.portal_account_id != tenant_by_company[row['company_id']]:
+                raise ValueError(f'unknown KPI group {group_id} for company {row["company_id"]}')
     # Same upper cut as the editor's own listing (`branches_not_yet_left`): a plan for months after the
     # branch left the tenant could never be shown again.
     windows = await fetch_reporting_windows(db, branch_ids)
@@ -7881,7 +7641,7 @@ async def save_plan_settings(
         month_key = period_start.year * 12 + period_start.month
         await db.execute(select(func.pg_advisory_xact_lock(PLAN_SETTINGS_LOCK_NAMESPACE, month_key)))
 
-    saved_branch_settings, saved_staff_inputs = await _plan_settings_snapshot(
+    saved_branch_settings, saved_staff_inputs, saved_group_settings = await _plan_settings_snapshot(
         db,
         period_start,
         period_end,
@@ -7923,19 +7683,33 @@ async def save_plan_settings(
     }
     if replace_existing_plan:
         edited_staff_keys.update(submitted_keys)
+    def submitted_group_pcts(row: dict[str, Any]) -> dict[int, float]:
+        return {group_id: pct for group_id, pct in row['group_pcts'].items() if pct is not None}
+
+    def saved_active_group_pcts(row: dict[str, Any]) -> dict[int, float]:
+        # Only the groups the editor listed: a group it never showed (created in another tab) is not an edit.
+        return {
+            group_id: pct
+            for group_id, (_, is_active, pct) in saved_group_settings.get(int(row['company_id']), {}).items()
+            if is_active and group_id in row['group_pcts']
+        }
+
+    def branch_row_has_values(row: dict[str, Any]) -> bool:
+        return _setting_has_values(row, BRANCH_SETTING_FIELDS) or bool(submitted_group_pcts(row))
+
     edited_branch_ids = {
         int(row['company_id'])
         for row in normalized_branches
         if (
             (saved := saved_branch_settings.get(int(row['company_id']))) is None
-            and _setting_has_values(row, BRANCH_SETTING_FIELDS)
+            and branch_row_has_values(row)
         ) or (
             saved is not None
             and any(
                 row.get(field) != getattr(saved, field, None)
                 for field in BRANCH_SETTING_FIELDS
             )
-        )
+        ) or submitted_group_pcts(row) != saved_active_group_pcts(row)
     }
     edited_branch_ids.update(company for company, _ in edited_staff_keys)
     if replace_existing_plan:
@@ -8024,6 +7798,19 @@ async def save_plan_settings(
             PlanBranchSetting.company_id.in_(branch_ids),
         )
     )
+    active_group_ids = {group.id for group in all_groups if group.is_active}
+    for row in normalized_branches:
+        # Percents of archived groups and of groups the editor did not list stay (a stale tab never showed them).
+        replaced = active_group_ids & set(row['group_pcts'])
+        if replaced:
+            await db.execute(
+                delete(PlanBranchGroupSetting).where(
+                    PlanBranchGroupSetting.period_start == period_start,
+                    PlanBranchGroupSetting.period_end == period_end,
+                    PlanBranchGroupSetting.company_id == int(row['company_id']),
+                    PlanBranchGroupSetting.group_id.in_(replaced),
+                )
+            )
     await db.execute(
         delete(PlanStaffInput).where(
             PlanStaffInput.period_start == period_start,
@@ -8040,17 +7827,24 @@ async def save_plan_settings(
     )
 
     for row in normalized_branches:
-        if not _setting_has_values(row, BRANCH_SETTING_FIELDS):
+        if not branch_row_has_values(row):
             continue
+        for group_id, pct in submitted_group_pcts(row).items():
+            db.add(
+                PlanBranchGroupSetting(
+                    period_start=period_start,
+                    period_end=period_end,
+                    company_id=row['company_id'],
+                    group_id=group_id,
+                    pct=pct,
+                    updated_at=now,
+                )
+            )
         db.add(
             PlanBranchSetting(
                 period_start=period_start,
                 period_end=period_end,
                 company_id=row['company_id'],
-                wax_pct=row.get('wax_pct'),
-                head_care_pct=row.get('head_care_pct'),
-                face_care_pct=row.get('face_care_pct'),
-                camouflage_pct=row.get('camouflage_pct'),
                 cosmo_pct=row.get('cosmo_pct'),
                 opz_pct=row.get('opz_pct'),
                 cosmo_price=row.get('cosmo_price'),
@@ -8076,7 +7870,24 @@ async def save_plan_settings(
             )
         )
 
-    branch_metric_values, staff_metric_values = _calculate_plan_settings_metrics(normalized_branches, normalized_staff)
+    # Plan values are generated for every group, archived ones too (their saved percents stay), so that restoring
+    # a group finds its branch plan; reads only show the active groups.
+    generation_catalog = MetricCatalog(
+        list({group.code: (group.code, group.title, group.counts_as_extra) for group in reversed(all_groups)}.values())
+    )
+    calculation_branches = []
+    for row in normalized_branches:
+        company_id = int(row['company_id'])
+        pcts_by_code = {
+            group_by_id[group_id].code: pct for group_id, pct in submitted_group_pcts(row).items()
+        }
+        for group_id, (code, is_active, pct) in saved_group_settings.get(company_id, {}).items():
+            if not is_active or group_id not in row['group_pcts']:
+                pcts_by_code[code] = pct
+        calculation_branches.append({**row, 'group_pcts': pcts_by_code})
+    branch_metric_values, staff_metric_values = _calculate_plan_settings_metrics(
+        calculation_branches, normalized_staff, generation_catalog
+    )
     staff_categories = {int(row['staff_id']): row['staff_category'] for row in normalized_staff}
 
     generated_metric_keys: set[tuple[int, int | None, str]] = set()
@@ -8917,6 +8728,7 @@ async def _branch_row_and_diagnostics(
     branch_opz_events: list[OpzEvent],
     branch_plan: dict[str, float],
     factual_at: datetime,
+    catalog: MetricCatalog,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Whole-branch plan/fact row plus the branch-wide diagnostics of a single-branch view."""
     branch_id = int(branch['id'])
@@ -8952,7 +8764,7 @@ async def _branch_row_and_diagnostics(
         'company_id': branch_id,
         'title': branch['title'],
         'scope': 'branch',
-        'metrics': _metric_cells(branch_plan, branch_fact),
+        'metrics': _metric_cells(branch_plan, branch_fact, catalog.metrics),
     }
     diagnostics = _client_fact_diagnostics(branch_id, groups)
     branch_admin_periods = _merge_date_periods([
@@ -9091,7 +8903,8 @@ async def fetch_plan_fact(
 
     company_ids = [int(branch['id']) for branch in branches]
     plan_start, plan_end = await _resolve_plan_period(db, start, end, company_ids)
-    plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids)
+    catalog = await metric_catalog(db, company_ids)
+    plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids, catalog)
 
     if company_id is not None:
         if not company_ids:
@@ -9101,11 +8914,11 @@ async def fetch_plan_fact(
                 'view_scope': 'staff',
                 'selected_staff': selected_staff,
                 'selected_staff_plan': None,
-                'metrics': list(PLAN_FACT_METRICS),
-                'metric_sets': _metric_sets_payload(),
+                'metrics': list(catalog.metrics),
+                'metric_sets': catalog.sets_payload(),
                 'plan_rules': None,
                 'diagnostics': [],
-                'goods_kpi_execution': _goods_kpi_execution_payload([]),
+                'goods_kpi_execution': _goods_kpi_execution_payload([], catalog),
                 'groups': [],
             }
             if level_view:
@@ -9139,7 +8952,7 @@ async def fetch_plan_fact(
             groups, level_filter = await _filter_groups_by_level(db, groups, end, staff_position_ids)
         elif staff_group is not None:
             groups = [group for group in groups if group.get('staff_id') in staff_group]
-        selected_staff_plan = _selected_staff_plan_payload(selected_staff, groups)
+        selected_staff_plan = _selected_staff_plan_payload(selected_staff, groups, catalog)
         parent_group = None
         diagnostics: list[dict[str, Any]] = []
         if include_branch_row and not staff_view:
@@ -9152,6 +8965,7 @@ async def fetch_plan_fact(
                 branch_opz_events,
                 plans_by_company.get(branch_id, {}),
                 factual_at,
+                catalog,
             )
         extra_revenue_result = (
             await _extra_service_revenue_by_staff(db, start, end, [branch_id], factual_at) if for_ratings else None
@@ -9165,12 +8979,14 @@ async def fetch_plan_fact(
             'selected_staff': selected_staff,
             'selected_staff_plan': selected_staff_plan,
             **({'parent_group': parent_group} if parent_group is not None else {}),
-            'metrics': list(PLAN_FACT_METRICS),
-            'metric_sets': _metric_sets_payload(),
+            'metrics': list(catalog.metrics),
+            'metric_sets': catalog.sets_payload(),
             # Not money, so personal roles keep it even without the branch row; the ratings report never reads it.
-            'plan_rules': None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id),
+            'plan_rules': (
+                None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id, catalog)
+            ),
             'diagnostics': diagnostics,
-            'goods_kpi_execution': _goods_kpi_execution_payload(groups),
+            'goods_kpi_execution': _goods_kpi_execution_payload(groups, catalog),
             'groups': groups,
         }
         if level_filter is not None:
@@ -9263,14 +9079,18 @@ async def fetch_plan_fact(
 
     groups: list[dict[str, Any]] = []
     if company_ids and not staff_view:
-        network_plan = _sum_metric_components([plans_by_company.get(branch_id, {}) for branch_id in company_ids])
+        network_plan = _sum_metric_components(
+            [plans_by_company.get(branch_id, {}) for branch_id in company_ids], catalog
+        )
         # The network row is the sum of the branch rows, including the two average-check
         # components: the numerator is a sum of payment amounts, and the denominator counts
         # distinct appointment ids, each of which belongs to exactly one branch. Both are
         # additive, so recomputing them over the whole scope re-runs the heaviest query in
         # the report to land on the number the sum already holds. (`unique_clients` would
         # not be additive, which is why it is not one of these two and is not read here.)
-        network_fact = _sum_metric_components([facts_by_company.get(branch_id, {}) for branch_id in company_ids])
+        network_fact = _sum_metric_components(
+            [facts_by_company.get(branch_id, {}) for branch_id in company_ids], catalog
+        )
         network_fact = _derive_metric_values(
             network_fact,
             include_zero_derived=True,
@@ -9280,7 +9100,7 @@ async def fetch_plan_fact(
             'company_id': None,
             'title': 'Сеть',
             'scope': 'network',
-            'metrics': _metric_cells(network_plan, network_fact),
+            'metrics': _metric_cells(network_plan, network_fact, catalog.metrics),
         })
 
     for branch in ([] if staff_view else branches):
@@ -9292,6 +9112,7 @@ async def fetch_plan_fact(
             'metrics': _metric_cells(
                 plans_by_company.get(branch_id, {}),
                 facts_by_company.get(branch_id, {}),
+                catalog.metrics,
             ),
         })
 
@@ -9336,10 +9157,10 @@ async def fetch_plan_fact(
         'period': {'start': start.isoformat(), 'end': end.isoformat()},
         'plan_period': {'start': plan_start.isoformat(), 'end': plan_end.isoformat()},
         'view_scope': 'staff' if staff_view else 'branch',
-        'metrics': list(PLAN_FACT_METRICS),
-        'metric_sets': _metric_sets_payload(),
+        'metrics': list(catalog.metrics),
+        'metric_sets': catalog.sets_payload(),
         'diagnostics': diagnostics,
-        'goods_kpi_execution': _goods_kpi_execution_payload(all_staff_groups),
+        'goods_kpi_execution': _goods_kpi_execution_payload(all_staff_groups, catalog),
         'groups': groups,
     }
     if staff_view:

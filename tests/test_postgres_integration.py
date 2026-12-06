@@ -17,6 +17,7 @@ from database import Database
 from scripts.bootstrap_db import bootstrap_database
 from sync_control import SyncControlService
 from sync_jobs import SyncJobService
+from kpi_helpers import extra_service
 from models import (
     Appointment,
     Client,
@@ -30,7 +31,6 @@ from models import (
     PortalRefreshToken,
     PortalUser,
     ServiceCatalog,
-    ServiceLabel,
     Staff,
     StaffSchedule,
     SyncJob,
@@ -358,10 +358,12 @@ async def test_postgres_administrator_attribution_uses_local_shifts_and_role_per
             # does not order inserts by foreign key, and PostgreSQL enforces them.
             for row in [
                 Group(id=1, title='G1'),
+                PortalAccount(id=1, label='Tenant', created_at=datetime(2025, 1, 1)),
                 Company(
                     id=1,
                     title='Salon',
                     group_id=1,
+                    portal_account_id=1,
                     timezone='Europe/Moscow',
                     reporting_start_date=date(2025, 1, 1),
                 ),
@@ -375,13 +377,7 @@ async def test_postgres_administrator_attribution_uses_local_shifts_and_role_per
                     last_visit_date=date(2025, 1, 31),
                 ),
                 ServiceCatalog(company_id=1, service_id=10, title='Extra', updated_at=datetime(2025, 1, 1)),
-                ServiceLabel(
-                    service_id=10,
-                    company_id=1,
-                    is_extra=True,
-                    source='dashboard',
-                    updated_at=datetime(2025, 1, 1),
-                ),
+                *extra_service(1, 10),
                 PlanStaffInput(
                     period_start=date(2025, 1, 1),
                     period_end=date(2025, 1, 31),

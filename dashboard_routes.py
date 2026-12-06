@@ -12,7 +12,7 @@ from datetime import date
 from typing import Annotated, Any, Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,8 +46,6 @@ from dashboard_service import (
     PlanSettingsConflict,
     MAX_REPORT_DATE,
     MIN_REPORT_DATE,
-    SERVICE_LABELS_CONFLICT_DETAIL,
-    ServiceLabelsConflict,
     fetch_branches,
     fetch_tenant_branch_order,
     fetch_manual_opz_facts,
@@ -55,9 +53,7 @@ from dashboard_service import (
     fetch_plan_fact,
     fetch_plan_settings,
     fetch_revenue_daily,
-    fetch_dashboard_services,
     save_branch_order,
-    save_service_management,
     save_plan_settings,
     save_manual_facts,
     fetch_last_shift_days,
@@ -81,6 +77,16 @@ from dashboard_reports import (
     resolve_report_id,
 )
 from database import get_async_db
+from kpi_group_admin import (
+    KPI_GROUPS_CONFLICT_DETAIL,
+    KpiGroupNotFound,
+    KpiGroupsConflict,
+    create_group,
+    fetch_dashboard_services,
+    list_groups,
+    save_service_management,
+    update_groups,
+)
 from models import (
     Company, PortalAccount, PortalMetricVisibility, Staff, SyncState, YClientsCredential, YClientsCredentialCompany,
 )
@@ -219,15 +225,25 @@ class YandexPayDailyPayload(ScopedEditorPayload):
     items: list[YandexPayDailyItem] = Field(max_length=MAX_BODY_ITEMS)
 
 
+RETIRED_GROUP_PCT_FIELDS = frozenset({'wax_pct', 'head_care_pct', 'face_care_pct', 'camouflage_pct'})
+
+
 class PlanSettingsBranchPayload(BaseModel):
     company_id: Int32Id
-    wax_pct: Any = None
-    head_care_pct: Any = None
-    face_care_pct: Any = None
-    camouflage_pct: Any = None
+    # KPI group id (as a string) -> percent of the branch's visits planned for the group.
+    group_pcts: dict[str, Any] = Field(default_factory=dict, max_length=MAX_BODY_ITEMS)
     cosmo_pct: Any = None
     opz_pct: Any = None
     cosmo_price: Any = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def reject_retired_group_percents(cls, data):
+        # A stale tab still sending `wax_pct` must fail loudly, not lose the percent silently. Other unknown keys
+        # (the editor posts back what GET returned) stay ignored, as in the other payloads.
+        if isinstance(data, dict) and (retired := RETIRED_GROUP_PCT_FIELDS & data.keys()):
+            raise ValueError(f'{sorted(retired)[0]} is replaced by group_pcts')
+        return data
 
 
 class PlanSettingsStaffPayload(BaseModel):
@@ -252,7 +268,7 @@ class PlanSettingsPayload(BaseModel):
 class ServiceManagementRowChange(BaseModel):
     company_id: Int32Id
     service_id: Int32Id
-    is_extra: bool
+    kpi_group_id: Int32Id | None  # required; null stores the service as reviewed without a group
 
 
 class ServiceManagementPayload(BaseModel):
@@ -263,6 +279,37 @@ class ServiceManagementPayload(BaseModel):
         row_keys = [(item.company_id, item.service_id) for item in self.row_changes]
         if len(row_keys) != len(set(row_keys)):
             raise ValueError('duplicate service row change')
+        return self
+
+
+class KpiGroupCreatePayload(BaseModel):
+    title: str
+    counts_as_extra: StrictBool = True
+
+
+class KpiGroupChange(BaseModel):
+    id: Int32Id
+    title: str | None = None
+    counts_as_extra: StrictBool | None = None
+    is_active: StrictBool | None = None
+    sort_order: StrictInt | None = Field(None, ge=INT32_MIN, le=INT32_MAX)
+
+    @model_validator(mode='before')
+    @classmethod
+    def reject_explicit_null(cls, data):
+        if isinstance(data, dict) and any(value is None for value in data.values()):
+            raise ValueError('null is not a value; omit the field to leave it unchanged')
+        return data
+
+
+class KpiGroupsPayload(BaseModel):
+    changes: list[KpiGroupChange] = Field(default_factory=list, max_length=MAX_BODY_ITEMS)
+
+    @model_validator(mode='after')
+    def validate_unique_ids(self):
+        ids = [item.id for item in self.changes]
+        if len(ids) != len(set(ids)):
+            raise ValueError('duplicate group id')
         return self
 
 
@@ -700,24 +747,24 @@ async def dashboard_services(
     company_id: Int32Id | None = Query(None),
     q: str | None = Query(None),
     category: str | None = Query(None),
-    is_extra: bool | None = Query(None),
+    kpi_group: str = Query('', description="'', 'unreviewed', 'none', 'extra' or a KPI group id"),
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    """Current branch service catalog with dashboard-maintained labels."""
+    """Current branch service catalog with each service's KPI group and the groups to pick from."""
     _require_settings_admin(ctx)
     scope = query_scope(ctx, company_id)
-    return {
-        'success': True,
-        'data': await fetch_dashboard_services(
+    with _value_error_as_400():
+        data = await fetch_dashboard_services(
             db,
             company_id=scope['company_id'],
             q=q,
             category=category,
-            is_extra=is_extra,
-            allowed_company_ids=scope['allowed_company_ids'],
-        ),
-    }
+            kpi_group=kpi_group,
+            # The caller's branches, not the request's: the backlog counts every branch they may edit.
+            allowed_company_ids=scope['branch_ids'],
+        )
+    return {'success': True, 'data': data}
 
 
 @router.patch('/services', dependencies=[Depends(forbid_demo)])
@@ -726,7 +773,7 @@ async def dashboard_services_save(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    """Atomically persist dashboard-managed service labels."""
+    """Atomically persist the KPI group of each changed service."""
     _require_settings_admin(ctx)
     allowed_company_ids, _ = user_branch_ids(ctx)
     with _value_error_as_400():
@@ -738,10 +785,70 @@ async def dashboard_services_save(
                 actor_user_id=ctx.user_id,
                 portal_account_id=ctx.portal_account_id,
             )
-        except ServiceLabelsConflict as exc:
-            logger.warning('service labels save refused, concurrent save: user=%s', ctx.user_id)
-            raise HTTPException(status_code=409, detail=SERVICE_LABELS_CONFLICT_DETAIL) from exc
+        except KpiGroupsConflict as exc:
+            logger.warning('service groups save refused, concurrent save: user=%s', ctx.user_id)
+            raise HTTPException(status_code=409, detail=KPI_GROUPS_CONFLICT_DETAIL) from exc
     return {'success': True, 'data': data}
+
+
+@router.get('/kpi-groups')
+async def dashboard_kpi_groups(
+    x_portal_account_id: Int32Id | None = Header(default=None),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    _require_settings_admin(ctx)
+    portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
+    return {'success': True, 'data': {'groups': await list_groups(db, portal_account_id)}}
+
+
+@router.post('/kpi-groups', dependencies=[Depends(forbid_demo)])
+async def dashboard_kpi_group_create(
+    payload: KpiGroupCreatePayload,
+    x_portal_account_id: Int32Id | None = Header(default=None),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    _require_visibility_admin(ctx, 'manage KPI groups')
+    portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
+    with _value_error_as_400():
+        try:
+            group = await create_group(
+                db,
+                portal_account_id=portal_account_id,
+                actor_user_id=ctx.user_id,
+                title=payload.title,
+                counts_as_extra=payload.counts_as_extra,
+            )
+        except KpiGroupsConflict as exc:
+            logger.warning('kpi group create refused, concurrent write: user=%s', ctx.user_id)
+            raise HTTPException(status_code=409, detail=KPI_GROUPS_CONFLICT_DETAIL) from exc
+    return {'success': True, 'data': {'group': group}}
+
+
+@router.patch('/kpi-groups', dependencies=[Depends(forbid_demo)])
+async def dashboard_kpi_groups_save(
+    payload: KpiGroupsPayload,
+    x_portal_account_id: Int32Id | None = Header(default=None),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    _require_visibility_admin(ctx, 'manage KPI groups')
+    portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
+    with _value_error_as_400():
+        try:
+            groups = await update_groups(
+                db,
+                portal_account_id=portal_account_id,
+                actor_user_id=ctx.user_id,
+                changes=[item.model_dump(exclude_unset=True) for item in payload.changes],
+            )
+        except KpiGroupNotFound as exc:
+            raise HTTPException(status_code=404, detail='KPI group not found') from exc
+        except KpiGroupsConflict as exc:
+            logger.warning('kpi groups save refused, concurrent write: user=%s', ctx.user_id)
+            raise HTTPException(status_code=409, detail=KPI_GROUPS_CONFLICT_DETAIL) from exc
+    return {'success': True, 'data': {'groups': groups}}
 
 
 @router.get('/reports')

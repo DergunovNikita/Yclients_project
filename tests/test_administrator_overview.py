@@ -11,6 +11,7 @@ from api import app
 from clock import utcnow
 from conftest import issue_access_token
 from helpers import cached_password_hash
+from kpi_helpers import extra_service
 from models import (
     Appointment,
     Company,
@@ -21,7 +22,6 @@ from models import (
     PortalUser,
     PlanMetric,
     PortalUserBranch,
-    ServiceLabel,
     Staff,
     Transaction,
 )
@@ -52,7 +52,7 @@ def _manual(month, value, code='opz_qty'):
 async def _seed(async_session, *, manual):
     async_session.add_all([
         Group(id=1, title='Group'),
-        Company(id=1, title='Salon', timezone='UTC', group_id=1),
+        Company(id=1, title='Salon', timezone='UTC', group_id=1, portal_account_id=1),
         Staff(id=1, name='Barber one', position='Барбер', company_id=1),
         Staff(id=2, name='Barber two', position='Барбер', company_id=1),
         Staff(id=ADMIN_ID, name='Admin', position='Администратор', company_id=1),
@@ -113,9 +113,7 @@ async def test_the_block_is_the_administrators_plan_fact_row_manual_top_up_inclu
 @pytest.mark.asyncio
 async def test_the_block_carries_the_extra_services_of_the_visits_credited_to_him(async_session):
     await _seed(async_session, manual=[])
-    async_session.add(ServiceLabel(
-        service_id=10, company_id=1, is_extra=True, source='dashboard', updated_at=datetime(2025, 1, 1),
-    ))
+    async_session.add_all(extra_service(1, 10))
     await async_session.flush()
     # March's four visits are all credited to the only administrator, whoever the master was.
     async_session.add_all([

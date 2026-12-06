@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 
 import api
 from api import app
+from kpi_helpers import group_member, kpi_group
 from models import (
     Appointment,
     Client,
@@ -29,7 +30,7 @@ ADMIN_USER_ID = 900
 @pytest_asyncio.fixture
 async def january_data(async_session):
     """Branch 1: a working barber, a fired barber with January visits, a fired barber with none, an administrator."""
-    async_session.add_all([Group(id=1, title='G1'), Company(id=1, title='Salon', group_id=1)])
+    async_session.add_all([Group(id=1, title='G1'), Company(id=1, title='Salon', group_id=1, portal_account_id=1)])
     async_session.add_all([
         Staff(id=1, name='Working', position='Барбер', company_id=1, fired=0),
         Staff(id=2, name='Left in spring', position='Барбер', company_id=1, fired=1),
@@ -37,8 +38,12 @@ async def january_data(async_session):
         Staff(id=4, name='Desk', position='Администратор', company_id=1, fired=0, user_id=ADMIN_USER_ID),
         *[Client(id=client_id, name=f'Client {client_id}', company_id=1) for client_id in (1, 2, 3)],
     ])
-    await async_session.flush()
     visits = [(1, 1, 1, 10), (2, 2, 2, 11), (3, 2, 3, 12)]
+    async_session.add_all([
+        kpi_group(1, 'wax_qty'),
+        *(group_member(1, 100 + visit_id, 1) for visit_id, *_ in visits),
+    ])
+    await async_session.flush()
     async_session.add_all([
         Appointment(
             id=visit_id,

@@ -58,7 +58,7 @@ async def test_plan_settings_above_the_ceiling_are_a_400(async_session):
     def payload(clients):
         return {
             'month': '2025-05',
-            'branches': [{'company_id': 1, 'wax_pct': 10}],
+            'branches': [{'company_id': 1, 'cosmo_pct': 10}],
             'staff': [{'company_id': 1, 'staff_id': 2, 'staff_category': 'administrator', 'clients': clients}],
         }
 

@@ -7,7 +7,10 @@ const ALL_CODES = [
   'revenue', 'clients', 'avg_check_total', 'wax_qty', 'head_care_qty', 'face_care_qty', 'camouflage_qty',
   'cosmo_qty', 'cosmo_sum', 'opz_pct', 'opz_qty', 'reviews_qty', 'extra_services_qty', 'extra_services_pct',
 ];
-const metrics = ALL_CODES.map((code) => ({ code, label: code, format: 'number' }));
+const SEEDED_GROUPS = ['wax_qty', 'head_care_qty', 'face_care_qty', 'camouflage_qty'];
+const metrics = ALL_CODES.map((code) => ({
+  code, label: code, format: 'number', ...(SEEDED_GROUPS.includes(code) ? { kpi_group: true } : {}),
+}));
 const cells = (plans, scope = 'personal') => Object.entries(plans).map(([code, plan]) => ({
   code, plan, fact: 1, calculation_scope: scope,
 }));
@@ -266,4 +269,30 @@ test('a network level payload lists people of every branch and names each one\'s
   assert.deepEqual(barbers.columns.map((column) => column.branch), ['Арбат', 'Тверская']);
   assert.equal(barbers.showRule, false);
   assert.deepEqual(barbers.rows.find((row) => row.code === 'revenue').values, [100, 200]);
+});
+
+test('KPI group rows are the payload kpi_group metrics, in payload order, after the average check', () => {
+  const groupMetrics = [
+    { code: 'wax_qty', label: 'Воск, шт', format: 'number', kpi_group: true },
+    { code: 'kpi_9', label: 'Борода, шт', format: 'number', kpi_group: true },
+  ];
+  const staticMetrics = metrics.filter((m) => !['wax_qty', 'head_care_qty', 'face_care_qty', 'camouflage_qty'].includes(m.code));
+  const payload = branchPayload({
+    metrics: [...staticMetrics, ...groupMetrics],
+    groups: [person(1, 'barber', { revenue: 100, avg_check_total: 5, kpi_9: 4, wax_qty: 5, opz_qty: 3 })],
+    parent_group: undefined,
+    plan_rules: { wax_qty: 30, kpi_9: 12, opz_qty: 30 },
+  });
+  const [barbers] = planBoard(payload).sections;
+  assert.deepEqual(codes(barbers), ['revenue', 'avg_check_total', 'wax_qty', 'kpi_9', 'opz_qty']);
+  assert.deepEqual(ruleByCode(barbers), { revenue: null, avg_check_total: null, wax_qty: 30, kpi_9: 12, opz_qty: 30 });
+});
+
+test('an archived group is simply absent from the board', () => {
+  const payload = branchPayload({
+    metrics: metrics.filter((m) => m.code !== 'wax_qty'),
+    groups: [person(1, 'barber', { revenue: 100, wax_qty: 5 })],
+    parent_group: undefined,
+  });
+  assert.deepEqual(codes(planBoard(payload).sections[0]), ['revenue']);
 });

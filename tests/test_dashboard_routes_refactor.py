@@ -82,3 +82,20 @@ def test_the_registry_refuses_a_builder_that_is_not_a_coroutine_function():
 
     with pytest.raises(RuntimeError, match='builder must be an async function'):
         dashboard_reports._build_registry((broken,))
+
+
+@pytest.mark.asyncio
+async def test_the_kpi_groups_of_an_api_key_name_their_tenant_but_the_service_listing_does_not(client, async_session):
+    async_session.add(PortalAccount(id=1, label='first', created_at=NOW))
+    await async_session.commit()
+
+    unnamed = await client.get('/dashboard/kpi-groups')
+    named = await client.get('/dashboard/kpi-groups', headers={'X-Portal-Account-Id': '1'})
+    created = await client.post('/dashboard/kpi-groups', json={'title': 'Wax'}, headers={'X-Portal-Account-Id': '1'})
+    unnamed_write = await client.post('/dashboard/kpi-groups', json={'title': 'Wax 2'})
+
+    assert unnamed.status_code == 400
+    assert named.status_code == 200 and named.json()['data'] == {'groups': []}
+    assert created.status_code == 200
+    assert unnamed_write.status_code == 400
+    assert (await client.get('/dashboard/services')).json()['data']['groups'] == []

@@ -11,18 +11,19 @@ import dashboard_routes
 import dashboard_service
 from api import app
 from auth_scope import AccessContext
+from kpi_group_admin import save_service_management
 from models import (
     AccountCatalog,
     Appointment,
     Company,
     FinancialTransaction,
     Group,
+    KpiGroupService,
     ManualFactMetric,
     PortalAccount,
     PortalMetricVisibility,
     PlanBranchSetting,
     ServiceCatalog,
-    ServiceLabel,
     Staff,
     Transaction,
 )
@@ -156,18 +157,18 @@ async def test_service_management_refuses_a_branch_that_left_the_tenant(async_se
     await _seed_departed_branch(async_session)
 
     with pytest.raises(ValueError, match='company is not allowed'):
-        await dashboard_service.save_service_management(
+        await save_service_management(
             async_session,
-            row_changes=[{'company_id': 2, 'service_id': 10, 'is_extra': True}],
+            row_changes=[{'company_id': 2, 'service_id': 10, 'kpi_group_id': None}],
             allowed_company_ids=[1, 2],
             actor_user_id=None,
             portal_account_id=None,
         )
-    assert (await async_session.execute(select(ServiceLabel))).scalars().all() == []
+    assert (await async_session.execute(select(KpiGroupService))).scalars().all() == []
 
-    saved = await dashboard_service.save_service_management(
+    saved = await save_service_management(
         async_session,
-        row_changes=[{'company_id': 1, 'service_id': 10, 'is_extra': True}],
+        row_changes=[{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
         allowed_company_ids=[1, 2],
         actor_user_id=None,
         portal_account_id=None,
@@ -181,7 +182,7 @@ async def test_plan_settings_refuse_a_month_after_the_branch_left(async_session)
 
     async def save(month, branch_id):
         return await dashboard_service.save_plan_settings(
-            async_session, month, [{'company_id': branch_id, 'wax_pct': 10}], [],
+            async_session, month, [{'company_id': branch_id, 'cosmo_pct': 10}], [],
             allowed_company_ids=[1, 2], actor_user_id=None, portal_account_id=None,
         )
 
@@ -200,8 +201,8 @@ async def test_duplicate_plan_rows_are_a_validation_error_not_a_conflict(async_s
     staff_row = {'company_id': 1, 'staff_id': 11, 'staff_category': 'administrator', 'reviews_qty': 3}
 
     for branches, staff, message in (
-        ([{'company_id': 1, 'wax_pct': 10}, {'company_id': 1, 'wax_pct': 11}], [], 'duplicate branch setting'),
-        ([{'company_id': 1, 'wax_pct': 10}], [staff_row, dict(staff_row)], 'duplicate staff input'),
+        ([{'company_id': 1, 'cosmo_pct': 10}, {'company_id': 1, 'cosmo_pct': 11}], [], 'duplicate branch setting'),
+        ([{'company_id': 1, 'cosmo_pct': 10}], [staff_row, dict(staff_row)], 'duplicate staff input'),
     ):
         with pytest.raises(ValueError, match=message):
             await dashboard_service.save_plan_settings(

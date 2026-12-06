@@ -99,7 +99,7 @@ async def test_manual_fact_write_refuses_a_day_after_the_branch_left(async_sessi
 def _plan_payload():
     return (
         '2025-05',
-        [{'company_id': 1, 'wax_pct': 10}],
+        [{'company_id': 1, 'cosmo_pct': 10}],
         [{'company_id': 1, 'staff_id': 10, 'staff_category': 'barber', 'clients': 50, 'avg_check_total': 3000}],
     )
 
@@ -174,7 +174,7 @@ async def test_extra_service_revenue_failure_does_not_roll_back_the_request_sess
     """The failure degrades to None, and the caller's pending work survives it."""
     async_session.add(Group(id=1, title='G1'))
     await async_session.flush()
-    await async_session.execute(text('DROP TABLE service_labels'))
+    await async_session.execute(text('DROP TABLE kpi_group_services'))
 
     result = await dashboard_service._extra_service_revenue_by_staff(
         async_session, date(2025, 1, 1), date(2025, 1, 31), [1]

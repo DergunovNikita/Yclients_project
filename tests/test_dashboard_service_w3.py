@@ -11,6 +11,7 @@ from sqlalchemy import event, select
 import api
 import dashboard_service
 from api import app
+from kpi_helpers import extra_service
 from models import (
     AccountCatalog,
     Appointment,
@@ -20,7 +21,6 @@ from models import (
     Group,
     PlanStaffInput,
     ServiceCatalog,
-    ServiceLabel,
     Staff,
     SyncSourceState,
     Transaction,
@@ -53,7 +53,7 @@ class _Statements:
 async def _seed_services(session):
     session.add_all([
         Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
+        Company(id=1, title='Salon', group_id=1, portal_account_id=1),
         Staff(id=1, name='Master', position='Барбер', company_id=1),
         AccountCatalog(company_id=1, account_id=1, title='Наличные', updated_at=datetime(2025, 1, 1)),
     ])
@@ -72,9 +72,7 @@ async def _seed_services(session):
             master_id=1, date=datetime(2025, 1, 10, 12, 0), amount=amount,
         ))
     for sid in (10, 11, 13):
-        session.add(ServiceLabel(
-            company_id=1, service_id=sid, is_extra=True, source='test', updated_at=datetime(2025, 1, 1)
-        ))
+        session.add_all(extra_service(1, sid))
     await session.commit()
 
 

@@ -12,7 +12,14 @@ from __future__ import annotations
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import PortalBranch, PortalUser, YClientsCredential, YClientsCredentialCompany
+from models import (
+    KpiGroupService,
+    PlanBranchGroupSetting,
+    PortalBranch,
+    PortalUser,
+    YClientsCredential,
+    YClientsCredentialCompany,
+)
 
 
 async def tenant_has_business_users(db: AsyncSession, portal_account_id: int) -> bool:
@@ -63,6 +70,15 @@ async def _detach_source_credential_company_links(
     )
 
 
+async def drop_branch_group_rows(db: AsyncSession, company_id: int) -> None:
+    """Forget a branch's KPI group assignments and group pcts when its tenant changes.
+
+    Both tables point to the old tenant's groups; the new tenant reviews the services and sets pcts itself.
+    """
+    await db.execute(delete(KpiGroupService).where(KpiGroupService.company_id == company_id))
+    await db.execute(delete(PlanBranchGroupSetting).where(PlanBranchGroupSetting.company_id == company_id))
+
+
 async def reassign_branch_from_admin_only_tenant(
     db: AsyncSession,
     branch: PortalBranch,
@@ -75,5 +91,6 @@ async def reassign_branch_from_admin_only_tenant(
     await _detach_source_credential_company_links(
         db, branch.portal_account_id, branch.company_id
     )
+    await drop_branch_group_rows(db, branch.company_id)
     branch.portal_account_id = target_portal_account_id
     return True

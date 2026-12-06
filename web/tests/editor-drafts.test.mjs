@@ -260,7 +260,7 @@ function planInput(dataset, value, defaultValue) {
 
 test('plan settings: only typed cells are drafted and they go back to the same inputs', () => {
   const inputs = [
-    planInput({ planBranch: '', companyId: '1', field: 'wax_pct' }, '12', '10'),
+    planInput({ planBranch: '', companyId: '1', field: 'group:5' }, '12', '10'),
     planInput({ planBranch: '', companyId: '1', field: 'opz_pct' }, '5', '5'),
     planInput({ planStaff: '', companyId: '1', staffId: '9', field: 'clients' }, ' 40 ', ''),
     { dataset: {}, value: 'x', defaultValue: '' },
@@ -268,13 +268,17 @@ test('plan settings: only typed cells are drafted and they go back to the same i
   const cells = planSettingsTypedCells(inputs);
 
   const fresh = [
-    planInput({ planBranch: '', companyId: '1', field: 'wax_pct' }, '10', '10'),
+    planInput({ planBranch: '', companyId: '1', field: 'group:5' }, '10', '10'),
     planInput({ planBranch: '', companyId: '1', field: 'opz_pct' }, '5', '5'),
     planInput({ planStaff: '', companyId: '1', staffId: '9', field: 'clients' }, '', ''),
   ];
   assert.equal(applyPlanSettingsCells(fresh, cells), 2);
   assert.deepEqual(fresh.map((input) => input.value), ['12', '5', '40']);
-  assert.equal(applyPlanSettingsCells(fresh, { 'branch:99:wax_pct': '1' }), 0);
+  assert.equal(applyPlanSettingsCells(fresh, { 'branch:99:group:5': '1' }), 0);
+  assert.deepEqual(cells, { 'branch:1:group:5': '12', 'staff:1:9:clients': '40' });
+  // A group archived since the draft was typed has no input any more: its cell is dropped, not restored.
+  const withoutGroup = [fresh[1], fresh[2]];
+  assert.equal(applyPlanSettingsCells(withoutGroup, { 'branch:1:group:5': '12' }), 0);
 });
 
 // ---- the editors, end to end against the scripted page ----

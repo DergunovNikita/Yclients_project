@@ -1,6 +1,7 @@
 import { tableHasRows } from './reports/ranking.js';
 import { idListParam, parseIdList, selectedValues } from './multiSelect.js';
 import { levelRequestParam } from './staffLevels.js';
+import { rowMatchesGroupFilter } from './kpiGroups.js';
 
 export function apiStatusForHttpStatus(status) {
   if (status === 401) return 'auth_required';
@@ -292,25 +293,28 @@ export function serviceManagementChanges(current = {}, saved = {}) {
   const rowChanges = [];
   for (const row of current.rows || []) {
     const previous = savedRows.get(`${row.company_id}:${row.service_id}`);
-    if (!previous || previous.is_extra !== row.is_extra) {
-      rowChanges.push({ company_id: row.company_id, service_id: row.service_id, is_extra: row.is_extra });
+    // An unreviewed row is sent only once it got a choice (reviewed flips), never as it stands.
+    if (row.reviewed === false) continue;
+    if (!previous || previous.reviewed === false || previous.kpi_group_id !== row.kpi_group_id) {
+      rowChanges.push({ company_id: row.company_id, service_id: row.service_id, kpi_group_id: row.kpi_group_id });
     }
   }
   return { row_changes: rowChanges };
 }
 
-export function serviceManagementControls({ loading, hasData, dirty }) {
+// `groupsDirty`: unsaved edits in the KPI-group panel lock the catalogue (a reload would drop them).
+export function serviceManagementControls({ loading, hasData, dirty, groupsDirty = false }) {
   return {
-    filtersDisabled: Boolean(loading || dirty),
-    editorDisabled: Boolean(loading),
-    refreshDisabled: Boolean(loading || dirty),
+    filtersDisabled: Boolean(loading || dirty || groupsDirty),
+    editorDisabled: Boolean(loading || groupsDirty),
+    refreshDisabled: Boolean(loading || dirty || groupsDirty),
     saveDisabled: Boolean(loading || !hasData || !dirty),
     resetDisabled: Boolean(loading || !hasData || !dirty),
   };
 }
 
-export function serviceManagementLoadAllowed({ loading, dirty }) {
-  return !loading && !dirty;
+export function serviceManagementLoadAllowed({ loading, dirty, groupsDirty = false }) {
+  return !loading && !dirty && !groupsDirty;
 }
 
 export function serviceManagementNavigationAllowed({ mutationPending, activeView }) {
@@ -328,10 +332,8 @@ export function latestServiceManagementTimestamp(...values) {
   }, null);
 }
 
-export function filterServiceManagementResult(data = {}, { is_extra: isExtra } = {}) {
-  const rows = (data.rows || []).filter((row) => (
-    typeof isExtra !== 'boolean' || Boolean(row.is_extra) === isExtra
-  ));
+export function filterServiceManagementResult(data = {}, { kpi_group: groupFilter } = {}) {
+  const rows = (data.rows || []).filter((row) => rowMatchesGroupFilter(row, data.groups, groupFilter));
   return { ...data, rows, total: rows.length };
 }
 
@@ -361,6 +363,7 @@ export async function runServiceManagementMutation(mutate, {
 export function mergeServiceManagementResult(data = {}, result = {}) {
   const rows = [...(data.rows || [])];
   const rowIndexes = new Map(rows.map((row, index) => [`${row.company_id}:${row.service_id}`, index]));
+  let newlyReviewed = 0;
   for (const row of result.rows || []) {
     const key = `${row.company_id}:${row.service_id}`;
     const index = rowIndexes.get(key);
@@ -368,10 +371,16 @@ export function mergeServiceManagementResult(data = {}, result = {}) {
       rowIndexes.set(key, rows.length);
       rows.push({ ...row });
     } else {
+      if (rows[index].reviewed === false && row.reviewed !== false) newlyReviewed += 1;
       rows[index] = { ...rows[index], ...row };
     }
   }
-  return { ...data, rows };
+  const merged = { ...data, rows };
+  // The notice counts unreviewed services of every branch; the rows just reviewed were part of it.
+  if (typeof data.unreviewed_count === 'number') {
+    merged.unreviewed_count = Math.max(0, data.unreviewed_count - newlyReviewed);
+  }
+  return merged;
 }
 
 export function createLatestRequestScope() {

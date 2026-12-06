@@ -13,6 +13,7 @@ import dashboard_service
 from api import app
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
+from kpi_group_admin import fetch_dashboard_services
 from models import (
     Company,
     Group,
@@ -138,7 +139,7 @@ async def test_saved_order_reaches_every_list_and_survives_for_other_roles(clien
     staff = await dashboard_service.fetch_staff(seeded, allowed_company_ids=chosen, force_allowed=True)
     # Same name in three branches: the branch key decides, not the title.
     assert [row['company_id'] for row in staff] == [5, 9, 3]
-    services = await dashboard_service.fetch_dashboard_services(seeded, allowed_company_ids=chosen)
+    services = await fetch_dashboard_services(seeded, allowed_company_ids=chosen)
     assert [row['company_id'] for row in services['rows']] == chosen
 
 

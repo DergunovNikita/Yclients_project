@@ -25,6 +25,7 @@ const DASHBOARD_ROUTE_RULES = [
   { methods: ['GET', 'PUT'], pattern: /^(metric-visibility|branch-order)$/ },
   { methods: ['POST'], pattern: /^(plan\/settings|plan\/reviews_fact|plan\/opz_fact|payments\/yandex_pay|payments\/yandex_pay_daily)$/ },
   { methods: ['PATCH'], pattern: /^services$/ },
+  { methods: ['GET', 'POST', 'PATCH'], pattern: /^kpi-groups$/ },
 ];
 
 const ONBOARDING_ROUTE_RULES = [
