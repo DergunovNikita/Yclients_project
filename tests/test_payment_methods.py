@@ -319,9 +319,9 @@ async def test_yandex_pay_is_carved_out_of_cashless_for_whole_months(client, see
     shares = {row['metric']: row for row in _table(payload, 'payment_shares')['rows']}
     assert shares['Яндекс Пэй']['company_1'] == pytest.approx(600.5 / 4000.0 * 100, abs=0.01)
     assert shares['Яндекс Пэй']['company_2'] is None
-    assert {card['label']: card['value'] for card in payload['cards']}['Доля Яндекс Пэй'] == pytest.approx(
-        600.5 / 5200.0 * 100, abs=0.01
-    )
+    cards = {card['label']: card['value'] for card in payload['cards']}
+    assert cards['Доля Яндекс Пэй в выручке'] == pytest.approx(600.5 / 5200.0 * 100, abs=0.01)
+    assert cards['Доля Яндекс Пэй в безнале YClients'] == pytest.approx(600.5 / (2650.0 + 700.0) * 100, abs=0.01)
 
 
 @pytest.mark.asyncio
@@ -341,7 +341,7 @@ async def test_partial_period_leaves_yandex_pay_unknown(client, seeded):
     assert _by_company(breakdown)[2]['yandex_pay_applied'] is True
     # One warning for the blocked branch, one for the month beta lacks; the reasons are asserted above.
     assert [note['kind'] for note in payload['notes']].count('warning') == 2
-    assert {card['label']: card['value'] for card in payload['cards']}['Доля Яндекс Пэй'] is None
+    assert {card['label']: card['value'] for card in payload['cards']}['Доля Яндекс Пэй в выручке'] is None
     yandex_row = next(row for row in _table(payload, 'payment_amounts')['rows'] if row['metric'] == 'Яндекс Пэй')
     assert yandex_row['total'] is None and yandex_row['company_1'] is None
 
@@ -357,7 +357,7 @@ async def test_month_to_date_counts_the_current_month(client, seeded):
     note = next(note for note in payload['notes'] if note['title'] == 'Яндекс Пэй внесён не за весь месяц')
     assert note['kind'] == 'info'
     # No revenue yet, so every share is unknown rather than a division by zero.
-    assert {card['label']: card['value'] for card in payload['cards']}['Доля Яндекс Пэй'] is None
+    assert {card['label']: card['value'] for card in payload['cards']}['Доля Яндекс Пэй в выручке'] is None
 
 
 @pytest.mark.asyncio
@@ -1033,9 +1033,14 @@ async def test_a_partial_edge_month_gets_no_yandex_pay_while_the_others_do(seede
         seeded, date(2026, 7, 15), AUGUST[1], [1, 2, 3], FROZEN_NOW
     )
     july, august = breakdown['monthly']
-    # The table is all-or-nothing, the trend decides month by month.
+    # Table and trend decide value by value: July's 50 is cut, August's 600 counts in both.
     assert breakdown['yandex_pay_applied'] is False
-    assert all(branch['yandex_pay'] is None for branch in breakdown['branches'])
+    alpha = _by_company(breakdown)[1]
+    assert alpha['yandex_pay'] == 600.0
+    assert alpha['yandex_pay_unapplied_months'] == [
+        {'month': '2026-07', 'reason': 'period_starts_mid_month', 'data_through': None}
+    ]
+    assert sum(branch['yandex_pay'] or 0.0 for branch in breakdown['branches']) == 600.0
     assert july['yandex_pay'] is None
     assert july['cashless'] == pytest.approx(july['revenue'] - july['cash'] - july['other'])
     assert august['yandex_pay'] == 600.0
@@ -1332,14 +1337,16 @@ async def test_a_total_through_the_middle_of_a_month_counts_from_the_first_to_th
 
 
 @pytest.mark.asyncio
-async def test_a_period_starting_after_the_first_blocks_that_branch_even_without_a_value(client, seeded):
+async def test_a_period_starting_after_the_first_blocks_only_the_value_it_cuts(client, seeded):
     await _store(seeded, 1, 300.0)
     payload = (await _report(client, start=date(2026, 8, 2))).json()['data']
     breakdown = await _breakdown(seeded, start=date(2026, 8, 2))
     branches = _by_company(breakdown)
-    for company_id in (1, 2):
-        assert branches[company_id]['yandex_pay'] is None
-        assert branches[company_id]['yandex_pay_unapplied_reason'] == 'period_starts_mid_month'
+    assert branches[1]['yandex_pay'] is None
+    assert branches[1]['yandex_pay_unapplied_reason'] == 'period_starts_mid_month'
+    # Beta has no value for August: nothing to block, it is a missing month.
+    assert branches[2]['yandex_pay'] is None and branches[2]['yandex_pay_applied'] is True
+    assert branches[2]['yandex_pay_missing_months'] == ['2026-08']
     # Gamma left on 20.08: August is not its month to count, so nothing about it is blocked.
     assert branches[3]['yandex_pay_applied'] is True
     assert breakdown['yandex_pay_applied'] is False

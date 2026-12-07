@@ -421,22 +421,21 @@ def _month_end(month_start: date) -> date:
 def _unapplied_reason(
     start: date,
     end: date,
-    covered_months: list[date],
-    entries: dict[date, tuple[Decimal, date]],
+    month_start: date,
+    data_through: date,
 ) -> tuple[Optional[str], Optional[date]]:
-    """Why a branch's Yandex Pay cannot stand against this period's revenue, if it cannot.
+    """Why one stored monthly value cannot stand against this period's revenue, if it cannot.
 
-    A total covers the stretch from the 1st of its month to its "data through" day, so it is
-    comparable only with a period that spans that whole stretch: one that starts after the 1st of
-    a month has no honest sum for that month's first days, and one that ends before the day the
-    total reaches would set more Yandex Pay than revenue against each other. A month without a
-    value blocks nothing — it is a gap, reported as such.
+    A value covers the stretch from the 1st of its month to its "data through" day, so it is
+    comparable only with a period that spans that whole stretch: one that starts after the 1st
+    has no honest sum for the month's first days, and one that ends before the day the value
+    reaches would set more Yandex Pay than revenue against each other. The one rule behind the
+    table, the trend line and the notes; a month without a value never reaches it.
     """
-    if any(start > month_start for month_start in covered_months):
+    if start > month_start:
         return REASON_STARTS_MID_MONTH, None
-    beyond = [through for _, through in entries.values() if through > end]
-    if beyond:
-        return REASON_BEYOND_PERIOD, max(beyond)
+    if end < data_through:
+        return REASON_BEYOND_PERIOD, data_through
     return None, None
 
 
@@ -514,12 +513,13 @@ async def fetch_payment_breakdown(
 
     Months before `DAILY_ENTRY_FROM` carry a monthly Yandex Pay value that covers its month from the 1st through
     its "data through" day, so it counts into a period only when `start <= 1st of its month` and
-    `end >= data through`. The table decides this per branch, all or nothing (`_unapplied_reason`): a half-covered
-    month has no honest figure, so the branch keeps its whole YClients cashless sum and the reason is reported.
+    `end >= data through`. That is decided per stored value (`_unapplied_reason`), the same way in the table and
+    in `monthly`: a blocked month adds nothing and is listed in `yandex_pay_unapplied_months` with its reason (its
+    cashless stays whole), while the other months and every daily row of the period still count. A month without a
+    stored value never blocks; it is a missing month.
     From `DAILY_ENTRY_FROM` the figure is the sum of the stored daily rows of the period, which any period
     boundary cuts cleanly; days with cashless revenue and no row are reported (`yandex_pay_missing_days`).
-    `monthly` splits the same numbers by calendar month for the trend chart and decides per month and value,
-    so one cut-off end does not blank the whole line.
+    So a branch's `yandex_pay` equals the sum of the non-empty `monthly` values.
     """
     # Counted before the slices are built: the month axis is bounded like every other time axis of the reports.
     if (end.year - start.year) * 12 + end.month - start.month + 1 > MAX_PERIOD_BUCKETS:
@@ -598,27 +598,43 @@ async def fetch_payment_breakdown(
             for month_start in covered
             if (branch_id, month_start) in stored
         }
-        reason, reason_through = _unapplied_reason(start, end, covered, entries)
-        yandex_pay: Optional[float] = None
-        missing: list[str] = []
-        missing_days: list[str] = []
-        through: dict[str, str] = {}
-        if reason is None:
-            for month_start in covered:
-                # A month that has not started cannot be entered yet, so it is not a gap.
-                if month_start not in entries and month_start <= today.replace(day=1):
-                    missing.append(_month_value(month_start))
-            entered_days = daily_by_branch.get(branch_id, {})
-            if entries or entered_days:
-                yandex_pay = float(
-                    sum((amount for amount, _ in entries.values()), Decimal(0)) + sum(entered_days.values(), Decimal(0))
+        blocked: list[dict[str, Any]] = []
+        counted: dict[date, tuple[Decimal, date]] = {}
+        for month_start, entry in entries.items():
+            month_reason, month_through = _unapplied_reason(start, end, month_start, entry[1])
+            if month_reason is None:
+                counted[month_start] = entry
+            else:
+                blocked.append(
+                    {'month': _month_value(month_start), 'reason': month_reason, 'data_through': _iso(month_through)}
                 )
-            missing_days = [
-                day.isoformat()
-                for day in sorted(cashless_days.get(branch_id, ()))
-                if day not in entered_days and window_covers_day(branch_id, day)
-            ]
-            through = {_month_value(month_start): entry[1].isoformat() for month_start, entry in entries.items()}
+        # A month without a value is a gap, never a blocker; one that has not started cannot be entered yet.
+        missing = [
+            _month_value(month_start)
+            for month_start in covered
+            if month_start not in entries and month_start <= today.replace(day=1)
+        ]
+        entered_days = daily_by_branch.get(branch_id, {})
+        yandex_pay: Optional[float] = None
+        if counted or entered_days:
+            yandex_pay = float(
+                sum((amount for amount, _ in counted.values()), Decimal(0)) + sum(entered_days.values(), Decimal(0))
+            )
+        missing_days = [
+            day.isoformat()
+            for day in sorted(cashless_days.get(branch_id, ()))
+            if day not in entered_days and window_covers_day(branch_id, day)
+        ]
+        through = {_month_value(month_start): entry[1].isoformat() for month_start, entry in counted.items()}
+        reason: Optional[str] = None
+        if blocked:
+            reason = (
+                REASON_STARTS_MID_MONTH
+                if any(item['reason'] == REASON_STARTS_MID_MONTH for item in blocked)
+                else REASON_BEYOND_PERIOD
+            )
+        # ISO dates sort like dates.
+        beyond_through = max((item['data_through'] for item in blocked if item['data_through']), default=None)
         result.append({
             'company_id': branch_id,
             'title': branch['title'],
@@ -632,9 +648,10 @@ async def fetch_payment_breakdown(
             'yandex_pay_missing_months': missing,
             'yandex_pay_missing_days': missing_days,
             'yandex_pay_data_through': through,
-            'yandex_pay_applied': reason is None,
+            'yandex_pay_applied': not blocked,
             'yandex_pay_unapplied_reason': reason,
-            'yandex_pay_unapplied_data_through': _iso(reason_through),
+            'yandex_pay_unapplied_data_through': beyond_through,
+            'yandex_pay_unapplied_months': blocked,
         })
     monthly = []
     for month_start in month_starts:
@@ -645,7 +662,7 @@ async def fetch_payment_breakdown(
         cash = sums[ACCOUNT_TYPE_BUCKETS[0]]
         cashless_yclients = sums[ACCOUNT_TYPE_BUCKETS[1]]
         other = sums[OTHER_ACCOUNT_BUCKET]
-        # The same rule as the table's, asked of each value on its own.
+        # The table's own rule, asked of each value on its own.
         entered = []
         if month_start >= DAILY_ENTRY_FROM:
             entered = [
@@ -657,7 +674,7 @@ async def fetch_payment_breakdown(
         else:
             for branch in branches:
                 entry = stored.get((int(branch['id']), month_start))
-                if entry is not None and start <= month_start and end >= entry[1]:
+                if entry is not None and _unapplied_reason(start, end, month_start, entry[1])[0] is None:
                     entered.append(entry[0])
         yandex_pay = float(sum(entered, Decimal(0))) if entered else None
         monthly.append({

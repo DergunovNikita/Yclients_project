@@ -9,6 +9,10 @@ Each cashless payment of a branch goes to
    split equally; else
 2. the administrators with any shift dated the payment's day, split equally; else
 3. nobody: the payment is `unattributed` for that branch and day.
+When some of the owners entered their sum for that day (`entries`) and some did not, the payment goes to the ones
+who did: one sum covers the whole branch-day pool, and splitting it would double the entrant's share and invent
+a gap for the colleague. Nobody entered, or everybody did: the equal split stays. Hence an administrator's base
+for a day can change when a colleague saves later.
 Administrators' bases plus `unattributed` always add up to the branch's cashless bucket of the day. The payment's
 day is the stored `FinancialTransaction.date` cut to a date, the way every report window cuts it; only the
 slot test runs on branch local time.
@@ -56,6 +60,7 @@ from payment_methods import (
     DAILY_ENTRY_FROM,
     ManualPaymentConflict,
     PaymentRowNotOpen,
+    fetch_yandex_pay_daily_entries,
     _money,
     _quantize,
     parse_amount,
@@ -90,15 +95,21 @@ async def fetch_yandex_pay_shift_facts(
     company_ids: list[int],
     *,
     factual_at: Optional[datetime],
+    entries: Optional[Collection[tuple[int, date, int]]] = None,
 ) -> YandexPayShiftFacts:
     """Distribute the cashless payments of `[start, end]` over administrators' shifts (see module docstring).
 
     The window never starts before `DAILY_ENTRY_FROM`: earlier days are not entered by day at all.
+
+    Args:
+        entries: `(company, day, staff)` keys of the sums entered for the window, the counted rows of
+            `fetch_yandex_pay_daily_entries` (a stored zero is entered). `None` — nobody is known to have entered.
     """
     start = max(start, DAILY_ENTRY_FROM)
     company_ids = sorted({int(company_id) for company_id in company_ids})
     if start > end or not company_ids:
         return YandexPayShiftFacts()
+    entered = entries if entries is not None else ()
 
     by_moment = await fetch_revenue_by_account_type(
         db, DateRange(start, end), company_ids, factual_at, by_moment=True
@@ -168,6 +179,9 @@ async def fetch_yandex_pay_shift_facts(
         owners = sorted(set(covering)) or sorted(
             staff_id for staff_id in admins if slots.get((company_id, staff_id, day))
         )
+        entrants = [staff_id for staff_id in owners if (company_id, day, staff_id) in entered]
+        if entrants:
+            owners = entrants
         if not owners:
             facts.unattributed[key] = facts.unattributed.get(key, 0.0) + amount
             continue
@@ -197,33 +211,6 @@ async def _stored_for_day(
         )
     ).scalars().all()
     return {(int(row.company_id), int(row.staff_id)): row for row in rows}
-
-
-async def _month_sums(
-    db: AsyncSession,
-    day: date,
-    company_ids: list[int],
-) -> dict[tuple[int, int], Decimal]:
-    month_start, month_end = _manual_month_bounds(day)
-    rows = (
-        await db.execute(
-            select(
-                ManualPaymentDailyAmount.company_id,
-                ManualPaymentDailyAmount.staff_id,
-                ManualPaymentDailyAmount.amount,
-            ).where(
-                ManualPaymentDailyAmount.day.between(month_start, month_end),
-                ManualPaymentDailyAmount.company_id.in_(company_ids),
-                ManualPaymentDailyAmount.method_code == METHOD_YANDEX_PAY,
-                _not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
-            )
-        )
-    ).all()
-    sums: dict[tuple[int, int], Decimal] = {}
-    for row in rows:
-        key = (int(row.company_id), int(row.staff_id))
-        sums[key] = sums.get(key, Decimal(0)) + Decimal(str(row.amount))
-    return sums
 
 
 async def fetch_yandex_pay_daily_editor(
@@ -287,7 +274,11 @@ async def fetch_yandex_pay_daily_editor(
             )
         ).all()
     }
-    month_sums = await _month_sums(db, target, company_ids)
+    # The month figures are what reports count (window cut, no mirrors), not what the rows shown add up to.
+    month_entries = await fetch_yandex_pay_daily_entries(db, month_start, month_end, company_ids)
+    month_sums: dict[tuple[int, int], Decimal] = {}
+    for (company, _, staff), amount in month_entries.items():
+        month_sums[(company, staff)] = month_sums.get((company, staff), Decimal(0)) + amount
     windows = await fetch_reporting_windows(db, company_ids)
     shift_rows = (
         await db.execute(
@@ -303,7 +294,12 @@ async def fetch_yandex_pay_daily_editor(
     on_shift = {(int(row.company_id), int(row.staff_id)) for row in shift_rows}
     shift_facts = (
         await fetch_yandex_pay_shift_facts(
-            db, target, target, company_ids, factual_at=dashboard_service.factual_now()
+            db,
+            target,
+            target,
+            company_ids,
+            factual_at=dashboard_service.factual_now(),
+            entries=await fetch_yandex_pay_daily_entries(db, target, target, company_ids),
         )
         if money_visible
         else YandexPayShiftFacts()
@@ -344,7 +340,13 @@ async def fetch_yandex_pay_daily_editor(
     rows.sort(key=lambda row: (position[row['company_id']], row['staff_name'] or '', row['staff_id']))
     payload['rows'] = rows
     payload['total_value'] = round(sum(row['value'] or 0.0 for row in rows if row['counted']), 2)
-    payload['month_total_value'] = round(sum(row['month_value'] for row in rows), 2)
+    in_scope = [
+        amount
+        for (company, _, staff), amount in month_entries.items()
+        if (staff_id is None or _staff_in(staff_id, staff))
+        and (allowed_staff_keys is None or (company, staff) in allowed_staff_keys)
+    ]
+    payload['month_total_value'] = round(float(sum(in_scope, Decimal(0))), 2)
     return payload
 
 

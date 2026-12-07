@@ -1,6 +1,6 @@
 """Yandex Pay by day: the shift attribution of cashless payments and the by-day editor."""
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 import pytest
 import pytest_asyncio
@@ -11,6 +11,7 @@ import api
 import auth_deps
 import dashboard_service
 import payment_methods
+import reports_finance
 from api import app
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
@@ -619,20 +620,112 @@ async def test_a_period_across_the_cutover_adds_the_monthly_total_and_the_daily_
     ]
 
 
+def _legacy(month, amount, through=None, company_id=1):
+    first = date(2026, month, 1)
+    last = date(2026, month + 1, 1) - timedelta(days=1)
+    return ManualPaymentAmount(
+        period_start=first, period_end=last, company_id=company_id, method_code='yandex_pay', amount=amount,
+        data_through=through or last, source='dashboard', updated_at=FROZEN_NOW,
+    )
+
+
 @pytest.mark.asyncio
-async def test_a_legacy_month_that_blocks_the_branch_takes_the_daily_rows_down_with_it(seeded):
+async def test_a_blocked_legacy_month_blocks_only_itself_and_the_daily_rows_still_count(seeded):
     await _december(seeded)
-    seeded.add(_pay(10, 9, 5000.0, day=date(2026, 10, 20)))
+    seeded.add_all([_pay(10, 9, 5000.0, day=date(2026, 10, 20)), _legacy(10, 1000.0)])
     await seeded.commit()
 
     month, branch = await _breakdown(seeded, date(2026, 10, 15), date(2026, 12, 31))
 
-    # All or nothing, as before the cutover: the period starts mid-October, which has no honest monthly figure.
-    assert branch['yandex_pay'] is None and branch['yandex_pay_applied'] is False
+    # The period starts mid-October, which has no honest monthly figure; the days from the cutover are unaffected.
+    assert branch['yandex_pay'] == 35.0 and branch['yandex_pay_applied'] is False
     assert branch['yandex_pay_unapplied_reason'] == payment_methods.REASON_STARTS_MID_MONTH
-    assert branch['cashless'] == branch['cashless_yclients']
-    # The trend still counts December on its own, like any month that stands by itself.
+    assert branch['yandex_pay_unapplied_months'] == [
+        {'month': '2026-10', 'reason': payment_methods.REASON_STARTS_MID_MONTH, 'data_through': None}
+    ]
+    assert branch['cashless'] == branch['cashless_yclients'] - 35.0
+    assert branch['yandex_pay_data_through'] == {}
     assert month['monthly'][-1]['yandex_pay'] == 35.0
+
+
+@pytest.mark.asyncio
+async def test_of_two_legacy_months_only_the_covered_one_counts(seeded):
+    seeded.add_all([_legacy(9, 300.0), _legacy(10, 1000.0)])
+    await seeded.commit()
+
+    month, branch = await _breakdown(seeded, date(2026, 9, 1), date(2026, 10, 20))
+
+    assert branch['yandex_pay'] == 300.0 and branch['yandex_pay_applied'] is False
+    assert branch['yandex_pay_unapplied_reason'] == payment_methods.REASON_BEYOND_PERIOD
+    assert branch['yandex_pay_unapplied_data_through'] == '2026-10-31'
+    assert branch['yandex_pay_unapplied_months'] == [
+        {'month': '2026-10', 'reason': payment_methods.REASON_BEYOND_PERIOD, 'data_through': '2026-10-31'}
+    ]
+    assert branch['yandex_pay_data_through'] == {'2026-09': '2026-09-30'}
+    assert [row['yandex_pay'] for row in month['monthly']] == [300.0, None]
+
+
+@pytest.mark.asyncio
+async def test_a_month_without_a_value_never_blocks_the_daily_rows_and_is_a_missing_month(seeded):
+    await _december(seeded)
+    seeded.add(_entry(date(2026, 11, 20), ADMIN_A, 7))
+    await seeded.commit()
+
+    _, branch = await _breakdown(seeded, date(2026, 10, 15), date(2026, 12, 31))
+
+    assert branch['yandex_pay'] == 42.0 and branch['yandex_pay_applied'] is True
+    assert branch['yandex_pay_unapplied_months'] == []
+    assert branch['yandex_pay_missing_months'] == ['2026-10']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start, end', [
+    (date(2026, 10, 15), date(2026, 11, 30)),
+    (date(2026, 10, 27), date(2026, 11, 2)),
+    (date(2026, 10, 1), date(2026, 11, 30)),
+    (date(2026, 10, 1), date(2026, 10, 20)),
+    (date(2026, 9, 1), date(2026, 12, 31)),
+])
+async def test_the_branch_figure_is_the_sum_of_the_trend_across_the_cutover(seeded, start, end):
+    seeded.add_all([
+        _legacy(9, 300.0), _legacy(10, 1000.0), _entry(date(2026, 11, 3), ADMIN_A, 20),
+        _entry(date(2026, 11, 28), ADMIN_B, 40),
+    ])
+    await seeded.commit()
+
+    month, branch = await _breakdown(seeded, start, end)
+
+    values = [row['yandex_pay'] for row in month['monthly'] if row['yandex_pay'] is not None]
+    assert (branch['yandex_pay'] or 0.0) == sum(values)
+
+
+@pytest.mark.asyncio
+async def test_the_report_names_the_blocked_months_and_the_gap_title_has_no_count(client, seeded):
+    await _december(seeded)
+    seeded.add_all([_pay(10, 9, 5000.0, day=date(2026, 10, 20)), _legacy(10, 1000.0)])
+    await seeded.commit()
+
+    response = await client.get(REPORT, headers=_auth('owner'), params={
+        'report_id': 'payment_methods', 'start_date': '2026-10-15', 'end_date': '2026-12-31', 'company_id': 1,
+    })
+    assert response.status_code == 200, response.text
+    data = response.json()['data']
+
+    notes = {note['title']: note['text'] for note in data['notes']}
+    assert 'октябрь 2026' in notes['Яндекс Пэй не учтён'] and 'позже 1-го числа' in notes['Яндекс Пэй не учтён']
+    assert 'Яндекс Пэй введён не за все дни' in notes
+    assert not any(title.startswith('Яндекс Пэй не введён за') for title in notes)
+    cards = {item['label']: item['value'] for item in data['cards']}
+    assert 'Доля Яндекс Пэй' not in cards
+    assert cards['Доля Яндекс Пэй в выручке'] == pytest.approx(35.0 / data_revenue(data) * 100, abs=0.01)
+    assert cards['Доля Яндекс Пэй в безнале YClients'] == pytest.approx(35.0 / (5000.0 + 420.0) * 100, abs=0.01)
+    labels = [item['label'] for item in data['cards']]
+    assert labels.index('Доля Яндекс Пэй в безнале YClients') == labels.index('Доля Яндекс Пэй в выручке') + 1
+
+
+def data_revenue(data):
+    table = next(item for item in data['tables'] if item['id'] == 'payment_amounts')
+    return next(row for row in table['rows'] if row['metric'] == 'Выручка')['company_1']
 
 
 # --- the Yandex Pay shifts report -------------------------------------------------------
@@ -682,29 +775,35 @@ async def test_the_report_gives_each_administrator_the_share_of_their_shifts_wit
     data = await _shifts_report(client)
     assert [item['label'] for item in data['cards'] if item.get('lower_is_better')] == ['Смен без ввода']
     by_admin = next(item for item in data['tables'] if item['id'] == 'by_admin')
-    assert [c['key'] for c in by_admin['columns'] if c.get('lower_is_better')] == ['off_shift']
+    assert [c['key'] for c in by_admin['columns'] if c.get('lower_is_better')] == ['missing', 'off_shift']
 
     assert _cards(data) == {
         'Яндекс Пэй, ₽': 105.0,
         'Из них на сменах с вводом, ₽': 75.0,
         'Безнал за смены с вводом, ₽': 300.0,
-        'Доля Яндекс Пэй': 25.0,
+        'Доля Яндекс Пэй в безнале смен с вводом': 25.0,
         'Смен с вводом': 3,
         'Смен без ввода': 1,
     }
     by_admin = next(item for item in data['tables'] if item['id'] == 'by_admin')
     assert [
-        (row['staff_id'], row['shifts'], row['entered'], row['yandex_pay'], row['cashless'], row['share_pct'],
-         row['off_shift'])
+        (row['staff_id'], row['shifts'], row['entered'], row['missing'], row['yandex_pay'],
+         row['yandex_pay_in_share'], row['cashless'], row['share_pct'], row['off_shift'])
         for row in by_admin['rows']
     ] == [
-        (ADMIN_B, 1, 1, 40.0, 100.0, 40.0, 30.0),  # the biggest share first; the 5th is outside their shifts
-        (ADMIN_A, 3, 2, 35.0, 200.0, 17.5, 0.0),  # the shift of the 6th has no sum: not in the share
+        # The biggest share first; the 30 of the 5th is outside their shifts: in `yandex_pay`, not in the share.
+        (ADMIN_B, 1, 1, 0, 70.0, 40.0, 100.0, 40.0, 30.0),
+        (ADMIN_A, 3, 2, 1, 35.0, 35.0, 200.0, 17.5, 0.0),  # the shift of the 6th has 50 cashless and no sum
+    ]
+    assert [c['key'] for c in by_admin['columns']] == [
+        'staff_name', 'company_title', 'shifts', 'entered', 'missing', 'yandex_pay', 'yandex_pay_in_share',
+        'cashless', 'share_pct', 'off_shift',
     ]
     assert by_admin['row_key'] == 'staff_id'
     # Warnings name who typed outside a shift and who left a shift empty; 70 ₽ had no administrator to go to.
     assert {note['title'] for note in data['notes'] if note['kind'] == 'warning'} == {
         'Яндекс Пэй введён за дни без смены', 'Смены без введённого Яндекс Пэй',
+        'Яндекс Пэй больше безнала YClients за день',  # the 30 of the 5th, a day with no cashless money
     }
     assert any('70 ₽' in note['text'] for note in data['notes'] if note['kind'] == 'info')
 
@@ -718,8 +817,14 @@ async def test_notes_write_money_in_russian_and_name_the_branch_only_when_there_
     shifts.add_all([
         Staff(id=21, name='Anna', position='Администратор', company_id=2),
         StaffSchedule(company_id=2, staff_id=21, date=DAY, slot_from=time(10), slot_to=time(22)),
-        _shift(ADMIN_A, 10, 22, day=date(2026, 12, 8)),
+        _shift(ADMIN_A, 10, 22, day=date(2026, 12, 8)), _pay(5, 9, 10.0, day=date(2026, 12, 8)),
         _entry(date(2026, 12, 9), ADMIN_A, 12345),
+        # Anna of Beta works the 3rd with cashless money of her own and enters nothing.
+        AccountCatalog(company_id=2, account_id=11, title='Эквайринг', type=1, updated_at=FROZEN_NOW),
+        FinancialTransaction(
+            id=50, company_id=2, date=datetime(2026, 12, 3, 9), amount=40.0, account_id=11,
+            sold_item_type='goods_transaction',
+        ),
     ])
     await shifts.commit()
 
@@ -800,7 +905,8 @@ async def test_a_shift_of_today_counts_only_once_a_sum_is_entered(client, seeded
     await seeded.commit()
     entered = await _shifts_report(client, **window)
     assert (_cards(entered)['Смен с вводом'], _cards(entered)['Смен без ввода']) == (1, 0)
-    assert _cards(entered)['Доля Яндекс Пэй'] == 20 / 80 * 100
+    # A entered the sum of the shared day: the whole pool (160) is hers, B has nothing to enter and no gap.
+    assert _cards(entered)['Доля Яндекс Пэй в безнале смен с вводом'] == 20 / 160 * 100
 
 
 @pytest.mark.asyncio
@@ -820,6 +926,7 @@ async def test_a_period_before_the_cutover_has_nothing_to_report(client, shifts)
 
     assert (data['cards'], data['tables'], data['charts']) == ([], [], [])
     assert [note['kind'] for note in data['notes']] == ['info']
+    assert data['source_status'] == 'partial' and 'Формы оплаты' in data['notes'][0]['text']
 
 
 @pytest.mark.asyncio
@@ -982,3 +1089,264 @@ async def test_the_review_editor_takes_the_same_groups(client, seeded):
     assert saved.status_code == 200
     assert {row['staff_id']: row['value'] for row in saved.json()['data']['rows']} == {ADMIN_A: None, 20: 3.0}
     assert (await client.get(url, headers=_auth('owner'), params={**query, 'staff_id': 20})).status_code == 400
+
+
+# --- the base follows the administrators who entered a sum -------------------------------
+
+
+async def _facts_after_entries(session, start=DAY, end=DAY):
+    entries = await fetch_yandex_pay_daily_entries(session, start, end, [1])
+    return await fetch_yandex_pay_shift_facts(session, start, end, [1], factual_at=FROZEN_NOW, entries=entries.keys())
+
+
+@pytest.mark.asyncio
+async def test_one_entrant_of_two_overlapping_admins_owns_the_whole_pool(seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22), _entry(DAY, ADMIN_A, 30)])
+    await seeded.commit()
+
+    facts = await _facts_after_entries(seeded)
+
+    assert facts.base == {(1, DAY, ADMIN_A): 100.0}
+    assert facts.shifts == {(1, DAY, ADMIN_A), (1, DAY, ADMIN_B)}  # the colleague still worked the day
+
+
+@pytest.mark.asyncio
+async def test_both_entering_or_nobody_entering_keeps_the_equal_split(seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22)])
+    await seeded.commit()
+
+    assert (await _facts_after_entries(seeded)).base == {(1, DAY, ADMIN_A): 50.0, (1, DAY, ADMIN_B): 50.0}
+
+    seeded.add_all([_entry(DAY, ADMIN_A, 30), _entry(DAY, ADMIN_B, 20)])
+    await seeded.commit()
+
+    assert (await _facts_after_entries(seeded)).base == {(1, DAY, ADMIN_A): 50.0, (1, DAY, ADMIN_B): 50.0}
+
+
+@pytest.mark.asyncio
+async def test_an_entered_zero_is_an_entry(seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22), _entry(DAY, ADMIN_B, 0)])
+    await seeded.commit()
+
+    assert (await _facts_after_entries(seeded)).base == {(1, DAY, ADMIN_B): 100.0}
+
+
+@pytest.mark.asyncio
+async def test_without_entries_the_old_split_stays_the_default(seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22), _entry(DAY, ADMIN_A, 30)])
+    await seeded.commit()
+
+    assert (await _facts(seeded)).base == {(1, DAY, ADMIN_A): 50.0, (1, DAY, ADMIN_B): 50.0}
+
+
+@pytest.mark.asyncio
+async def test_bases_and_unattributed_still_add_up_when_entries_pick_the_owners(seeded):
+    other = date(2026, 12, 4)
+    seeded.add_all([
+        _pay(1, 8, 100.1), _pay(2, 9, 33.33), _pay(3, 15, 70.7), _pay(4, 9, 40.0, day=other),
+        _shift(ADMIN_A, 10, 16), _shift(ADMIN_B, 10, 22), _shift(ADMIN_B, 16, 22),
+        _entry(DAY, ADMIN_B, 10), _entry(other, ADMIN_A, 5),
+    ])
+    await seeded.commit()
+
+    facts = await _facts_after_entries(seeded, DAY, other)
+
+    for day in (DAY, other):
+        attributed = sum(value for (_, base_day, _), value in facts.base.items() if base_day == day)
+        assert attributed + facts.unattributed.get((1, day), 0.0) == pytest.approx(facts.cashless[(1, day)])
+        assert facts.cashless[(1, day)] == pytest.approx(await _cashless(seeded, day, day))
+    assert facts.base[(1, DAY, ADMIN_B)] == pytest.approx(100.1 + 33.33 + 70.7)  # the entrant takes the pool
+    assert facts.unattributed == {(1, other): 40.0}  # nobody had a shift the 4th
+
+
+def _by_admin(data):
+    return {row['staff_id']: row for row in next(item for item in data['tables'] if item['id'] == 'by_admin')['rows']}
+
+
+@pytest.mark.asyncio
+async def test_a_colleague_of_the_entrant_has_nothing_to_enter_and_no_gap(client, seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22), _entry(DAY, ADMIN_A, 30)])
+    await seeded.commit()
+
+    data = await _shifts_report(client)
+
+    rows = _by_admin(data)
+    assert (rows[ADMIN_A]['shifts'], rows[ADMIN_A]['entered'], rows[ADMIN_A]['missing']) == (1, 1, 0)
+    assert (rows[ADMIN_A]['cashless'], rows[ADMIN_A]['share_pct']) == (100.0, 30.0)
+    # The shift counts, but there was no money of their own to enter for: not a gap.
+    assert (rows[ADMIN_B]['shifts'], rows[ADMIN_B]['entered'], rows[ADMIN_B]['missing']) == (1, 0, 0)
+    assert (_cards(data)['Смен без ввода'], _cards(data)['Смен с вводом']) == (0, 1)
+    assert 'Смены без введённого Яндекс Пэй' not in {note['title'] for note in data['notes']}
+
+
+@pytest.mark.asyncio
+async def test_nobody_entering_leaves_both_admins_with_a_gap(client, seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22)])
+    await seeded.commit()
+
+    data = await _shifts_report(client, company_id=1)
+
+    rows = _by_admin(data)
+    assert (rows[ADMIN_A]['missing'], rows[ADMIN_B]['missing']) == (1, 1)
+    assert _cards(data)['Смен без ввода'] == 2
+    assert _note_texts(data, 'Смены без введённого Яндекс Пэй') == ['Anna — 1; Bella — 1']
+
+
+@pytest.mark.asyncio
+async def test_a_shift_with_no_cashless_money_is_a_shift_but_not_a_gap(client, seeded):
+    other = date(2026, 12, 4)
+    seeded.add_all([_shift(ADMIN_A, 10, 22, day=other)])
+    await seeded.commit()
+
+    data = await _shifts_report(client)
+
+    row = _by_admin(data)[ADMIN_A]
+    assert (row['shifts'], row['entered'], row['missing']) == (1, 0, 0)
+    assert _cards(data)['Смен без ввода'] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_by_admin_table_adds_up_to_the_cards(client, shifts):
+    data = await _shifts_report(client)
+
+    rows = list(_by_admin(data).values())
+    cards = _cards(data)
+    assert sum(row['yandex_pay'] for row in rows) == pytest.approx(cards['Яндекс Пэй, ₽'])
+    assert sum(row['yandex_pay_in_share'] for row in rows) == pytest.approx(cards['Из них на сменах с вводом, ₽'])
+    assert sum(row['missing'] for row in rows) == cards['Смен без ввода']
+    assert sum(row['entered'] for row in rows) == cards['Смен с вводом']
+    assert sum(row['cashless'] for row in rows) == pytest.approx(cards['Безнал за смены с вводом, ₽'])
+    for row in rows:
+        assert row['yandex_pay'] == pytest.approx(row['yandex_pay_in_share'] + row['off_shift'])
+
+
+@pytest.mark.asyncio
+async def test_an_admin_row_shows_every_sum_they_entered_like_their_editor_month(client, seeded):
+    # 100 on the shift day, 18 900 on a day without a shift: the row says 19 000, as the editor's month does.
+    other = date(2026, 12, 10)
+    seeded.add_all([
+        _pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _entry(DAY, ADMIN_A, 100), _entry(other, ADMIN_A, 18900),
+    ])
+    await seeded.commit()
+
+    row = _by_admin(await _shifts_report(client))[ADMIN_A]
+    editor = await _get(client, company_id=1)
+
+    assert (row['yandex_pay'], row['yandex_pay_in_share'], row['off_shift']) == (19000.0, 100.0, 18900.0)
+    assert _rows(editor)[ADMIN_A]['month_value'] == row['yandex_pay']
+
+
+@pytest.mark.asyncio
+async def test_a_period_starting_before_the_cutover_is_clipped_and_says_so(client, shifts):
+    data = await _shifts_report(client, start_date='2026-10-15')
+
+    assert data['source_status'] == 'partial'
+    assert [note['text'] for note in data['notes'] if note['title'] == 'Дни до 01.11.2026 не входят'] == [
+        'Яндекс Пэй по сменам считается с 01.11.2026: раньше его вводили суммой за месяц по филиалу, без смен. '
+        'Суммы за более ранние дни — в отчёте «Формы оплаты».'
+    ]
+    whole = await _shifts_report(client)
+    assert 'Дни до 01.11.2026 не входят' not in {note['title'] for note in whole['notes']}
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_window_before_the_cutover_is_partial(client, shifts):
+    straddling = await _shifts_report(client, compare_previous='true')
+    before = await _shifts_report(client, compare_start_date='2026-10-01', compare_end_date='2026-10-20')
+
+    assert straddling['comparison']['source_status'] == 'partial'
+    assert before['comparison']['source_status'] == 'partial'
+
+
+@pytest.mark.asyncio
+async def test_a_sum_over_the_cashless_of_its_day_is_flagged(client, seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _entry(DAY, ADMIN_A, 150), _entry(DAY, ADMIN_B, 20)])
+    await seeded.commit()
+
+    whole = await _shifts_report(client)
+    filtered = await _shifts_report(client, staff_id=ADMIN_A)
+    fine = await _shifts_report(client, start_date='2026-12-04', end_date='2026-12-05')
+
+    title = 'Яндекс Пэй больше безнала YClients за день'
+    assert _note_texts(whole, title) == ['Alpha — 03.12 (введено 170 ₽, безнал 100 ₽). Проверьте введённые суммы.']
+    # The branch's cashless is a branch-level figure: not shown under a staff filter.
+    assert _note_texts(filtered, title) == ['Alpha — 03.12 (введено 150 ₽). Проверьте введённые суммы.']
+    assert title not in {note['title'] for note in fine['notes']}
+
+
+@pytest.mark.asyncio
+async def test_the_over_cashless_warning_skips_today_whose_payments_are_still_arriving(client, seeded):
+    today = date(2026, 12, 15)
+    seeded.add_all([_pay(1, 9, 100.0, day=today), _shift(ADMIN_A, 10, 22, day=today), _entry(today, ADMIN_A, 150)])
+    await seeded.commit()
+
+    report = await _shifts_report(client, start_date='2026-12-14', end_date='2026-12-15')
+
+    assert 'Яндекс Пэй больше безнала YClients за день' not in {note['title'] for note in report['notes']}
+
+
+@pytest.mark.asyncio
+async def test_the_editor_month_total_counts_entries_of_people_without_a_row_that_day(client, seeded):
+    # The barber is not an administrator: no row on the sheet, but the sum is stored and reports count it.
+    company = await seeded.get(Company, 1)
+    company.reporting_end_date = date(2026, 12, 10)
+    await seeded.commit()
+    seeded.add_all([
+        _entry(date(2026, 12, 4), BARBER, 40), _entry(DAY, ADMIN_A, 10),
+        _entry(date(2026, 12, 20), ADMIN_A, 500),  # after the branch left the tenant: counts nowhere
+    ])
+    await seeded.commit()
+
+    data = await _get(client, company_id=1)
+
+    assert set(_rows(data)) == {ADMIN_A, ADMIN_B}
+    assert (data['month_total_value'], data['total_value'], _rows(data)[ADMIN_A]['month_value']) == (50.0, 10.0, 10.0)
+    narrowed = await _get(client, company_id=1, staff_id=ADMIN_A)
+    assert narrowed['month_total_value'] == 10.0
+
+
+@pytest.mark.asyncio
+async def test_the_editor_cashless_follows_who_entered(client, seeded):
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _shift(ADMIN_B, 10, 22)])
+    await seeded.commit()
+    assert (await _save(client, [_item(ADMIN_A, 30.0)])).status_code == 200
+
+    rows = _rows(await _get(client, company_id=1))
+    assert (rows[ADMIN_A]['cashless_shift'], rows[ADMIN_A]['share_pct']) == (100.0, 30.0)
+    assert (rows[ADMIN_B]['cashless_shift'], rows[ADMIN_B]['share_pct']) == (0.0, None)
+
+    # The colleague saves later and the pool is split again.
+    assert (await _save(client, [_item(ADMIN_B, 20.0)])).status_code == 200
+    rows = _rows(await _get(client, company_id=1))
+    assert (rows[ADMIN_A]['cashless_shift'], rows[ADMIN_A]['share_pct']) == (50.0, 60.0)
+    assert (rows[ADMIN_B]['cashless_shift'], rows[ADMIN_B]['share_pct']) == (50.0, 40.0)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_month_is_not_nothing_entered_in_the_missing_months_note(client, seeded):
+    seeded.add_all([_pay(10, 9, 500.0, day=date(2026, 10, 20)), _legacy(10, 1000.0, through=date(2026, 10, 26))])
+    await seeded.commit()
+
+    response = await client.get(REPORT, headers=_auth('owner'), params={
+        'report_id': 'payment_methods', 'start_date': '2026-09-01', 'end_date': '2026-10-25', 'company_id': 1,
+    })
+    assert response.status_code == 200, response.text
+    notes = {note['title']: note['text'] for note in response.json()['data']['notes']}
+
+    assert 'октябрь 2026' in notes['Яндекс Пэй не учтён']
+    # The period ends before the cutover: the note must not talk about days outside it.
+    assert '01.11.2026' not in notes['Яндекс Пэй не учтён']
+    # October is entered, only not countable here; September is the gap.
+    assert 'Не введён ни за один месяц' not in notes['Яндекс Пэй введён не за все месяцы']
+    assert 'сентябрь 2026' in notes['Яндекс Пэй введён не за все месяцы']
+
+
+def test_branches_with_the_same_blocked_months_share_one_phrase():
+    blocked = [{'month': '2026-10', 'reason': payment_methods.REASON_STARTS_MID_MONTH, 'data_through': None}]
+    branches = [{'title': name, 'yandex_pay_unapplied_months': blocked} for name in ('A', 'B', 'C')]
+
+    text = reports_finance._unapplied_phrases(branches, branches, date(2026, 12, 31))
+    assert text.count('октябрь 2026') == 1 and 'A —' not in text
+
+    text = reports_finance._unapplied_phrases(branches[:2], branches, date(2026, 12, 31))
+    assert text.count('октябрь 2026') == 1 and 'целиком: A, B —' in text
