@@ -47,7 +47,6 @@ function apiErrorForResponse(response, payload = {}) {
 function timeoutError() {
   const error = new Error(t('dash.apiTimeoutMessage'));
   error.name = 'TimeoutError';
-  error.apiStatus = 'timeout';
   error.retryable = true;
   return error;
 }
@@ -63,7 +62,6 @@ function invalidJsonResponseError(response) {
   const error = new Error(userDataLoadErrorMessage());
   error.name = 'ResponseContractError';
   error.status = response.status;
-  error.apiStatus = 'server_error';
   error.code = 'invalid_json_response';
   error.retryable = true;
   return error;
@@ -160,7 +158,6 @@ export async function requestJson(path, {
       }
       if (payload.success === false) {
         const error = new Error(userDataLoadErrorMessage());
-        error.apiStatus = 'error';
         throw error;
       }
       return payload;
@@ -171,7 +168,6 @@ export async function requestJson(path, {
 
   console.error('Dashboard API connection failed', connectionErrors);
   const error = new Error(userDataLoadErrorMessage());
-  error.apiStatus = 'error';
   error.retryable = true;
   throw error;
 }

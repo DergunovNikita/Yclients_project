@@ -39,7 +39,7 @@
     <div class="alert error" id="error" hidden></div>
     <div class="alert success" id="success" hidden></div>
 
-    <section class="admin-card admin-card--tenant" id="tenant-switcher-section" hidden>
+    <section class="admin-card admin-card--tenant" id="tenant-switcher-section" data-jump-target="tenant" data-jump-label="Rete" data-i18n-attr="data-jump-label:admin.jumpTenant" hidden>
       <div class="admin-card__header">
         <div>
           <h2 data-i18n="admin.businessNetwork">Rete aziendale</h2>
@@ -53,7 +53,7 @@
       <p class="admin-card__hint" id="tenant-meta"></p>
     </section>
 
-    <section class="admin-card">
+    <section class="admin-card" id="users-section" data-jump-target="users" data-jump-label="Utenti" data-i18n-attr="data-jump-label:admin.jumpUsers">
       <div class="admin-card__header">
         <label class="admin-search admin-search--header">
           <span class="visually-hidden" data-i18n="admin.searchUser">Cerca utenti</span>
@@ -64,16 +64,17 @@
           <button type="button" class="btn btn--primary" id="open-create-user" hidden data-i18n="admin.createUser">Crea utente</button>
         </div>
       </div>
+      <div class="view-loader" id="users-loader" hidden></div>
       <div class="admin-table-wrap">
-        <table class="admin-table">
+        <table class="admin-table" id="users-table">
           <thead>
             <tr>
-              <th>ID</th>
-              <th data-i18n="common.email">Email</th>
-              <th data-i18n="admin.colName">Nome</th>
-              <th data-i18n="admin.colRole">Ruolo</th>
-              <th data-i18n="admin.colConfirmation">Conferma</th>
-              <th data-i18n="admin.colBranches">Filiali</th>
+              <th data-sort="id">ID</th>
+              <th data-sort="email" data-i18n="common.email">Email</th>
+              <th data-sort="name" data-i18n="admin.colName">Nome</th>
+              <th data-sort="role" data-i18n="admin.colRole">Ruolo</th>
+              <th data-sort="confirmation" data-i18n="admin.colConfirmation">Conferma</th>
+              <th data-sort="branches" data-i18n="admin.colBranches">Filiali</th>
               <th data-i18n="admin.colActions">Azioni</th>
             </tr>
           </thead>
@@ -82,7 +83,7 @@
       </div>
     </section>
 
-    <section class="admin-card" id="initial-passwords-section" hidden>
+    <section class="admin-card" id="initial-passwords-section" data-jump-target="initial-passwords" data-jump-label="Password" data-i18n-attr="data-jump-label:admin.jumpInitialPasswords" hidden>
       <div class="admin-card__header admin-card__header--stacked">
         <div>
           <h2 data-i18n="admin.initialPasswordsTitle">Password iniziali</h2>
@@ -93,16 +94,17 @@
           <input type="search" id="initial-passwords-search" placeholder="Email, nome, filiale, ruolo…" data-i18n-attr="placeholder:admin.initialPasswordsSearchPlaceholder" autocomplete="off" />
         </label>
       </div>
+      <div class="view-loader" id="initial-passwords-loader" hidden></div>
       <div class="admin-table-wrap">
-        <table class="admin-table">
+        <table class="admin-table" id="initial-passwords-table">
           <thead>
             <tr>
-              <th>ID</th>
-              <th data-i18n="admin.colLoginEmail">Login (email)</th>
-              <th data-i18n="admin.colName">Nome</th>
-              <th data-i18n="admin.colRole">Ruolo</th>
-              <th data-i18n="admin.colBranches">Filiali</th>
-              <th data-i18n="admin.colInviteSentAt">Ultimo invito</th>
+              <th data-sort="id">ID</th>
+              <th data-sort="email" data-i18n="admin.colLoginEmail">Login (email)</th>
+              <th data-sort="name" data-i18n="admin.colName">Nome</th>
+              <th data-sort="role" data-i18n="admin.colRole">Ruolo</th>
+              <th data-sort="branches" data-i18n="admin.colBranches">Filiali</th>
+              <th data-sort="invitedAt" data-i18n="admin.colInviteSentAt">Ultimo invito</th>
               <th data-i18n="admin.colActions">Azioni</th>
             </tr>
           </thead>
@@ -111,7 +113,7 @@
       </div>
     </section>
 
-    <section class="admin-card" id="yclients-credentials-section" hidden>
+    <section class="admin-card" id="yclients-credentials-section" data-jump-target="credentials" data-jump-label="YClients" data-i18n-attr="data-jump-label:admin.jumpCredentials" hidden>
       <div class="admin-card__header admin-card__header--stacked">
         <div>
           <h2 data-i18n="admin.credentialsTitle">Credenziali YClients</h2>
@@ -121,15 +123,16 @@
       <div class="alert error" id="yclients-credentials-error" hidden></div>
       <form class="admin-toolbar admin-toolbar--create" id="yclients-credentials-form">
         <label><span data-i18n="admin.credName">Nome</span><input type="text" id="yclients-credential-title" required autocomplete="off" placeholder="Rete principale" data-i18n-attr="placeholder:admin.credNamePlaceholder" /></label>
-        <label>Partner token<input type="password" id="yclients-credential-partner-token" autocomplete="off" /></label>
-        <label><span data-i18n="admin.credLogin">YClients login</span><input type="text" id="yclients-credential-login" autocomplete="off" /></label>
-        <label><span data-i18n="admin.credPassword">YClients password</span><input type="password" id="yclients-credential-password" autocomplete="off" /></label>
+        <label>Partner token<input type="password" id="yclients-credential-partner-token" name="yclients_partner_token" autocomplete="new-password" /></label>
+        <label><span data-i18n="admin.credLogin">YClients login</span><input type="text" id="yclients-credential-login" name="yclients_login" autocomplete="off" /></label>
+        <label><span data-i18n="admin.credPassword">YClients password</span><input type="password" id="yclients-credential-password" name="yclients_password" autocomplete="new-password" /></label>
         <label><span data-i18n="admin.branches">Filiali</span><select id="yclients-credential-branches" multiple></select></label>
         <label class="admin-checkbox"><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Attivo</span></label>
         <button type="button" class="btn btn--ghost" id="test-yclients-credential-draft" data-i18n="admin.test">Verifica</button>
         <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" hidden data-i18n="common.cancel">Annulla</button>
         <button type="submit" class="btn btn--primary" id="save-yclients-credential" data-i18n="admin.save">Salva</button>
       </form>
+      <div class="view-loader" id="yclients-credentials-loader" hidden></div>
       <div class="admin-table-wrap">
         <table class="admin-table">
           <thead>
@@ -147,7 +150,7 @@
       </div>
     </section>
 
-    <section class="admin-card" id="metric-visibility-section" hidden>
+    <section class="admin-card" id="metric-visibility-section" data-jump-target="visibility" data-jump-label="Visibilità" data-i18n-attr="data-jump-label:admin.jumpMetricVisibility" hidden>
       <div class="admin-card__header admin-card__header--stacked">
         <div>
           <h2 data-i18n="admin.metricVisibilityTitle">Видимость показателей</h2>
@@ -156,6 +159,7 @@
       </div>
       <div class="alert error" id="metric-visibility-error" hidden></div>
       <div class="alert success" id="metric-visibility-success" hidden></div>
+      <div class="view-loader" id="metric-visibility-loader" hidden></div>
       <div class="admin-table-wrap">
         <table class="admin-table" id="metric-visibility-table">
           <thead>
@@ -163,6 +167,10 @@
           </thead>
           <tbody id="metric-visibility-body"></tbody>
         </table>
+      </div>
+      <div class="admin-card__actions">
+        <button type="button" class="btn btn--ghost" id="metric-visibility-discard" data-i18n="admin.discardChanges" disabled>Annulla modifiche</button>
+        <button type="button" class="btn btn--primary" id="metric-visibility-save" data-i18n="admin.save" disabled>Salva</button>
       </div>
     </section>
   </main>
@@ -281,6 +289,38 @@
     </div>
   </div>
 
+  <aside
+    class="floating-editor-save"
+    id="floating-editor-save"
+    aria-label="Salva modifiche"
+    data-i18n-attr="aria-label:dash.saveChanges"
+    hidden
+  >
+    <span
+      class="floating-editor-save__status"
+      data-i18n="dash.unsavedChanges"
+      aria-live="polite"
+    >Ci sono modifiche non salvate</span>
+    <button type="button" class="btn btn--primary" id="floating-editor-save-button" data-i18n="dash.saveChanges">Salva modifiche</button>
+  </aside>
+  <dialog
+    class="unsaved-changes-dialog"
+    id="unsaved-changes-dialog"
+    aria-modal="true"
+    aria-labelledby="unsaved-changes-title"
+    aria-describedby="unsaved-changes-message"
+  >
+    <div class="unsaved-changes-dialog__content">
+      <h2 id="unsaved-changes-title" data-i18n="dash.unsavedChangesTitle">Modifiche non salvate</h2>
+      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">
+        Vuoi davvero lasciare questa pagina? Tutte le modifiche non salvate andranno perse
+      </p>
+      <form method="dialog" class="unsaved-changes-dialog__actions">
+        <button type="submit" class="btn btn--ghost" value="leave" data-i18n="dash.unsavedChangesLeave">Esci</button>
+        <button type="submit" class="btn btn--primary" value="stay" data-i18n="dash.unsavedChangesStay" autofocus>Rimani</button>
+      </form>
+    </div>
+  </dialog>
   <script type="module" src="/src/admin.js"></script>
 </body>
 </html>

@@ -123,7 +123,6 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
         (error) => (
           error.status === 503
           && error.code === 'report_calculation_failed'
-          && error.apiStatus === 'server_error'
           && error.retryable === true
         ),
       );
@@ -159,7 +158,7 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
           }, { once: true });
         }),
       }),
-      (error) => error.apiStatus === 'timeout' && error.retryable === true,
+      (error) => error.name === 'TimeoutError' && error.retryable === true,
     );
   });
 
@@ -179,7 +178,7 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
           }),
         }),
       }),
-      (error) => error.apiStatus === 'timeout' && error.retryable === true,
+      (error) => error.name === 'TimeoutError' && error.retryable === true,
     );
   });
 
@@ -197,7 +196,6 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
       (error) => (
         error.name === 'ResponseContractError'
         && error.status === 200
-        && error.apiStatus === 'server_error'
         && error.code === 'invalid_json_response'
         && error.retryable === true
       ),

@@ -22,3 +22,15 @@ function branchInPeriod(branch, start, end) {
 export function branchesForPeriod(branches, start, end) {
   return (branches || []).filter((branch) => branchInPeriod(branch, start, end));
 }
+
+/**
+ * Branches a person or a credential may be newly attached to: those that have not left the tenant yet (reporting
+ * window ended before `today`, the branch-local day as `YYYY-MM-DD`: `reporting_end_date` is an ISO string too). A branch already assigned stays listed so it can be unticked.
+ */
+export function branchesForAssignment(branches, assignedIds, today) {
+  const assigned = new Set(assignedIds || []);
+  return (branches || []).filter((branch) => {
+    const left = branch?.reporting_end_date;
+    return !left || left >= today || assigned.has(branch.id);
+  });
+}

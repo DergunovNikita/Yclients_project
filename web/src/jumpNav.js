@@ -13,11 +13,14 @@ import {
 const ACTIVE_OFFSET_PX = 120;
 const BOTTOM_TOLERANCE_PX = 4;
 
+const activeView = () => document.querySelector('section.view.active');
+
 /**
  * Mounts one floating nav listing the `[data-jump-target]` blocks of the visible view.
+ * @param {{getRoot?: () => Element | null}} options pages without views (the Team page) pass their own root
  * @returns {{refresh: () => void}} call `refresh` after switching views
  */
-export function mountJumpNav() {
+export function mountJumpNav({ getRoot = activeView } = {}) {
   const nav = document.createElement('nav');
   nav.className = 'jump-nav';
   nav.hidden = true;
@@ -63,7 +66,7 @@ export function mountJumpNav() {
 
   function rebuild() {
     frame = 0;
-    targets = collectJumpTargets(document.querySelector('section.view.active'));
+    targets = collectJumpTargets(getRoot());
     const visible = shouldShowJumpNav(targets);
     nav.hidden = !visible;
     document.body.classList.toggle('jump-nav-visible', visible);

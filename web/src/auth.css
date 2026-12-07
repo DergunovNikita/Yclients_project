@@ -573,10 +573,25 @@ textarea {
   }
 }
 
+/* 32px each side is the permanent gutter of the jump nav pill (jumpNav.css), the same as `.shell` on the dashboard. */
 .admin-shell {
-  width: min(1180px, calc(100% - 32px));
+  width: min(1180px, calc(100% - 64px));
   margin: 0 auto;
   padding: 24px 0 40px;
+}
+
+@media (max-width: 560px) {
+  .admin-shell {
+    width: calc(100% - 20px);
+    padding-top: 16px;
+  }
+}
+
+.admin-card__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 12px;
 }
 
 .admin-header {

@@ -121,6 +121,8 @@ import {
   stepUnit,
 } from './period.js';
 import './periodStep.css';
+import { insideMonthPicker, mountMonthPicker } from './monthPicker.js';
+import './monthPicker.css';
 import { branchesForPeriod } from './reportingWindow.js';
 // Shared with Reports: a financials_hidden field (e.g. revenue.service_revenue for the manager
 // default, see AGENTS.md) renders as "—" instead of a misleading "0 ₽", and formatDate pins a
@@ -157,6 +159,7 @@ import { isMultiBranchAdministrator, personalBranchSelection } from './personalS
 import { initReports } from './reports/index.js';
 import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
 import {
+  askUnsavedLeave,
   createUnsavedChangesGuard,
   editEventChecksDraft,
   editorSaveDockState,
@@ -206,7 +209,6 @@ const els = {
   servicesSection: document.getElementById('services-overview-section'),
   servicesDetails: document.getElementById('services-details'),
   error: document.getElementById('error'),
-  apiState: document.getElementById('api-state'),
   syncState: document.getElementById('sync-state'),
   periodLabel: document.getElementById('period-label'),
   revenueMeta: document.getElementById('revenue-meta'),
@@ -311,7 +313,6 @@ const els = {
   compareNote: document.getElementById('overview-compare-note'),
   profileSettingsLink: document.querySelector('#user-profile-link a[href]'),
   unsavedChangesDialog: document.getElementById('unsaved-changes-dialog'),
-  unsavedChangesStay: document.getElementById('unsaved-changes-stay'),
 };
 
 const filterEls = {
@@ -481,29 +482,9 @@ let currentHistoryUrl = window.location.href;
 let suppressedHistoryTraversal = null;
 let handlingHistoryNavigation = false;
 let historyCorrectionPromise = null;
-let unsavedDialogResolve = null;
-
-function showUnsavedChangesDialog() {
-  if (!els.unsavedChangesDialog || typeof els.unsavedChangesDialog.showModal !== 'function') {
-    return Promise.resolve(window.confirm(t('dash.unsavedChangesMessage')));
-  }
-  const trigger = document.activeElement;
-  els.unsavedChangesDialog.returnValue = 'stay';
-  els.unsavedChangesDialog.showModal();
-  queueMicrotask(() => els.unsavedChangesStay?.focus());
-  return new Promise((resolve) => {
-    unsavedDialogResolve = (shouldLeave) => {
-      if (!shouldLeave && trigger instanceof HTMLElement) trigger.focus();
-      resolve(shouldLeave);
-    };
-  });
-}
-
-function finishUnsavedChangesDialog() {
-  const resolve = unsavedDialogResolve;
-  unsavedDialogResolve = null;
-  resolve?.(els.unsavedChangesDialog.returnValue === 'leave');
-}
+const showUnsavedChangesDialog = () => askUnsavedLeave(els.unsavedChangesDialog, {
+  fallbackMessage: t('dash.unsavedChangesMessage'),
+});
 
 function hasProtectedDirtyChanges() {
   return (
@@ -561,9 +542,7 @@ const manualEditors = createManualEditors({
     beginViewRequest,
     clearError,
     showError,
-    setApiState,
     setFilterLoading,
-    setLoadedApiState,
     loadSyncStatus,
     // The editors only ever add to it; here that also lifts the loader at the render point.
     viewsWithData: { add: markViewLoaded },
@@ -648,21 +627,6 @@ function restoreHistoryPosition(delta) {
     history.go(delta);
   });
 }
-
-els.unsavedChangesDialog?.addEventListener('close', finishUnsavedChangesDialog);
-els.unsavedChangesDialog?.addEventListener('cancel', (event) => {
-  event.preventDefault();
-  els.unsavedChangesDialog.close('stay');
-});
-els.unsavedChangesDialog?.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  event.preventDefault();
-  event.stopPropagation();
-  els.unsavedChangesDialog.close('stay');
-});
-els.unsavedChangesDialog?.addEventListener('click', (event) => {
-  if (event.target === els.unsavedChangesDialog) els.unsavedChangesDialog.close('stay');
-});
 
 // Whatever the editors hold that is not on the server yet. The session layer asks before it wipes the
 // page for a dead session, and the beforeunload guard asks before the tab closes.
@@ -823,29 +787,6 @@ function applyFinancialVisibility(summary) {
   els.kpi.hidden = administrator;
 }
 
-function setApiState(text, kind = 'warn') {
-  els.apiState.textContent = text;
-  els.apiState.className = `pill ${kind}`;
-}
-
-function setApiStatus(status) {
-  const states = {
-    loading: [t('dash.apiLoading'), 'warn'],
-    refreshing: [t('dash.apiRefreshing'), 'warn'],
-    slow: [t('dash.apiSlow'), 'warn'],
-    partial: [t('dash.apiPartial'), 'warn'],
-    empty: [t('dash.apiEmpty'), 'warn'],
-    ready: [t('dash.apiConnected'), 'ok'],
-    auth_required: [t('dash.apiAuthRequired'), 'warn'],
-    forbidden: [t('dash.apiForbidden'), 'error'],
-    timeout: [t('dash.apiTimeout'), 'error'],
-    server_error: [t('dash.apiServerError'), 'error'],
-    error: [t('dash.apiError'), 'error'],
-  };
-  const [label, kind] = states[status] || states.error;
-  setApiState(label, kind);
-}
-
 function setErrorMessage(message, retry = null) {
   els.error.textContent = message;
   retryCurrentView = retry;
@@ -861,14 +802,12 @@ function setErrorMessage(message, retry = null) {
   els.error.classList.add('visible');
 }
 
-function showError(message, { apiStatus = 'error', retry = null } = {}) {
+function showError(message, { retry = null } = {}) {
   setErrorMessage(message, retry);
-  setApiStatus(apiStatus);
 }
 
 function showSlowNotice(retry = null) {
   setErrorMessage(t('dash.apiSlowMessage'), retry);
-  setApiStatus('slow');
 }
 
 function clearError() {
@@ -885,7 +824,6 @@ function requestScopeForStaff(filter) {
 function beginViewRequest(view) {
   const request = viewRequestScopes[view].start();
   const hasData = viewsWithData.has(view);
-  setApiStatus(hasData ? 'refreshing' : 'loading');
   viewLoaders[view]?.start(hasData ? 'refresh' : 'first');
   // A successful load lifts the loader at its render point (markViewLoaded), before it waits for sync_status. Every
   // other way a current request ends — error, superseded error, early return — passes through finish().
@@ -896,16 +834,6 @@ function beginViewRequest(view) {
 function markViewLoaded(view) {
   viewsWithData.add(view);
   viewLoaders[view]?.stop();
-}
-
-function setLoadedApiState(data, { empty = false } = {}) {
-  const appointmentsStatus = data?.summary?.appointments_breakdown?.source_status;
-  const summaryStatus = data?.summary?.source_status;
-  if (data?.source_status === 'partial' || summaryStatus === 'partial' || appointmentsStatus === 'unavailable') {
-    setApiStatus('partial');
-  } else {
-    setApiStatus(empty ? 'empty' : 'ready');
-  }
 }
 
 function showFilterWarning(input, message, retry) {
@@ -2516,14 +2444,11 @@ async function loadPlanSettings({ month = els.planSettingsMonth.value, copyFrom 
     if (!copyFrom) restorePlanSettingsDraft();
     markViewLoaded('planSettings');
     clearError();
-    setLoadedApiState(payload.data, {
-      empty: !(payload.data?.branches?.length || payload.data?.staff?.length),
-    });
     await syncStatus;
     return true;
   } catch (error) {
     if (isSupersededRequest(error) || !request.isCurrent()) return false;
-    showError(error.message, { apiStatus: error.apiStatus, retry: () => loadPlanSettings({ month, copyFrom, dirty }) });
+    showError(error.message, { retry: () => loadPlanSettings({ month, copyFrom, dirty }) });
     return false;
   } finally {
     if (request.isCurrent()) {
@@ -2547,27 +2472,25 @@ async function savePlanSettings() {
     updateFloatingEditorSave();
     clearError();
     setPlanSettingsLoading(true);
-    setApiState(t('dash.apiSaving'), 'warn');
     const requestPayload = collectPlanSettingsPayload();
     if (planSettingsData.copy_from) requestPayload.copy_from = planSettingsData.copy_from;
     const payload = await postJson('/dashboard/plan/settings', requestPayload);
     renderPlanSettings(payload.data);
     discardPlanSettingsDraft();
-    setApiState(t('dash.apiConnected'), 'ok');
   } catch (error) {
     if (error.status === 409) {
       discardPlanSettingsDraft();
       // Someone saved the same month first. Their plan wins; what we typed is not merged in,
       // because the sum of two people's edits is nobody's intent. The server's detail is English.
       const reloaded = await loadPlanSettings({ month: planSettingsData?.month || els.planSettingsMonth.value });
-      if (reloaded) showError(t('dash.planSettingsConflict'), { apiStatus: 'ready' });
+      if (reloaded) showError(t('dash.planSettingsConflict'));
     } else if (planSettingsGroupGone(error)) {
       // A group was archived in another tab: the rows drawn here are stale, and retrying would be rejected again.
       discardPlanSettingsDraft();
       const reloaded = await loadPlanSettings({ month: planSettingsData?.month || els.planSettingsMonth.value });
-      if (reloaded) showError(t('dash.planSettingsGroupGone'), { apiStatus: 'ready' });
+      if (reloaded) showError(t('dash.planSettingsGroupGone'));
     } else {
-      showError(error.message, { apiStatus: error.apiStatus, retry: () => savePlanSettings() });
+      showError(error.message, { retry: () => savePlanSettings() });
     }
   } finally {
     planSettingsSaving = false;
@@ -2879,13 +2802,10 @@ async function loadServiceManagement() {
     restoreServiceManagementDraft();
     markViewLoaded('serviceManagement');
     clearError();
-    setLoadedApiState(payload.data, {
-      empty: !payload.data?.rows?.length,
-    });
     void loadSyncStatus();
   } catch (error) {
     if (isSupersededRequest(error) || !request.isCurrent()) return;
-    showError(error.message, { apiStatus: error.apiStatus, retry: () => loadServiceManagement() });
+    showError(error.message, { retry: () => loadServiceManagement() });
   } finally {
     settleServiceManagementLoad(request, setServiceManagementLoading);
   }
@@ -2898,7 +2818,7 @@ async function reloadAfterKpiConflict(messageKey = 'dash.kpiGroupsConflict') {
   setServiceManagementDirty(false);
   setKpiGroupsDirty(false);
   await loadServiceManagement();
-  showError(t(messageKey), { apiStatus: 'ready' });
+  showError(t(messageKey));
 }
 
 async function saveServiceManagement() {
@@ -2911,7 +2831,6 @@ async function saveServiceManagement() {
     setServiceManagementDirty(false);
     return;
   }
-  setApiState(t('dash.apiSaving'), 'warn');
   const outcome = await runServiceManagementMutation(
     () => patchJson('/dashboard/services', changes),
     {
@@ -2921,14 +2840,12 @@ async function saveServiceManagement() {
         const mergedData = mergeServiceManagementResult(currentData, payload.data);
         renderServiceManagement(filterServiceManagementResult(mergedData, serviceManagementLoadedParams || {}));
         discardServiceManagementDraft();
-        setApiState(t('dash.apiConnected'), 'ok');
       },
       onError: (error) => {
         // Handled after the mutation settles: a reload started from here would find the load still locked.
         if (kpiGroupsStateStale(error)) return;
         const key = kpiGroupErrorKey(error);
         showError(key ? t(key) : error.message, {
-          apiStatus: error.apiStatus,
           retry: key ? null : () => saveServiceManagement(),
         });
       },
@@ -3160,13 +3077,11 @@ async function runKpiGroupsMutation(mutate) {
   updateServiceManagementControls();
   clearError();
   showKpiGroupsError('');
-  setApiState(t('dash.apiSaving'), 'warn');
   let failure = null;
   try {
     await mutate();
   } catch (error) {
     failure = error;
-    setApiState(t('dash.apiConnected'), 'ok');
   } finally {
     kpiGroupsBusy = false;
     updateServiceManagementControls();
@@ -3627,11 +3542,10 @@ async function loadPlanFact() {
     renderCurrentPlanFact();
     markViewLoaded('plan');
     clearError();
-    setLoadedApiState(payload.data, { empty: !payload.data?.groups?.length });
     await syncStatus;
   } catch (error) {
     if (isSupersededRequest(error) || !request.isCurrent()) return;
-    showError(error.message, { apiStatus: error.apiStatus, retry: () => loadPlanFact() });
+    showError(error.message, { retry: () => loadPlanFact() });
   } finally {
     if (request.isCurrent()) {
       setFilterLoading(filter, false);
@@ -3659,11 +3573,10 @@ async function loadDashboard() {
     renderBundle(payload.data);
     markViewLoaded('overview');
     clearError();
-    setLoadedApiState(payload.data, { empty: !payload.data?.summary });
     await syncStatus;
   } catch (error) {
     if (isSupersededRequest(error) || !request.isCurrent()) return;
-    showError(error.message, { apiStatus: error.apiStatus, retry: () => loadDashboard() });
+    showError(error.message, { retry: () => loadDashboard() });
   } finally {
     if (request.isCurrent()) {
       setFilterLoading(filter, false);
@@ -3791,7 +3704,7 @@ async function startSession() {
         redirectToLogin();
         return;
       }
-      showError(t('authErrors.temporaryUnavailable'), { apiStatus: 'error', retry: () => startSession() });
+      showError(t('authErrors.temporaryUnavailable'), { retry: () => startSession() });
       return;
     }
 
@@ -3822,13 +3735,9 @@ async function startSession() {
 
     try {
       const canLoadTenantData = await setupPlatformTenantSelector();
-      if (!canLoadTenantData) {
-        setApiState(t('dash.apiNoTenant'), 'warn');
-        return;
-      }
+      if (!canLoadTenantData) return;
     } catch (error) {
       showError(error.message);
-      setApiState(t('dash.apiTenantError'), 'error');
       return;
     }
   } else {
@@ -3864,7 +3773,6 @@ async function init() {
   reportsController = initReports({
     clearError,
     showError,
-    setApiState,
     pushHistory: pushDashboardHistory,
     replaceHistory: replaceDashboardHistory,
     currentUser: () => currentUser,
@@ -4024,7 +3932,10 @@ function stepPlanPeriod(step) {
       refreshPeriodSteps();
     });
   });
+  mountMonthPicker(filter.month);
 });
+// The other month fields (the report's is mounted by the reports viewer, next to its own steps).
+[els.planSettingsMonth, document.getElementById('yandex-pay-monthly-month')].forEach(mountMonthPicker);
 els.overviewPresetButtons.forEach((button) => button.addEventListener('click', () => {
   overviewReload.cancel();
   refreshPeriodSteps();
@@ -4042,6 +3953,7 @@ document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || event.isComposing || event.repeat) return;
   if (event.target instanceof Element
     && event.target.closest('input, textarea, select, [contenteditable], .custom-select')) return;
+  if (insideMonthPicker(event.target)) return;
   if (document.querySelector('dialog[open], .idle-modal:not([hidden]), .reauth-modal:not([hidden])')) return;
   if (!els.planColumnMenu.hidden) return;
   if (lastPointerTarget && !lastPointerTarget.isConnected) lastPointerTarget = null;

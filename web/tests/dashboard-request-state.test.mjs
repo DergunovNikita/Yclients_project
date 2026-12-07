@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  apiStatusForHttpStatus,
   createLatestRequestScope,
   createTimedAbortContext,
   filterServiceManagementResult,
@@ -11,7 +10,6 @@ import {
   reportCompareParams,
   reportDataCacheKey,
   reportDataParams,
-  reportDataState,
   reportFiltersFromParams,
   reportHistoryAction,
   reportLinkSearch,
@@ -35,13 +33,7 @@ import {
 } from '../src/dashboardRequestState.js';
 import { rankingRowsForMetric, tableHasRows } from '../src/reports/ranking.js';
 
-test('HTTP errors retain distinct dashboard states and retry metadata', () => {
-  assert.equal(apiStatusForHttpStatus(401), 'auth_required');
-  assert.equal(apiStatusForHttpStatus(403), 'forbidden');
-  assert.equal(apiStatusForHttpStatus(500), 'server_error');
-  assert.equal(apiStatusForHttpStatus(503), 'server_error');
-  assert.equal(apiStatusForHttpStatus(504), 'timeout');
-
+test('HTTP errors keep the server message, code and retry metadata', () => {
   const error = responseError(
     { status: 503 },
     { detail: { code: 'report_calculation_failed', message: 'Retry the calculation', retryable: true } },
@@ -49,7 +41,6 @@ test('HTTP errors retain distinct dashboard states and retry metadata', () => {
   );
   assert.equal(error.message, 'Retry the calculation');
   assert.equal(error.code, 'report_calculation_failed');
-  assert.equal(error.apiStatus, 'server_error');
   assert.equal(error.retryable, true);
 });
 
@@ -59,16 +50,6 @@ test('a bare routing 404/405 phrase falls back to the localized message, a real 
   }
   assert.equal(responseError({ status: 404 }, { detail: 'Report not found' }, 'fallback').message, 'Report not found');
   assert.equal(responseError({ status: 400 }, { detail: 'Not found' }, 'fallback').message, 'Not found');
-});
-
-test('report payload distinguishes partial, empty and ready states', () => {
-  assert.equal(reportDataState({ source_status: 'partial', tables: [] }), 'partial');
-  assert.equal(reportDataState({ source_status: 'ready', cards: [], charts: [], tables: [] }), 'empty');
-  assert.equal(reportDataState({ source_status: 'ready', tables: [{ rows: [{ id: 1 }] }] }), 'ready');
-  assert.equal(reportDataState({
-    source_status: 'ready',
-    tables: [{ rows: [], ranking: { rows_by_metric: { sum: [], qty: [{ id: 1 }] } } }],
-  }), 'ready');
 });
 
 test('year-over-year filter metadata hides dates and null chart points stay unlabeled', () => {
@@ -232,7 +213,7 @@ test('failed service mutation keeps edits retryable and blocks overlapping reloa
 
   assert.equal(loading, true);
   assert.equal(serviceManagementLoadAllowed({ loading, dirty }), false);
-  const timeout = Object.assign(new Error('timeout'), { apiStatus: 'timeout' });
+  const timeout = new Error('timeout');
   rejectMutation(timeout);
   const result = await operation;
 
@@ -361,7 +342,7 @@ test('slow warning keeps retry action and timeout aborts the request', () => {
     retry,
     slowMs: 12000,
     timeoutMs: 60000,
-    timeoutError: () => Object.assign(new Error('timeout'), { apiStatus: 'timeout' }),
+    timeoutError: () => new Error('timeout'),
     supersededError: () => Object.assign(new Error('superseded'), { apiStatus: 'superseded' }),
     setTimer: (callback, delay) => {
       const id = ++nextTimer;
@@ -376,7 +357,7 @@ test('slow warning keeps retry action and timeout aborts the request', () => {
   assert.equal(slowEvent.retry, retry);
   [...timers.values()].find((timer) => timer.delay === 60000).callback();
   assert.equal(context.signal.aborted, true);
-  assert.equal(context.abortError().apiStatus, 'timeout');
+  assert.equal(context.abortError().message, 'timeout');
   context.cleanup();
   assert.equal(timers.size, 0);
 });

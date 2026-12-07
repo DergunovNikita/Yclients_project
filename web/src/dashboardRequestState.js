@@ -1,15 +1,6 @@
-import { tableHasRows } from './reports/ranking.js';
 import { idListParam, parseIdList, selectedValues } from './multiSelect.js';
 import { levelRequestParam } from './staffLevels.js';
 import { rowMatchesGroupFilter } from './kpiGroups.js';
-
-export function apiStatusForHttpStatus(status) {
-  if (status === 401) return 'auth_required';
-  if (status === 403) return 'forbidden';
-  if (status === 408 || status === 504) return 'timeout';
-  if (status >= 500) return 'server_error';
-  return 'error';
-}
 
 function payloadErrorMessage(payload, fallback) {
   const detail = payload?.detail;
@@ -28,16 +19,9 @@ export function responseError(response, payload, fallback) {
   const isRoutingPhrase = [404, 405].includes(response.status) && BARE_ROUTING_MESSAGES.has(String(message).toLowerCase());
   const error = new Error(isRoutingPhrase ? fallback : message);
   error.status = response.status;
-  error.apiStatus = apiStatusForHttpStatus(response.status);
   error.code = payload?.detail?.code || payload?.code || null;
   error.retryable = Boolean(payload?.detail?.retryable ?? payload?.retryable ?? response.status >= 500);
   return error;
-}
-
-export function reportDataState(data) {
-  if (data?.source_status === 'partial') return 'partial';
-  const hasRows = data?.tables?.some(tableHasRows);
-  return data?.cards?.length || data?.charts?.length || hasRows ? 'ready' : 'empty';
 }
 
 // The filters a report is scoped by. The form, the request, the link and the parser all

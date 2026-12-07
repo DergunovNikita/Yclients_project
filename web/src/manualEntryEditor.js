@@ -25,8 +25,8 @@ import { idListParam, parseIdList, selectedValues, setSelectedValues } from './m
  * @param config.draft        optional, with `host.drafts`: keeps what was typed across a reload. `{ id, collect, apply }` —
  *                            `collect()` lists every row as `{ key, cells, server, previous }` (`previous` is what the
  *                            row's `previous_value` would be), `apply([{ key, cells }])` types the cells back in
- * @param host  dashboard services: fetchJson, postJson, beginViewRequest, clearError, showError, setApiState,
- *              setFilterLoading, setLoadedApiState, loadSyncStatus, viewsWithData, isSupersededRequest,
+ * @param host  dashboard services: fetchJson, postJson, beginViewRequest, clearError, showError,
+ *              setFilterLoading, loadSyncStatus, viewsWithData, isSupersededRequest,
  *              updateFloatingEditorSave, refreshStaffForBranch, refilterForPeriod, guard, filterDropdowns,
  *              and optionally `drafts` (editorDrafts.js controller)
  */
@@ -141,11 +141,10 @@ export function createManualEntryEditor(config, host) {
       if (!request.isCurrent()) return;
       host.viewsWithData.add(config.view);
       host.clearError();
-      host.setLoadedApiState(null, { empty: editor.rows.length === 0 });
       await syncStatus;
     } catch (error) {
       if (host.isSupersededRequest(error) || !request.isCurrent()) return;
-      host.showError(error.message, { apiStatus: error.apiStatus, retry: () => editor.load() });
+      host.showError(error.message, { retry: () => editor.load() });
     } finally {
       if (request.isCurrent()) {
         host.setFilterLoading(filter, false);
@@ -160,9 +159,9 @@ export function createManualEntryEditor(config, host) {
     if (editor.loadedFilters) drafts?.clear(config.draft.id, editor.loadedFilters);
     try {
       await editor.loadEditor();
-      host.showError(t(config.conflictMessageKey), { apiStatus: 'ready' });
+      host.showError(t(config.conflictMessageKey));
     } catch (reloadError) {
-      host.showError(reloadError.message, { apiStatus: reloadError.apiStatus, retry: () => editor.load() });
+      host.showError(reloadError.message, { retry: () => editor.load() });
     }
   }
 
@@ -181,17 +180,15 @@ export function createManualEntryEditor(config, host) {
       host.clearError();
       config.saveButton.disabled = true;
       config.saveButton.textContent = t('common.saving');
-      host.setApiState(t('dash.apiSaving'), 'warn');
 
       // The saved response belongs to the scope the rows were loaded for, whatever the pickers show now.
       const { body, filters } = refused || config.request();
       const payload = await host.postJson(config.path, body);
       config.render(payload.data, filters);
       drafts?.clear(config.draft.id, filters);
-      host.setApiState(t('dash.apiConnected'), 'ok');
     } catch (error) {
       if (error.status === 409) await recoverFromConflict();
-      else host.showError(error.message, { apiStatus: error.apiStatus, retry: () => editor.save() });
+      else host.showError(error.message, { retry: () => editor.save() });
     } finally {
       editor.saving = false;
       config.editorEl.inert = false;

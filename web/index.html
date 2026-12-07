@@ -188,31 +188,6 @@
       height: 20px;
     }
 
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      min-height: 28px;
-      padding: 4px 10px;
-      border: 1px solid var(--input-border);
-      border-radius: 999px;
-      background: var(--surface);
-      color: var(--text-2);
-      white-space: nowrap;
-    }
-
-    .pill::before {
-      content: "";
-      width: 8px;
-      height: 8px;
-      border-radius: 999px;
-      background: var(--faint);
-    }
-
-    .pill.ok::before { background: var(--dot-ok); }
-    .pill.warn::before { background: var(--dot-warn); }
-    .pill.error::before { background: var(--dot-error); }
-
     #sync-state.sync-state--warning { color: var(--warn-strong); font-weight: 600; }
 
     .toolbar {
@@ -228,22 +203,22 @@
     }
 
     .overview-toolbar {
-      grid-template-columns: repeat(3, minmax(130px, 1fr)) minmax(200px, 1.35fr) minmax(200px, 1.35fr) auto;
+      grid-template-columns: minmax(220px, 1.1fr) repeat(2, minmax(130px, 1fr)) minmax(200px, 1.35fr) minmax(200px, 1.35fr) auto;
     }
 
     .plan-toolbar {
-      grid-template-columns: repeat(3, minmax(125px, 1fr)) minmax(180px, 1.25fr) minmax(180px, 1.25fr) auto auto;
+      grid-template-columns: minmax(220px, 1.1fr) repeat(2, minmax(125px, 1fr)) minmax(180px, 1.25fr) minmax(180px, 1.25fr) auto auto;
     }
 
     /* The level select takes its own track only while it is shown: a hidden label leaves the grid, and the
        buttons would otherwise land in a wide empty track. The narrower layouts below ignore the modifier. */
     @media (min-width: 1101px) {
       .plan-toolbar.toolbar--level {
-        grid-template-columns: repeat(3, minmax(120px, 1fr)) repeat(3, minmax(160px, 1.2fr)) auto auto;
+        grid-template-columns: minmax(220px, 1.1fr) repeat(2, minmax(120px, 1fr)) repeat(3, minmax(160px, 1.2fr)) auto auto;
       }
 
       .overview-toolbar.toolbar--level {
-        grid-template-columns: repeat(3, minmax(120px, 1fr)) repeat(3, minmax(160px, 1.2fr)) auto;
+        grid-template-columns: minmax(220px, 1.1fr) repeat(2, minmax(120px, 1fr)) repeat(3, minmax(160px, 1.2fr)) auto;
       }
     }
 
@@ -1330,39 +1305,6 @@
       margin-top: 12px;
     }
 
-    body.floating-editor-save-visible .shell {
-      padding-bottom: 112px;
-    }
-
-    .floating-editor-save {
-      position: fixed;
-      right: 24px;
-      bottom: calc(24px + env(safe-area-inset-bottom, 0px));
-      z-index: 30;
-      display: flex;
-      align-items: center;
-      gap: 14px;
-      width: max-content;
-      max-width: min(440px, calc(100% - 32px));
-      padding: 12px;
-      border: 1px solid var(--input-border);
-      border-radius: 10px;
-      background: var(--surface);
-      box-shadow: var(--shadow-md);
-    }
-
-    .floating-editor-save__status {
-      flex: 1 1 auto;
-      min-width: 0;
-      color: var(--caution-text);
-      font-size: 13px;
-      font-weight: 700;
-    }
-
-    .floating-editor-save button {
-      flex: 0 0 auto;
-    }
-
     .plan-settings-table input {
       min-width: 86px;
       text-align: right;
@@ -1479,52 +1421,6 @@
       border: 1px solid var(--input-border);
       background: var(--surface);
       color: var(--text-2);
-    }
-
-    .unsaved-changes-dialog {
-      width: min(460px, calc(100% - 32px));
-      padding: 0;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      background: var(--surface);
-      color: var(--text);
-      box-shadow: var(--shadow-lg);
-    }
-
-    .unsaved-changes-dialog::backdrop {
-      background: rgba(15, 23, 42, 0.48); /* fixed-color: ::backdrop does not inherit :root vars in older browsers */
-    }
-
-    .unsaved-changes-dialog__content {
-      padding: 24px;
-    }
-
-    .unsaved-changes-dialog h2 {
-      margin: 0 0 10px;
-      font-size: 20px;
-    }
-
-    .unsaved-changes-dialog p {
-      margin: 0;
-      color: var(--text-3);
-      line-height: 1.55;
-    }
-
-    .unsaved-changes-dialog__actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 10px;
-      margin-top: 22px;
-    }
-
-    @media (max-width: 560px) {
-      .unsaved-changes-dialog__actions {
-        flex-direction: column-reverse;
-      }
-
-      .unsaved-changes-dialog__actions button {
-        width: 100%;
-      }
     }
 
     .empty {
@@ -1681,7 +1577,7 @@
 
     .report-filter-row {
       display: grid;
-      grid-template-columns: repeat(6, minmax(115px, 1fr)) auto auto;
+      grid-template-columns: minmax(220px, 1.1fr) repeat(5, minmax(115px, 1fr)) auto auto;
       gap: 10px;
       align-items: end;
       margin-bottom: 16px;
@@ -2006,19 +1902,6 @@
         padding-top: 16px;
       }
 
-      body.floating-editor-save-visible .shell {
-        padding-bottom: 124px;
-      }
-
-      .floating-editor-save {
-        right: 10px;
-        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-        left: 10px;
-        justify-content: space-between;
-        width: auto;
-        max-width: none;
-      }
-
       .toolbar,
       .plan-settings-toolbar,
       .kpi,
@@ -2239,6 +2122,7 @@
       font-variant-numeric: tabular-nums;
     }
   </style>
+  <link rel="stylesheet" href="/src/editorDock.css" />
 </head>
 <body>
   <main class="shell">
@@ -2250,7 +2134,6 @@
       </div>
       <div class="status">
         <div class="status-head">
-          <span class="pill warn" id="api-state" data-i18n="dash.apiChecking">API: verifica</span>
           <div class="theme-switcher" id="theme-switcher"></div>
         </div>
         <span id="sync-state" data-i18n="dash.syncNoData">aggiornamento dati: nessun dato</span>

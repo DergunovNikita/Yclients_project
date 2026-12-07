@@ -1,21 +1,38 @@
 import './auth.css';
+import './editorDock.css';
+import './loader.css';
+import './tableSort.css';
 import { enhanceSelect } from './customSelect.js';
 import {
   authFetch,
   getSelectedPortalAccountId,
   hasSessionHint,
   logout,
+  registerUnsavedWork,
   requireAuthRedirect,
   setSelectedPortalAccountId,
   USER_ADMIN_ROLES,
 } from './auth.js';
-import { createModalManager, tenantRequestGuard } from './adminPage.js';
+import {
+  changedVisibility,
+  createModalManager,
+  fieldsSnapshot,
+  firstBranchPosition,
+  roleRank,
+  tenantRequestGuard,
+} from './adminPage.js';
 import { buildCsv } from './adminSecurity.js';
 import { renderAlert } from './errorDetails.js';
 import { looksLikeEmail, passwordProblem, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
-import { formatBranchDateTime } from './timestamps.js';
+import { mountJumpNav } from './jumpNav.js';
+import { mountLoader } from './loader.js';
+import { branchToday, inputDateValue } from './period.js';
+import { branchesForAssignment } from './reportingWindow.js';
+import { mountSortHeaders } from './tableSort.js';
+import { formatBranchDateTime, parseServerInstant } from './timestamps.js';
+import { askUnsavedLeave, createUnsavedChangesGuard, editorSaveDockState } from './unsavedChanges.js';
 
 document.documentElement.lang = getLocale();
 applyTranslations();
@@ -92,6 +109,11 @@ const openCreateUserBtn = document.getElementById('open-create-user');
 const tenantSwitcherSection = document.getElementById('tenant-switcher-section');
 const tenantSelect = document.getElementById('tenant-select');
 const tenantMeta = document.getElementById('tenant-meta');
+const metricVisibilitySaveBtn = document.getElementById('metric-visibility-save');
+const metricVisibilityDiscardBtn = document.getElementById('metric-visibility-discard');
+const floatingSave = document.getElementById('floating-editor-save');
+const floatingSaveButton = document.getElementById('floating-editor-save-button');
+const unsavedDialog = document.getElementById('unsaved-changes-dialog');
 
 const createRoleDropdown = enhanceSelect(createRoleSelect, { placeholder: t('admin.selectRole') });
 const createBranchDropdown = enhanceSelect(createBranchSelect, { placeholder: t('admin.selectBranches') });
@@ -117,6 +139,7 @@ let branches = [];
 let adminMeta = null;
 let currentUserId = null;
 let currentUserRole = null;
+let currentUserIsDemo = false;
 let editingUserId = null;
 let pendingStaffAccountId = null;
 let linkingUser = null;
@@ -126,6 +149,63 @@ let yclientsCredentials = [];
 let editingYclientsCredentialId = null;
 let currentCredentialsItems = [];
 let portalAccounts = [];
+
+// The first load of a list shows the loader in place of the table; later reloads only dim what is on screen.
+const loaders = Object.fromEntries(['users', 'initial-passwords', 'yclients-credentials', 'metric-visibility']
+  .map((name) => [name, mountLoader(document.getElementById(`${name}-loader`), { t })]));
+const loadedLists = new Set();
+const loadSeq = {};
+// Bumped on a tenant switch: a load that began for the old tenant must not mark its list loaded for the new one.
+let loadEpoch = 0;
+
+// A load that finishes after a newer one of the same list started (tenant switched twice) must not stop its loader.
+async function withLoader(name, load) {
+  const seq = (loadSeq[name] || 0) + 1;
+  loadSeq[name] = seq;
+  const epoch = loadEpoch;
+  loaders[name].start(loadedLists.has(name) ? 'refresh' : 'first');
+  try {
+    await load();
+    if (loadSeq[name] === seq && epoch === loadEpoch) loadedLists.add(name);
+  } finally {
+    if (loadSeq[name] === seq) loaders[name].stop();
+  }
+}
+
+const collator = new Intl.Collator(getLocale(), { sensitivity: 'base', numeric: true });
+const sortStorageKey = (table) => `portal-table-sort/v1/team/${table}`;
+const personId = (row) => row.staff_id ?? row.user_id ?? row.id;
+const branchColumn = { value: (row) => firstBranchPosition(row.company_ids, branches) };
+const USER_SORT_COLUMNS = {
+  id: { value: (user) => user.staff_id ?? user.id },
+  email: { value: (user) => (user.is_portal_user ? user.email : null) },
+  name: { value: (user) => user.full_name },
+  role: { value: (user) => roleRank(user.role) },
+  confirmation: { value: (user) => (user.is_portal_user ? Number(!user.email_verified) : null) },
+  branches: branchColumn,
+};
+const INVITE_SORT_COLUMNS = {
+  id: { value: personId },
+  email: { value: (row) => row.email },
+  name: { value: (row) => row.full_name },
+  role: { value: (row) => roleRank(row.role) },
+  branches: branchColumn,
+  invitedAt: { value: (row) => parseServerInstant(row.password_reset_sent_at)?.getTime() ?? null },
+};
+const usersSort = mountSortHeaders(document.getElementById('users-table'), {
+  storageKey: sortStorageKey('users'),
+  columns: USER_SORT_COLUMNS,
+  collator,
+  tie: personId,
+  onChange: () => renderUsers(),
+});
+const initialPasswordsSort = mountSortHeaders(document.getElementById('initial-passwords-table'), {
+  storageKey: sortStorageKey('initial-passwords'),
+  columns: INVITE_SORT_COLUMNS,
+  collator,
+  tie: personId,
+  onChange: () => renderInitialPasswordsTable(),
+});
 
 function hideAlerts() {
   errorEl.hidden = true;
@@ -182,7 +262,8 @@ function renderRoleOptions(selectEl, dropdown, roles) {
 }
 
 function renderBranchOptions(selectEl, dropdown, selectedIds = [], multiple = true) {
-  const items = scopedBranches();
+  // A branch that left the tenant is not offered anew; one already assigned stays so it can be unticked.
+  const items = branchesForAssignment(scopedBranches(), selectedIds, inputDateValue(branchToday()));
   selectEl.innerHTML = items
     .map((branch) => `<option value="${escapeHtml(branch.id)}">${escapeHtml(branch.title)}</option>`)
     .join('');
@@ -357,6 +438,7 @@ function openCreateModal() {
   // Without mail the password is the only way into the account, so the form asks for it.
   createPassword.required = !invitesDeliverable();
   createPassword.placeholder = t(invitesDeliverable() ? 'admin.passwordPlaceholder' : 'admin.passwordRequiredPlaceholder');
+  watchModal(createModal, [createEmail, createPassword, createName, createRoleSelect, createBranchSelect]);
   modals.open(createModal);
   createEmail.focus();
 }
@@ -376,6 +458,7 @@ function openEditModal(user) {
   editRoleSelect.value = user.role;
   renderBranchOptions(editBranchSelect, editBranchDropdown, user.company_ids || []);
   editRoleDropdown.syncFromNative();
+  watchModal(editModal, [editEmail, editName, editRoleSelect, editBranchSelect]);
   modals.open(editModal);
   editName.focus();
 }
@@ -401,6 +484,12 @@ function openCreateStaffAccountModal(staff) {
   createStaffAccountPassword.required = passwordRequired;
   createStaffAccountPassword.placeholder = t(passwordRequired ? 'admin.passwordRequiredPlaceholder' : 'admin.passwordPlaceholder');
   createStaffAccountPasswordHint.textContent = t(passwordRequired ? 'admin.staffAccountPasswordRequired' : 'admin.staffAccountPasswordOptional');
+  watchModal(createStaffAccountModal, [
+    createStaffAccountEmail,
+    createStaffAccountPassword,
+    createStaffAccountRoleSelect,
+    createStaffAccountBranchSelect,
+  ]);
   modals.open(createStaffAccountModal);
   createStaffAccountEmail.focus();
 }
@@ -647,14 +736,40 @@ function closeCredentialsModal() {
   hideCredentialsAlerts();
 }
 
+// What a form modal held when it was opened: closing it by the backdrop or Escape with other contents asks first.
+// The × and Cancel buttons are explicit and close at once.
+const watchedModals = new Map();
+
+function watchModal(modal, fields) {
+  watchedModals.set(modal, { fields, baseline: fieldsSnapshot(fields) });
+}
+
+function isModalDirty(modal) {
+  const watched = watchedModals.get(modal);
+  return Boolean(watched) && fieldsSnapshot(watched.fields) !== watched.baseline;
+}
+
+const confirmLeave = () => askUnsavedLeave(unsavedDialog, { fallbackMessage: t('dash.unsavedChangesMessage') });
+
+async function requestClose(modal, close) {
+  const left = await createUnsavedChangesGuard({
+    isDirty: () => isModalDirty(modal),
+    confirmLeave,
+    onDiscard: () => {},
+  }).run(close);
+  // A backdrop click leaves focus on <body>; staying puts it back inside the form.
+  if (!left && !modal.contains(document.activeElement)) watchedModals.get(modal)?.fields[0]?.focus();
+  return left;
+}
+
 // Escape closes the first open one, so the list runs from the modal that stacks on top of the others.
 const modals = createModalManager([
   { modal: credentialsModal, close: closeCredentialsModal },
   { modal: deleteConfirmModal, close: closeDeleteConfirm },
-  { modal: createStaffAccountModal, close: closeCreateStaffAccountModal },
+  { modal: createStaffAccountModal, close: () => requestClose(createStaffAccountModal, closeCreateStaffAccountModal) },
   { modal: linkStaffModal, close: closeLinkStaffModal },
-  { modal: editModal, close: closeEditModal },
-  { modal: createModal, close: closeCreateModal },
+  { modal: editModal, close: () => requestClose(editModal, closeEditModal) },
+  { modal: createModal, close: () => requestClose(createModal, closeCreateModal) },
 ], document.body);
 
 async function loadAdminMeta() {
@@ -767,7 +882,7 @@ function filterUsers(rows, query) {
 
 function renderUsers() {
   const query = usersSearch?.value || '';
-  const filtered = filterUsers(users, query);
+  const filtered = usersSort.apply(filterUsers(users, query));
   tableBody.innerHTML = filtered.length
     ? filtered
         .map((user) => {
@@ -832,7 +947,7 @@ function renderInitialPasswordsTable() {
   }
   initialPasswordsSection.hidden = false;
   const query = initialPasswordsSearch?.value || '';
-  const filtered = filterInitialPasswords(initialPasswords, query);
+  const filtered = initialPasswordsSort.apply(filterInitialPasswords(initialPasswords, query));
   initialPasswordsBody.innerHTML = filtered.length
     ? filtered
         .map(
@@ -857,11 +972,13 @@ function renderInitialPasswordsTable() {
 
 async function loadInitialPasswords() {
   if (!canManageUsers()) return;
-  const isCurrentTenant = tenantGuard();
-  const payload = await authFetch('/auth/admin/initial-passwords');
-  if (!isCurrentTenant()) return;
-  initialPasswords = payload.data || [];
-  renderInitialPasswordsTable();
+  await withLoader('initial-passwords', async () => {
+    const isCurrentTenant = tenantGuard();
+    const payload = await authFetch('/auth/admin/initial-passwords');
+    if (!isCurrentTenant()) return;
+    initialPasswords = payload.data || [];
+    renderInitialPasswordsTable();
+  });
 }
 
 async function resendInvite(userId, button) {
@@ -929,14 +1046,17 @@ function renderYclientsCredentialsTable() {
 
 async function loadYclientsCredentials() {
   if (!canManageYclientsCredentials()) return;
-  const isCurrentTenant = tenantGuard();
-  const payload = await authFetch('/auth/admin/yclients-credentials');
-  if (!isCurrentTenant()) return;
-  yclientsCredentials = payload.data || [];
-  renderYclientsCredentialsTable();
+  await withLoader('yclients-credentials', async () => {
+    const isCurrentTenant = tenantGuard();
+    const payload = await authFetch('/auth/admin/yclients-credentials');
+    if (!isCurrentTenant()) return;
+    yclientsCredentials = payload.data || [];
+    renderYclientsCredentialsTable();
+  });
 }
 
 let metricVisibilityData = null;
+let metricVisibilitySaving = false;
 
 async function loadMetricVisibility() {
   if (!metricVisibilitySection) return;
@@ -945,11 +1065,55 @@ async function loadMetricVisibility() {
     return;
   }
   metricVisibilitySection.hidden = false;
-  const isCurrentTenant = tenantGuard();
-  const payload = await authFetch('/dashboard/metric-visibility');
-  if (!isCurrentTenant()) return;
-  metricVisibilityData = payload.data || null;
-  renderMetricVisibility();
+  await withLoader('metric-visibility', async () => {
+    const isCurrentTenant = tenantGuard();
+    const payload = await authFetch('/dashboard/metric-visibility');
+    if (!isCurrentTenant()) return;
+    metricVisibilityData = payload.data || null;
+    renderMetricVisibility();
+  });
+}
+
+// The table is the server's answer plus whatever is ticked since: «loaded» limited to the metrics on screen, «current» read off the boxes.
+function loadedMetricVisibility() {
+  const known = new Set((metricVisibilityData?.money_metrics || []).map((metric) => metric.code));
+  return Object.fromEntries(Object.entries(metricVisibilityData?.roles || {})
+    .map(([role, codes]) => [role, (codes || []).filter((code) => known.has(code))]));
+}
+
+function currentMetricVisibility() {
+  const current = Object.fromEntries(Object.keys(loadedMetricVisibility()).map((role) => [role, []]));
+  metricVisibilityBody.querySelectorAll('input[data-mv-role]').forEach((input) => {
+    if (input.checked) current[input.dataset.mvRole].push(input.dataset.mvCode);
+  });
+  return current;
+}
+
+function metricVisibilityChanges() {
+  return metricVisibilityData ? changedVisibility(loadedMetricVisibility(), currentMetricVisibility()) : [];
+}
+
+const isMetricVisibilityDirty = () => metricVisibilityChanges().length > 0;
+
+function updateMetricVisibilityEditor() {
+  const dirty = isMetricVisibilityDirty();
+  metricVisibilitySaveBtn.disabled = !dirty || metricVisibilitySaving;
+  metricVisibilityDiscardBtn.disabled = !dirty || metricVisibilitySaving;
+  metricVisibilitySaveBtn.textContent = metricVisibilitySaving ? t('common.saving') : t('admin.save');
+  // The table is re-read after the save; a box ticked meanwhile would be wiped without a trace.
+  metricVisibilityBody.querySelectorAll('input[data-mv-role]').forEach((input) => {
+    input.disabled = metricVisibilitySaving;
+  });
+  const dock = editorSaveDockState({
+    activeView: 'metricVisibility',
+    metricVisibilityDirty: dirty,
+    metricVisibilitySaving,
+    isDemo: currentUserIsDemo,
+  });
+  floatingSave.hidden = !dock.visible;
+  document.body.classList.toggle('floating-editor-save-visible', dock.visible);
+  floatingSaveButton.disabled = dock.saving;
+  floatingSaveButton.textContent = dock.saving ? t('common.saving') : t('dash.saveChanges');
 }
 
 function renderMetricVisibility() {
@@ -959,8 +1123,7 @@ function renderMetricVisibility() {
 
   metricVisibilityHead.innerHTML =
     `<th>${escapeHtml(t('admin.colRole'))}</th>` +
-    metrics.map((metric) => `<th>${escapeHtml(moneyMetricLabel(metric))}</th>`).join('') +
-    `<th>${escapeHtml(t('admin.colActions'))}</th>`;
+    metrics.map((metric) => `<th>${escapeHtml(moneyMetricLabel(metric))}</th>`).join('');
 
   metricVisibilityBody.innerHTML = Object.keys(roles)
     .map((role) => {
@@ -972,43 +1135,70 @@ function renderMetricVisibility() {
             `data-mv-code="${escapeHtml(metric.code)}"${visible.has(metric.code) ? ' checked' : ''} /></label></td>`
         )
         .join('');
-      return (
-        '<tr>' +
-        `<td>${escapeHtml(roleLabel(role))}</td>` +
-        cells +
-        `<td><button type="button" class="btn btn--primary" data-mv-save="${escapeHtml(role)}">${escapeHtml(t('admin.save'))}</button></td>` +
-        '</tr>'
-      );
+      return `<tr><td>${escapeHtml(roleLabel(role))}</td>${cells}</tr>`;
     })
     .join('');
+  updateMetricVisibilityEditor();
 }
 
-async function saveMetricVisibility(role) {
+function discardMetricVisibility() {
+  if (metricVisibilityError) metricVisibilityError.hidden = true;
+  renderMetricVisibility();
+}
+
+// One Save for the whole table: only the roles that changed are sent, one after another. Whatever happens, the table
+// is then read back, so the screen shows what the server holds (roles saved before a failure included).
+async function saveMetricVisibility() {
+  if (metricVisibilitySaving) return;
+  const changes = metricVisibilityChanges();
+  if (!changes.length) return;
   if (metricVisibilityError) metricVisibilityError.hidden = true;
   if (metricVisibilitySuccess) metricVisibilitySuccess.hidden = true;
-  const codes = Array.from(
-    metricVisibilityBody.querySelectorAll(`input[data-mv-role="${role}"]:checked`)
-  ).map((input) => input.dataset.mvCode);
+  metricVisibilitySaving = true;
+  updateMetricVisibilityEditor();
+  let failure = null;
   try {
-    await authFetch('/dashboard/metric-visibility', {
-      method: 'PUT',
-      body: JSON.stringify({ role, visible_codes: codes }),
-    });
-    if (metricVisibilitySuccess) {
-      metricVisibilitySuccess.textContent = t('admin.metricVisibilitySaved');
-      metricVisibilitySuccess.hidden = false;
+    for (const [role, codes] of changes) {
+      await authFetch('/dashboard/metric-visibility', {
+        method: 'PUT',
+        body: JSON.stringify({ role, visible_codes: codes }),
+      });
     }
+  } catch (error) {
+    failure = error;
+  }
+  try {
     await loadMetricVisibility();
   } catch (error) {
-    renderAlert(metricVisibilityError, error);
+    failure ||= error;
   }
+  metricVisibilitySaving = false;
+  if (failure) {
+    renderAlert(metricVisibilityError, failure);
+  } else if (metricVisibilitySuccess) {
+    metricVisibilitySuccess.textContent = t('admin.metricVisibilitySaved');
+    metricVisibilitySuccess.hidden = false;
+  }
+  updateMetricVisibilityEditor();
 }
 
-metricVisibilityBody?.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-mv-save]');
-  if (!button) return;
-  saveMetricVisibility(button.dataset.mvSave);
-});
+metricVisibilityBody?.addEventListener('change', updateMetricVisibilityEditor);
+metricVisibilitySaveBtn.addEventListener('click', saveMetricVisibility);
+floatingSaveButton.addEventListener('click', saveMetricVisibility);
+metricVisibilityDiscardBtn.addEventListener('click', discardMetricVisibility);
+
+const yclientsCredentialFields = [
+  yclientsCredentialTitle,
+  yclientsCredentialPartnerToken,
+  yclientsCredentialLogin,
+  yclientsCredentialPassword,
+  yclientsCredentialBranchSelect,
+  yclientsCredentialActive,
+];
+let yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
+
+// Typed but not saved: the form differs from how it was filled when it was reset or opened for a credential.
+const isYclientsCredentialDirty = () => fieldsSnapshot(yclientsCredentialFields) !== yclientsCredentialBaseline;
 
 function resetYclientsCredentialForm() {
   editingYclientsCredentialId = null;
@@ -1023,6 +1213,7 @@ function resetYclientsCredentialForm() {
   if (saveYclientsCredentialBtn) {
     saveYclientsCredentialBtn.textContent = t('admin.save');
   }
+  yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
 }
 
 function editYclientsCredential(credentialId) {
@@ -1040,15 +1231,18 @@ function editYclientsCredential(credentialId) {
     cancelYclientsCredentialEditBtn.hidden = false;
   }
   saveYclientsCredentialBtn.textContent = t('admin.update');
+  yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
   yclientsCredentialTitle.focus();
 }
 
 async function loadUsers() {
-  const isCurrentTenant = tenantGuard();
-  const payload = await authFetch('/auth/admin/users');
-  if (!isCurrentTenant()) return;
-  users = payload.data || [];
-  renderUsers();
+  await withLoader('users', async () => {
+    const isCurrentTenant = tenantGuard();
+    const payload = await authFetch('/auth/admin/users');
+    if (!isCurrentTenant()) return;
+    users = payload.data || [];
+    renderUsers();
+  });
 }
 
 async function provisionAllAccounts() {
@@ -1315,7 +1509,7 @@ yclientsCredentialsBody?.addEventListener('click', async (event) => {
   const testBtn = event.target.closest('[data-test-yclients-credential]');
   const deleteBtn = event.target.closest('[data-delete-yclients-credential]');
   if (editBtn) {
-    editYclientsCredential(Number(editBtn.dataset.editYclientsCredential));
+    credentialFormGuard.run(() => editYclientsCredential(Number(editBtn.dataset.editYclientsCredential)));
     return;
   }
   if (testBtn) {
@@ -1410,20 +1604,62 @@ document.getElementById('cancel-delete-confirm').addEventListener('click', close
 document.getElementById('confirm-delete').addEventListener('click', confirmPendingDelete);
 deleteConfirmModal.querySelector('[data-close-modal="delete"]').addEventListener('click', closeDeleteConfirm);
 
-createModal.querySelector('[data-close-modal="create"]').addEventListener('click', closeCreateModal);
-editModal.querySelector('[data-close-modal="edit"]').addEventListener('click', closeEditModal);
-createStaffAccountModal.querySelector('[data-close-modal="create-staff-account"]').addEventListener('click', closeCreateStaffAccountModal);
+createModal.querySelector('[data-close-modal="create"]').addEventListener('click', () => requestClose(createModal, closeCreateModal));
+editModal.querySelector('[data-close-modal="edit"]').addEventListener('click', () => requestClose(editModal, closeEditModal));
+createStaffAccountModal.querySelector('[data-close-modal="create-staff-account"]').addEventListener(
+  'click',
+  () => requestClose(createStaffAccountModal, closeCreateStaffAccountModal),
+);
 linkStaffModal.querySelector('[data-close-modal="link-staff"]').addEventListener('click', closeLinkStaffModal);
 document.getElementById('close-link-staff').addEventListener('click', closeLinkStaffModal);
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  if (closeAllRowMenus()) return;
+  // Escape inside the «leave?» dialog only closes that dialog.
+  if (unsavedDialog.open || closeAllRowMenus()) return;
+  // The browser also treats this Escape as a close request for whatever modal dialog is on top once the handler is
+  // done, so a «leave?» dialog opened from here would be dismissed by the very key that opened it.
+  if (modals.anyOpen()) event.preventDefault();
   modals.closeTopmost();
 });
 
+// What the page holds that is not on the server yet: the metric table and the credentials form. Leaving (back, another
+// tenant) asks first; the session layer and the tab-close prompt see the same state.
+const hasUnsavedEdits = () => isMetricVisibilityDirty() || metricVisibilitySaving || isYclientsCredentialDirty();
+
+const leaveGuard = createUnsavedChangesGuard({
+  isDirty: () => isMetricVisibilityDirty() || isYclientsCredentialDirty(),
+  isBlocked: () => metricVisibilitySaving,
+  confirmLeave,
+  onDiscard: () => {
+    discardMetricVisibility();
+    resetYclientsCredentialForm();
+  },
+});
+
+// Opening another credential overwrites the form, so only the form's own typing is at stake.
+const credentialFormGuard = createUnsavedChangesGuard({
+  isDirty: isYclientsCredentialDirty,
+  confirmLeave,
+  onDiscard: () => {},
+});
+
+registerUnsavedWork(hasUnsavedEdits);
+
+let sessionLeaving = false;
+window.addEventListener('portal:session-transition', () => {
+  sessionLeaving = true;
+});
+window.addEventListener('beforeunload', (event) => {
+  if (sessionLeaving || !hasUnsavedEdits()) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+
 document.getElementById('back-settings').addEventListener('click', () => {
-  window.location.href = '/settings.html';
+  leaveGuard.run(() => {
+    window.location.href = '/settings.html';
+  });
 });
 
 async function init() {
@@ -1432,6 +1668,7 @@ async function init() {
     const me = await authFetch('/auth/me');
     currentUserId = me.data.id;
     currentUserRole = me.data.role;
+    currentUserIsDemo = me.data.is_demo === true;
     if (!ADMIN_ROLES.has(me.data.role)) {
       window.location.href = '/settings.html';
       return;
@@ -1454,8 +1691,29 @@ async function init() {
 }
 
 tenantSelect?.addEventListener('change', async () => {
+  const previous = selectedPortalAccountId();
+  const proceed = await leaveGuard.run(() => {});
+  if (!proceed) {
+    tenantSelect.value = previous;
+    return;
+  }
   setSelectedPortalAccountId(tenantSelect.value);
   hideAlerts();
+  // The old tenant's table must not stay clickable (or savable) under the new tenant while the new one loads or fails.
+  // The same goes for every other list: rows of the old tenant could be edited or deleted under the new tenant's header.
+  metricVisibilityData = null;
+  metricVisibilityBody.innerHTML = '';
+  updateMetricVisibilityEditor();
+  users = [];
+  initialPasswords = [];
+  yclientsCredentials = [];
+  branches = [];
+  // Blank bodies, not the empty-state rows: «no users» would claim something the new tenant has not answered yet.
+  tableBody.innerHTML = '';
+  initialPasswordsBody.innerHTML = '';
+  yclientsCredentialsBody.innerHTML = '';
+  loadedLists.clear();
+  loadEpoch += 1;
   const isCurrentTenant = tenantGuard();
   try {
     await reloadTenantScopedAdminData();
@@ -1465,4 +1723,5 @@ tenantSelect?.addEventListener('change', async () => {
   }
 });
 
+mountJumpNav({ getRoot: () => document.querySelector('main') });
 init();

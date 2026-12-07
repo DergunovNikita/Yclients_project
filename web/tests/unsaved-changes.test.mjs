@@ -294,3 +294,14 @@ test('the services tab shows the save dock for either of its editors', () => {
     { visible: false, saving: false },
   );
 });
+
+test('the metric visibility editor of the Team page shows the dock while dirty or saving, never in demo', async () => {
+  const { editorSaveDockState } = await import('../src/unsavedChanges.js');
+  assert.deepEqual(editorSaveDockState({ activeView: 'metricVisibility', metricVisibilityDirty: true }), { visible: true, saving: false });
+  assert.deepEqual(editorSaveDockState({ activeView: 'metricVisibility', metricVisibilitySaving: true }), { visible: true, saving: true });
+  assert.deepEqual(editorSaveDockState({ activeView: 'metricVisibility' }), { visible: false, saving: false });
+  assert.deepEqual(
+    editorSaveDockState({ activeView: 'metricVisibility', metricVisibilityDirty: true, isDemo: true }),
+    { visible: false, saving: false },
+  );
+});

@@ -1,0 +1,56 @@
+/* Sortable table headers (tableSort.js): the header text is a button, the arrow follows `aria-sort` of its cell. */
+
+.sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sort-button::after {
+  content: "↕";
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1;
+}
+
+th[aria-sort="ascending"] .sort-button::after {
+  content: "▲";
+  color: var(--brand-text);
+}
+
+th[aria-sort="descending"] .sort-button::after {
+  content: "▼";
+  color: var(--brand-text);
+}
+
+th[aria-sort="ascending"],
+th[aria-sort="descending"] {
+  color: var(--text);
+}
+
+.sort-button:hover {
+  color: var(--text);
+}
+
+.sort-button:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* A 17px-high word is a hard touch target: the button grows into the cell's own padding, the header keeps its height. */
+@media (pointer: coarse) {
+  .sort-button {
+    padding-block: 12px;
+    margin-block: -12px;
+  }
+}

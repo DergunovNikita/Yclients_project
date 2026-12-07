@@ -566,7 +566,7 @@ export function createManualEditors({ els, filterEls, host }) {
       const filters = monthly.loadedFilters || monthly.filters();
       const built = buildYandexPayItems(monthly.rows, monthlyRawValues(), monthlyRawDates(), filters.month);
       if (built.error) {
-        host.showError(yandexPayInvalidMessage(built.error, built.row), { apiStatus: 'ready' });
+        host.showError(yandexPayInvalidMessage(built.error, built.row));
         return null;
       }
       return {

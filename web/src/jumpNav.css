@@ -1,5 +1,5 @@
 /* Floating jump navigation (jumpNav.js). Sits under the save dock (z-index 30). On desktop it lives in the permanent
-   32px gutter of `.shell` (index.html): the page width does not depend on the nav, and the nav (38px + 6px offset)
+   32px gutter of `.shell` (index.html) and `.admin-shell` (auth.css): the page width does not depend on the nav, and the nav (38px + 6px offset)
    covers no content. Widen the nav, or move it closer to the middle, only together with that gutter. */
 
 .jump-nav[hidden] {
@@ -129,11 +129,13 @@
     bottom: calc(100px + env(safe-area-inset-bottom, 0px));
   }
 
-  body.jump-nav-visible .shell {
+  body.jump-nav-visible .shell,
+  body.jump-nav-visible .admin-shell {
     padding-bottom: 72px;
   }
 
-  body.jump-nav-visible.floating-editor-save-visible .shell {
+  body.jump-nav-visible.floating-editor-save-visible .shell,
+  body.jump-nav-visible.floating-editor-save-visible .admin-shell {
     padding-bottom: 210px;
   }
 }

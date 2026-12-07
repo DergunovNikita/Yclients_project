@@ -9242,7 +9242,10 @@ async def _resolve_allowed_company_ids(
 
 
 async def fetch_tenant_branch_order(db: AsyncSession, portal_account_id: int) -> list[dict[str, Any]]:
-    """The tenant's branches in the effective order, with whether the owner fixed that order."""
+    """The tenant's branches in the effective order, with whether the owner fixed that order.
+
+    A branch that left the tenant is not listed: there is nothing to order, and its `portal_branches` row stays.
+    """
     rows = (
         await db.execute(
             select(Company.id, Company.title, PortalBranch.sort_order)
@@ -9252,15 +9255,17 @@ async def fetch_tenant_branch_order(db: AsyncSession, portal_account_id: int) ->
             .order_by(*branch_order_by())
         )
     ).all()
-    return [{'id': row.id, 'title': row.title, 'sort_order': row.sort_order} for row in rows]
+    branches = [{'id': row.id, 'title': row.title, 'sort_order': row.sort_order} for row in rows]
+    return await branches_not_yet_left(db, branches, factual_branch_date())
 
 
 async def save_branch_order(db: AsyncSession, portal_account_id: int, company_ids: list[int]) -> list[int]:
     """Store the owner's branch order; an empty list drops it and restores the default order.
 
     Raises:
-        ValueError: the list is not exactly the tenant's branches, each once. A partial list would leave
-            the rest on the default order and interleave unpredictably with the chosen ones.
+        ValueError: the list is not exactly the branches the tenant has not left, each once. A partial list
+            would leave the rest on the default order and interleave unpredictably with the chosen ones.
+            Branches that left get no position and sort last.
     """
     # FOR UPDATE: two owners saving at once queue up instead of interleaving into a mixed order. By id, so
     # both lock the rows in the same sequence and cannot wait for each other crosswise.
@@ -9272,8 +9277,11 @@ async def save_branch_order(db: AsyncSession, portal_account_id: int, company_id
             .with_for_update()
         )
     ).scalars().all()
-    if company_ids and sorted(company_ids) != sorted(branch.company_id for branch in branches):
-        raise ValueError('company_ids must list each branch of the tenant exactly once')
+    current = await branches_not_yet_left(
+        db, [{'id': branch.company_id} for branch in branches], factual_branch_date()
+    )
+    if company_ids and sorted(company_ids) != sorted(int(branch['id']) for branch in current):
+        raise ValueError('company_ids must list each branch the tenant has not left exactly once')
     position = {company_id: index for index, company_id in enumerate(company_ids)}
     for branch in branches:
         branch.sort_order = position.get(branch.company_id)

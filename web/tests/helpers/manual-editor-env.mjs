@@ -120,10 +120,9 @@ export function makeEnv() {
       log.push(['postJson', path, plain(body)]);
       return respond(`POST ${path}`);
     },
-    setApiState: (text, kind) => log.push(['setApiState', text, kind]),
     showError: (message, options = {}) => {
       env.lastRetry = options.retry || null;
-      log.push(['showError', message, { apiStatus: options.apiStatus ?? null, retry: Boolean(options.retry) }]);
+      log.push(['showError', message, { retry: Boolean(options.retry) }]);
     },
     clearError: () => log.push(['clearError']),
     updateFloatingEditorSave: () => log.push(['floating', plain(env.probe())]),
@@ -143,7 +142,6 @@ export function makeEnv() {
     viewsWithData: {
       add: (view) => log.push(['viewsWithData', view]),
     },
-    setLoadedApiState: (data, options) => log.push(['setLoadedApiState', data, options]),
     // The real one reloads the list (people absent from it drop out of the pick), then runs the view's own load.
     refreshStaffForBranch: async (filter, loadView) => {
       log.push(['refreshStaffForBranch', (filter.day || filter.month).id]);

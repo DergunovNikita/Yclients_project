@@ -3,6 +3,7 @@ import { fetchJson, isSupersededRequest } from '../dashboardApi.js';
 import { ReportChartManager } from './charts.js';
 import { formatDate, periodSubtitle } from './format.js';
 import { escapeHtml } from '../html.js';
+import { mountMonthPicker } from '../monthPicker.js';
 import {
   comparePeriodOnLoad,
   defaultReportDates,
@@ -32,7 +33,6 @@ import {
   REPORT_FILTER_KEYS,
   createLatestRequestScope,
   reportDataCacheKey,
-  reportDataState,
   reportRefreshPresentation,
   reportScopedFilterAllowsLoad,
   staffRefreshAllowsDataLoad,
@@ -152,7 +152,6 @@ function applyReportParamsFromLocation(els) {
 export function initReports({
   clearError,
   showError,
-  setApiState,
   pushHistory = (state, url) => history.pushState(state, '', url),
   replaceHistory = (state, url) => history.replaceState(state, '', url),
   currentUser = () => null,
@@ -333,6 +332,7 @@ export function initReports({
     nextLabel: t('common.periodNext'),
     onStep: (step) => stepPeriod(step),
   });
+  mountMonthPicker(els.month);
 
   function currentPeriodWindow() {
     return { start: els.start.value, end: els.end.value, preset: stepUnit(state.periodPreset, els.month.value) };
@@ -749,7 +749,6 @@ export function initReports({
       els.content.innerHTML = `<div class="empty compact">${t('reports.periodInvertedMessage')}</div>`;
       els.refresh.disabled = false;
       clearError();
-      setApiState(t('reports.periodInverted'), 'warn');
       request.finish();
       return;
     }
@@ -775,15 +774,11 @@ export function initReports({
     loader.start(loaderMode);
     els.refresh.disabled = true;
     clearError();
-    setApiState(
-      refreshPresentation.state === 'refreshing' ? t('dash.apiRefreshing') : t('dash.apiLoading'),
-      'warn',
-    );
     try {
       const payload = await fetchJson('/dashboard/reports/data', requestParams, {
         signal: request.signal,
         retry: reloadActiveReport,
-        onSlow: () => showError(t('dash.apiSlowMessage'), { apiStatus: 'slow', retry: reloadActiveReport }),
+        onSlow: () => showError(t('dash.apiSlowMessage'), { retry: reloadActiveReport }),
       });
       if (!request.isCurrent() || state.activeReportId !== reportId) return;
       const data = payload.data;
@@ -793,26 +788,17 @@ export function initReports({
       renderReportData(els.content, data, charts);
       state.renderedReportId = reportId;
       clearError();
-      const dataState = reportDataState(data);
       const asked = currentFilters();
       const compareDropped = Boolean(
         state.compareApplies && asked.compare_enabled && !reportComparisonRequest(asked),
       );
-      if (compareDropped) {
-        // The report is fine; only its comparison was dropped, and dropping it silently
-        // would leave the ticked checkbox claiming a comparison that is not on screen.
-        setApiState(t('reports.compareDropped'), 'warn');
-      } else if (dataState === 'partial') {
-        setApiState(t('dash.apiPartial'), 'warn');
-      } else if (dataState === 'empty') {
-        setApiState(t('dash.apiEmpty'), 'warn');
-      } else {
-        setApiState(t('dash.apiConnected'), 'ok');
-      }
+      // The report is fine; only its comparison was dropped, and dropping it silently
+      // would leave the ticked checkbox claiming a comparison that is not on screen.
+      if (compareDropped) showRouteNote(t('reports.compareDropped'));
     } catch (error) {
       if (isSupersededRequest(error) || !request.isCurrent()) return;
       charts.clear();
-      showError(error.message, { apiStatus: error.apiStatus, retry: reloadActiveReport });
+      showError(error.message, { retry: reloadActiveReport });
       if (!previousData) {
         state.renderedReportId = '';
         els.viewerSubtitle.textContent = t('common.errorPrefix');
@@ -836,7 +822,6 @@ export function initReports({
       if (!(await ensureLoaded())) return;
     } catch (error) {
       showError(error.message, {
-        apiStatus: error.apiStatus,
         retry: async () => {
           state.loaded = false;
           await loadFromLocation();
@@ -871,7 +856,7 @@ export function initReports({
         state.loaded = false;
         await loadFromLocation();
       };
-      showError(t('reports.filtersUnavailable'), { apiStatus: 'error', retry });
+      showError(t('reports.filtersUnavailable'), { retry });
       const { id: reportId } = resolveReportRoute(reportIdFromLocation(), state.reports);
       const meta = state.reports.find((report) => report.id === reportId);
       if (meta) {
@@ -948,9 +933,7 @@ export function initReports({
   });
   els.viewerBack.addEventListener('click', () => {
     // Walking out of a report drops its error and its status; the catalog is not it.
-    // The pill only claims a healthy API when the catalog on screen really did load.
     clearError();
-    if (state.loaded) setApiState(t('dash.apiConnected'), 'ok');
     showCatalog();
   });
   els.refresh.addEventListener('click', reloadActiveReport);

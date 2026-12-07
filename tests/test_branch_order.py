@@ -268,3 +268,59 @@ async def test_a_platform_admin_naming_an_unknown_tenant_gets_400_not_a_conflict
     ):
         assert response.status_code == 400
         assert response.json()['detail'] == 'unknown X-Portal-Account-Id'
+
+
+async def _leave(seeded, company_id, end):
+    company = (await seeded.execute(select(Company).where(Company.id == company_id))).scalar_one()
+    company.reporting_end_date = end
+    await seeded.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_branch_that_left_is_not_listed_but_one_ending_today_is(client, seeded):
+    await _leave(seeded, 7, date(2026, 8, 31))
+    await _leave(seeded, 2, dashboard_service.factual_branch_date())
+
+    listed = await client.get(ENDPOINT, headers=_auth('owner'))
+
+    assert [row['id'] for row in listed.json()['data']] == [3, 9, 5, 2]
+
+
+@pytest.mark.asyncio
+async def test_saving_active_branches_nulls_the_one_that_left(client, seeded):
+    await _leave(seeded, 7, date(2026, 8, 31))
+    branch = (await seeded.execute(select(PortalBranch).where(PortalBranch.company_id == 7))).scalar_one()
+    branch.sort_order = 0
+    await seeded.commit()
+
+    saved = await client.put(ENDPOINT, json={'company_ids': [2, 5, 9, 3]}, headers=_auth('owner'))
+
+    assert saved.status_code == 200
+    assert [row['id'] for row in saved.json()['data']] == [2, 5, 9, 3]
+    sort_orders = dict((await seeded.execute(select(PortalBranch.company_id, PortalBranch.sort_order))).all())
+    assert sort_orders[7] is None
+    assert [sort_orders[company] for company in (2, 5, 9, 3)] == [0, 1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_list_including_the_branch_that_left_is_refused(client, seeded):
+    await _leave(seeded, 7, date(2026, 8, 31))
+
+    response = await client.put(ENDPOINT, json={'company_ids': [2, 5, 7, 9, 3]}, headers=_auth('owner'))
+
+    assert response.status_code == 400
+    assert (await seeded.execute(select(PortalAuditEvent))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_reset_clears_the_branch_that_left_too(client, seeded):
+    await _leave(seeded, 7, date(2026, 8, 31))
+    branch = (await seeded.execute(select(PortalBranch).where(PortalBranch.company_id == 7))).scalar_one()
+    branch.sort_order = 0
+    await seeded.commit()
+
+    reset = await client.put(ENDPOINT, json={'company_ids': []}, headers=_auth('owner'))
+
+    assert reset.status_code == 200
+    rows = (await seeded.execute(select(PortalBranch.sort_order))).scalars().all()
+    assert rows == [None] * 6

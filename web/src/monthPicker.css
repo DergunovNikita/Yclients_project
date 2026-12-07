@@ -1,0 +1,225 @@
+/* Look follows the custom selects next to it (custom-select.css): same height, border, radius, gradient and focus ring. */
+.month-picker {
+  position: relative;
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  line-height: 1.35;
+}
+
+.month-picker__native {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip: rect(0 0 0 0);
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.month-picker__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 8px 8px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface-muted) 100%);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: normal;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    background 0.15s ease;
+}
+
+.month-picker__trigger:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--surface);
+}
+
+.month-picker[data-open='true'] .month-picker__trigger,
+.month-picker__trigger:focus-visible {
+  outline: none;
+  border-color: var(--brand-text);
+  box-shadow: 0 0 0 4px var(--brand-glow);
+  background: var(--surface);
+}
+
+.month-picker__trigger:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.month-picker__value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-picker__trigger.is-empty .month-picker__value {
+  color: var(--muted);
+}
+
+.month-picker__icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.month-picker[data-open='true'] .month-picker__icon {
+  color: var(--brand-text);
+}
+
+.month-picker__menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 264px;
+  max-width: calc(100vw - 32px);
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  animation: month-picker-in 0.16s ease;
+}
+
+@keyframes month-picker-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.month-picker__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.month-picker__year {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-picker__year-step {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.month-picker__year-step:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--surface-muted);
+}
+
+.month-picker__year-step:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.month-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+/* grid-column: the narrow-screen `.toolbar button` rule would stretch every month across the whole grid. */
+.month-picker .month-picker__month {
+  grid-column: auto;
+  min-height: 34px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.month-picker__month:hover:not(:disabled) {
+  background: var(--surface-sunken);
+}
+
+/* The branch's current month: an outline, so it reads apart from the filled selected month. */
+.month-picker__month.is-current {
+  border-color: var(--border-hover);
+}
+
+.month-picker__month.is-selected {
+  border-color: transparent;
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  font-weight: 600;
+}
+
+.month-picker__month:disabled {
+  color: var(--faint);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.month-picker__month:focus-visible,
+.month-picker__year-step:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 1px;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .month-picker__trigger {
+    font-size: 16px;
+  }
+
+  .month-picker__year-step {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .month-picker__month {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .month-picker__menu {
+    animation: none;
+  }
+}

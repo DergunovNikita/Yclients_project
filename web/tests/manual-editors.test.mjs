@@ -228,7 +228,7 @@ test('review: when someone else saved first (409), their value wins and what was
   assert.deepEqual(cells(editor), ['6', '', '7']);
   assert.deepEqual(REVIEW.state(env), { dirty: false, saving: false });
   assert.equal(errors(env).length, 1);
-  assert.equal(errors(env)[0].apiStatus, 'ready', 'the conflict is explained, not reported as a failure');
+  assert.equal(errors(env)[0].retry, false, 'the conflict is explained, not offered as a retry');
   assert.equal(errors(env)[0].retry, false);
 });
 
@@ -257,7 +257,7 @@ test('review: a server error keeps the draft, and the retry posts the same body 
   env.script(REVIEW.post, fail('Server error', 500, 'server_error'));
   await REVIEW.save(env).dispatch('click');
 
-  assert.deepEqual(errors(env).map(({ message, apiStatus, retry }) => [message, apiStatus, retry]), [['Server error', 'server_error', true]]);
+  assert.deepEqual(errors(env).map(({ message, retry }) => [message, retry]), [['Server error', true]]);
   assert.equal(editor.parsed.inputs[0].value, '9');
   assert.equal(REVIEW.state(env).dirty, true);
   assert.equal(REVIEW.state(env).saving, false);
@@ -367,7 +367,7 @@ test('review: a failed load offers a retry; an empty answer leaves nothing to sa
 
   // An answer for a request that is no longer the current one is not reported as loaded and raises no error,
   // and a superseded request (aborted by a newer one) is silent.
-  const loadedStates = () => env.log.filter((entry) => entry[0] === 'setLoadedApiState').length;
+  const loadedStates = () => env.log.filter((entry) => entry[0] === 'viewsWithData').length;
   const loaded = loadedStates();
   env.stale.add(env.requestCount + 1);
   env.script(REVIEW.get, ok(REVIEW.rows));
@@ -496,7 +496,7 @@ test('yandex: when someone else saved first (409), their value wins and what was
   assert.equal(posts(env).length, 1);
   assert.equal(cells(DAILY.container(env))[0], '7');
   assert.deepEqual(DAILY.state(env), { dirty: false, saving: false });
-  assert.deepEqual(errors(env).map(({ apiStatus, retry }) => [apiStatus, retry]), [['ready', false]]);
+  assert.deepEqual(errors(env).map(({ retry }) => retry), [false]);
 });
 
 test('yandex: a role without the money columns edits and saves the same way', async () => {
@@ -611,7 +611,7 @@ test('monthly: a 409 reloads the editor and the other value wins', async () => {
   assert.equal(posts(env).length, 1);
   assert.equal(monthlyInputs(env)[0].value, '7');
   assert.deepEqual(env.probe().monthly, { dirty: false, saving: false });
-  assert.deepEqual(errors(env).map(({ apiStatus, retry }) => [apiStatus, retry]), [['ready', false]]);
+  assert.deepEqual(errors(env).map(({ retry }) => retry), [false]);
 });
 
 test('monthly: a month that cannot be edited, or has no branches, cannot be saved', async () => {

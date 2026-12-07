@@ -34,3 +34,16 @@ test('a branch that had not opened yet is not offered either', () => {
 test('an empty period filters nothing — the page has not picked dates yet', () => {
   assert.deepEqual(ids('', ''), [1, 2, 3]);
 });
+
+test('a branch that left the tenant is not offered for assignment unless it is already assigned', async () => {
+  const { branchesForAssignment } = await import('../src/reportingWindow.js');
+  const branches = [
+    { id: 1, reporting_end_date: null },
+    { id: 2, reporting_end_date: '2026-08-31' },
+    { id: 3, reporting_end_date: '2026-12-07' },
+    { id: 4 },
+  ];
+  assert.deepEqual(branchesForAssignment(branches, [], '2026-12-07').map((b) => b.id), [1, 3, 4]);
+  assert.deepEqual(branchesForAssignment(branches, [2], '2026-12-07').map((b) => b.id), [1, 2, 3, 4]);
+  assert.deepEqual(branchesForAssignment(null, null, '2026-12-07'), []);
+});
