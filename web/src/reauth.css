@@ -11,16 +11,16 @@
   z-index: 10000;
   display: grid;
   place-items: center;
-  background: rgba(15, 23, 42, .42);
+  background: var(--overlay);
   padding: 20px;
 }
 
 .reauth-modal__dialog {
   width: min(420px, 100%);
-  background: #fff;
-  border: 1px solid #e2e8f0;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  box-shadow: 0 24px 80px rgba(15, 23, 42, .24);
+  box-shadow: var(--shadow-lg);
   padding: 22px;
 }
 
@@ -28,12 +28,12 @@
   margin: 0 0 8px;
   font-size: 20px;
   letter-spacing: 0;
-  color: #0f172a;
+  color: var(--text-strong);
 }
 
 .reauth-modal__dialog p {
   margin: 0 0 16px;
-  color: #64748b;
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.45;
 }
@@ -42,14 +42,14 @@
   display: grid;
   gap: 6px;
   margin-bottom: 12px;
-  color: #334155;
+  color: var(--text-2);
   font-size: 13px;
   font-weight: 600;
 }
 
 .reauth-modal__dialog input {
   min-height: 38px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--input-border);
   border-radius: 6px;
   padding: 8px 10px;
   font: inherit;
@@ -59,9 +59,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--input-border);
   border-radius: 6px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .reauth-modal__password input {
@@ -74,7 +74,7 @@
   height: 38px;
   border: 0;
   background: transparent;
-  color: #0f766e;
+  color: var(--brand-text);
   padding: 0 10px;
   font: inherit;
   font-weight: 700;
@@ -83,7 +83,7 @@
 
 .reauth-modal__error {
   margin: 0 0 12px;
-  color: #b91c1c;
+  color: var(--danger-strong);
   font-size: 13px;
 }
 
@@ -98,9 +98,9 @@
   min-width: 92px;
   min-height: 38px;
   border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #fff;
-  color: #334155;
+  border: 1px solid var(--input-border);
+  background: var(--surface);
+  color: var(--text-2);
   padding: 0 14px;
   font: inherit;
   font-weight: 600;
@@ -108,13 +108,13 @@
 }
 
 .reauth-modal__actions button[type=submit] {
-  border-color: #0f766e;
-  background: #0f766e;
-  color: #fff;
+  border-color: var(--brand);
+  background: var(--brand);
+  color: var(--text-on-brand);
 }
 
 .reauth-modal__dialog .reauth-modal__note {
   margin: -6px 0 14px;
-  color: #0f766e;
+  color: var(--brand-text);
   font-weight: 600;
 }

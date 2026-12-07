@@ -1,4 +1,5 @@
 import ru from '../locales/ru.json';
+import { mountThemeSwitcher } from './theme.js';
 
 const LOCALE_KEY = 'app_locale';
 const DEFAULT_LOCALE = 'ru';
@@ -101,6 +102,8 @@ export function userDataLoadErrorMessage() {
  * the container is hidden (an empty box would still take a flex gap) and null is returned.
  */
 export function mountLanguageSwitcher(container, { beforeChange, afterChange } = {}) {
+  // Every page calls this once at startup, so the theme switcher rides along (also when no language switcher shows).
+  mountThemeSwitcher(document.getElementById('theme-switcher'), t);
   if (!container) return null;
   if (LOCALES.length < 2) {
     container.hidden = true;

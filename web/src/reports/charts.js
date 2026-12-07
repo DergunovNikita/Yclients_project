@@ -19,13 +19,15 @@ import {
   COMPARE_DASH,
   axisMax,
   axisValueFormat,
+  chartEmptyState,
   chartRenderType,
-  chartSeriesColor,
   mutedColor,
   shouldRenderChartDataLabels,
   tooltipSeriesLabel,
   withComparisonDatasets,
 } from './chartSpec.js';
+import { chartColor, onChartThemeChange, seriesColor } from '../chartTheme.js';
+import { setChartEmptyState } from '../chartEmpty.js';
 import { t } from '../i18n.js';
 import { chartTooltipValue, shouldRenderReportDataLabel } from '../dashboardRequestState.js';
 // Side-effect only: registers the global responsive tick/legend plugin (Chart.js dedupes
@@ -49,7 +51,7 @@ const dataLabelsPlugin = {
     const { ctx } = chart;
     ctx.save();
     ctx.font = '600 11px Inter, ui-sans-serif, system-ui, sans-serif';
-    ctx.fillStyle = '#334155';
+    ctx.fillStyle = chartColor('chart-label');
     ctx.textAlign = 'center';
 
     chart.data.datasets.forEach((dataset, datasetIndex) => {
@@ -96,11 +98,9 @@ Chart.register(
 Chart.register(dataLabelsPlugin);
 Chart.defaults.animation = false;
 Chart.defaults.font.family = 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-Chart.defaults.color = '#64748b';
-Chart.defaults.borderColor = '#e2e8f0';
 
 function compareStyle(colorIndex) {
-  const color = chartSeriesColor(colorIndex);
+  const color = seriesColor(colorIndex);
   return {
     borderColor: mutedColor(color),
     backgroundColor: mutedColor(color, 0.3),
@@ -114,12 +114,22 @@ function compareStyle(colorIndex) {
 export class ReportChartManager {
   constructor() {
     this.instances = new Map();
+    // What each chart was last drawn from: a theme change redraws them with the new colours.
+    this.sources = new Map();
     this.dataLabels = false;
+    onChartThemeChange(() => this.redraw());
   }
 
   clear() {
     this.instances.forEach((chart) => chart.destroy());
     this.instances.clear();
+    this.sources.clear();
+  }
+
+  redraw() {
+    [...this.sources.values()].forEach(({ canvas, baseSpec, comparisonChart }) => {
+      if (canvas.isConnected) this.render(canvas, baseSpec, comparisonChart);
+    });
   }
 
   setDataLabels(enabled) {
@@ -140,11 +150,18 @@ export class ReportChartManager {
   render(canvas, baseSpec, comparisonChart = null) {
     if (!canvas || !baseSpec) return;
     const previous = this.instances.get(baseSpec.id);
-    if (previous) previous.destroy();
+    if (previous) {
+      previous.destroy();
+      this.instances.delete(baseSpec.id);
+    }
+    this.sources.set(baseSpec.id, { canvas, baseSpec, comparisonChart });
 
     // The type follows the current window alone: a comparison series must not turn bars into a line.
     const type = chartRenderType(baseSpec);
     const spec = withComparisonDatasets(baseSpec, comparisonChart, t('reports.compareSuffix'));
+    const emptyState = chartEmptyState(spec.labels, spec.datasets);
+    setChartEmptyState(canvas, emptyState);
+    if (emptyState) return;
     const isArc = type === 'doughnut' || type === 'pie';
     const chart = new Chart(canvas, {
       type,
@@ -154,10 +171,10 @@ export class ReportChartManager {
           label: dataset.label,
           data: dataset.data || [],
           // Arc charts colour each segment individually; other charts colour per series.
-          borderColor: isArc ? '#ffffff' : chartSeriesColor(dataset.colorIndex ?? index),
+          borderColor: isArc ? chartColor('surface') : seriesColor(dataset.colorIndex ?? index),
           backgroundColor: isArc
-            ? (dataset.data || []).map((_, i) => chartSeriesColor(i))
-            : chartSeriesColor(dataset.colorIndex ?? index),
+            ? (dataset.data || []).map((_, i) => seriesColor(i))
+            : seriesColor(dataset.colorIndex ?? index),
           ...(dataset.compare ? compareStyle(dataset.colorIndex) : {}),
           borderWidth: isArc ? 2 : undefined,
           tension: 0.28,

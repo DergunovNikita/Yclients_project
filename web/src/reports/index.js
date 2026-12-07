@@ -1,3 +1,4 @@
+import './reportTables.css';
 import { fetchJson, isSupersededRequest } from '../dashboardApi.js';
 import { ReportChartManager } from './charts.js';
 import { formatDate, periodSubtitle } from './format.js';
@@ -7,8 +8,12 @@ import {
   defaultReportDates,
   monthOfRange,
   monthRange,
+  mountPeriodStep,
+  createTrailingTimer,
   nextComparePeriod,
+  shiftPeriod,
   shouldAdoptComparePeriod,
+  stepUnit,
 } from '../period.js';
 import { GROUP_LABELS } from './registry.js';
 import { publishFilterHeight } from './stickyFilters.js';
@@ -322,6 +327,41 @@ export function initReports({
       : '';
   }
 
+  // ‹ › sit right after the month picker, which hides with its field for a report without a date range.
+  const periodSteps = mountPeriodStep(els.month, {
+    prevLabel: t('common.periodPrev'),
+    nextLabel: t('common.periodNext'),
+    onStep: (step) => stepPeriod(step),
+  });
+
+  function currentPeriodWindow() {
+    return { start: els.start.value, end: els.end.value, preset: stepUnit(state.periodPreset, els.month.value) };
+  }
+
+  function refreshPeriodSteps() {
+    periodSteps.prev.disabled = !shiftPeriod(currentPeriodWindow(), -1);
+    periodSteps.next.disabled = !shiftPeriod(currentPeriodWindow(), 1);
+  }
+
+  // Fast clicks and key taps cost one reload: the window moves at once, the request follows the last step.
+  const stepReload = createTrailingTimer(() => reloadWithRefreshedStaff());
+
+  // The preset survives a step: the comparison baseline follows it, and a window is never read back into one.
+  // A month held by the picker without a preset steps as a month, like choosing the neighbour in the picker.
+  function stepPeriod(step) {
+    const next = shiftPeriod(currentPeriodWindow(), step);
+    if (!next) return;
+    if (!state.periodPreset && els.month.value) state.periodPreset = 'month';
+    els.start.value = next.start;
+    els.end.value = next.end;
+    syncMonthPicker();
+    syncCompareDefaults();
+    renderBranches();
+    refreshPeriodSteps();
+    stepReload.schedule();
+  }
+  window.addEventListener('portal:session-transition', () => stepReload.cancel());
+
   // What the compare inputs were last filled with automatically, and whether they are
   // still ours to move. Once they hold something we did not put there, they are the
   // user's and a new period leaves them alone.
@@ -587,6 +627,7 @@ export function initReports({
 
   function showCatalog(push = true) {
     reportRequests.abort();
+    stepReload.cancel();
     loader.stop();
     clearRouteNote();
     state.activeReportId = '';
@@ -684,6 +725,7 @@ export function initReports({
     }
     const request = reportRequests.start();
     applyReportFilterVisibility(meta);
+    refreshPeriodSteps();
     const historyState = { view: 'reports', report: reportId };
     const historyUrl = reportPath(reportId, reportSearch());
     const historyAction = reportHistoryAction({
@@ -933,6 +975,7 @@ export function initReports({
   // The report is requested with the staff select as it stands, so the list for the new
   // scope has to settle first: loadStaff may fall back to "all" for an employee absent from it.
   async function reloadWithRefreshedStaff() {
+    stepReload.cancel();
     const expectedBranch = branchKey();
     const staffStatus = await loadStaff();
     if (!staffRefreshAllowsDataLoad(staffStatus, expectedBranch, branchKey())) return;
@@ -946,6 +989,7 @@ export function initReports({
       syncCompareDefaults();
       syncMonthPicker();
       renderBranches();
+      refreshPeriodSteps();
       return reloadWithRefreshedStaff();
     });
   });
@@ -959,6 +1003,7 @@ export function initReports({
     state.periodPreset = 'month';
     syncCompareDefaults();
     renderBranches();
+    refreshPeriodSteps();
     return reloadWithRefreshedStaff();
   });
   // A half-written window asks for nothing until its other bound is typed in;
@@ -987,6 +1032,7 @@ export function initReports({
   return {
     loadFromLocation,
     clear: ({ keepCatalog = false } = {}) => {
+      stepReload.cancel();
       charts.clear();
       loader.stop();
       state.renderedReportId = '';

@@ -390,6 +390,7 @@ async def test_reviews_cards_and_dedupe(async_session):
     assert cards['Средняя оценка'] == 3.0
     assert cards['Доля оценок ниже 5'] == 80.0
     assert cards['Отзывов с текстом'] == 3
+    assert [item['label'] for item in report['cards'] if item.get('lower_is_better')] == ['Доля оценок ниже 5']
     distribution = next(item for item in report['charts'] if item['id'] == 'ratings')
     assert distribution['datasets'][0]['data'] == [1, 1, 1, 1, 1]
 

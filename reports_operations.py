@@ -166,8 +166,8 @@ async def build_bookings_dynamics(req: ReportRequest) -> dict[str, Any]:
     base['cards'] = [
         card('Всего записей', totals['total'], NUMBER_FORMAT),
         card('Завершено', totals['completed'], NUMBER_FORMAT),
-        card('Неявки', totals['cancelled'], NUMBER_FORMAT),
-        card('Доля неявок', percent(totals['cancelled'], totals['total'], 1), PERCENT_FORMAT),
+        card('Неявки', totals['cancelled'], NUMBER_FORMAT, lower_is_better=True),
+        card('Доля неявок', percent(totals['cancelled'], totals['total'], 1), PERCENT_FORMAT, lower_is_better=True),
     ]
     if exact['source_status'] == 'ready':
         scope_text = (
@@ -219,6 +219,7 @@ async def build_bookings_dynamics(req: ReportRequest) -> dict[str, Any]:
             period_rows,
             row_key='period',
             x_kind='time',
+            lower_is_better=('no_show', 'no_show_share'),
         ),
         table(
             'staff_records',
@@ -233,6 +234,7 @@ async def build_bookings_dynamics(req: ReportRequest) -> dict[str, Any]:
             ],
             staff_rows,
             row_key='staff_id',
+            lower_is_better=('no_show', 'no_show_share'),
         ),
     ]
     return base
@@ -370,6 +372,7 @@ async def build_peak_load(req: ReportRequest) -> dict[str, Any]:
             ],
             hour_rows,
             row_key='hour',
+            heatmap_columns=tuple(WEEKDAY_KEYS),
         )
     ]
     return base

@@ -6,18 +6,18 @@
   gap: 8px 12px;
   margin: 0 0 12px;
   padding: 10px 14px;
-  border: 1px solid #fdba74;
+  border: 1px solid var(--caution-border);
   border-radius: 8px;
-  background: #fff7ed;
-  color: #9a3412;
+  background: var(--caution-bg);
+  color: var(--caution-text);
   font-size: 13px;
   font-weight: 600;
 }
 
 .draft-notice--outdated {
-  border-color: #cbd5e1;
-  background: #f8fafc;
-  color: #475569;
+  border-color: var(--input-border);
+  background: var(--surface-muted);
+  color: var(--text-3);
 }
 
 .draft-notice button {

@@ -229,6 +229,14 @@ async def test_only_mature_clients_with_no_return_are_churned(async_session):
     payload = await build_revenue_at_risk(request(async_session, date(2025, 10, 1), date(2025, 10, 31)))
     values = cards(payload)
     assert values['Ушедших клиентов'] == 1
+    assert {item['label'] for item in payload['cards'] if item.get('lower_is_better')} == {
+        'Ушедших клиентов', 'Доля от клиентов периода', 'Ежемесячная выручка под риском'
+    }
+    flagged = {t['id']: {c['key'] for c in t['columns'] if c.get('lower_is_better')} for t in payload['tables']}
+    assert flagged == {
+        'churn_by_month': {'clients', 'revenue'},
+        'churn_by_staff': {'clients', 'clients_pct', 'revenue'},
+    }
     # The share's base is the clients old enough to have left: 1 and 3. Client 2 (89 days) is neither
     # churned nor part of the base, so a recent window is not diluted by people who could not have left yet.
     assert values['Доля от клиентов периода'] == pytest.approx(50.0)

@@ -75,6 +75,7 @@ async def test_peak_load_shows_branch_local_hours_not_utc(async_session):
     assert rows['01:00']['tue'] == 1 and rows['01:00']['mon'] == 0
     assert '07:00' not in rows
     assert table(data, 'weekday_hour')['row_key'] == 'hour'
+    assert table(data, 'weekday_hour')['heatmap_columns'] == ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
     assert cards(data)['Визитов'] == 2
 
 
@@ -180,6 +181,11 @@ async def test_bookings_dynamics_zero_fills_periods_and_computes_no_show_share(a
     assert [c['label'] for c in data['cards']] == ['Всего записей', 'Завершено', 'Неявки', 'Доля неявок']
     assert cards(data) == {'Всего записей': 5, 'Завершено': 2, 'Неявки': 2, 'Доля неявок': 40.0}
     assert 'records_by_hour' not in {item['id'] for item in data['charts']}
+    # an increase of no-shows is bad news: the page colours it inversely
+    assert {item['label'] for item in data['cards'] if item.get('lower_is_better')} == {'Неявки', 'Доля неявок'}
+    for table_id in ('periods', 'staff_records'):
+        flagged = {c['key'] for c in table(data, table_id)['columns'] if c.get('lower_is_better')}
+        assert flagged == {'no_show', 'no_show_share'}
 
 
 @pytest.mark.asyncio

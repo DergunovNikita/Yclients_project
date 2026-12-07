@@ -184,6 +184,8 @@ function buildSheet(nodes, title, meta, prepare) {
 
   const sheet = document.createElement('div');
   sheet.className = 'table-snapshot-sheet';
+  // The picture is a document: it stays light on a dark page (theme.css matches [data-theme="light"] on any element).
+  sheet.dataset.theme = 'light';
   sheet.style.width = `${contentWidth + 2 * SHEET_PADDING}px`;
   sheet.style.padding = `${SHEET_PADDING}px`;
   const caption = document.createElement('header');

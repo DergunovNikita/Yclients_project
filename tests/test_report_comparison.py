@@ -386,3 +386,15 @@ async def test_table_deltas_follow_the_preset_even_with_another_employee_but_not
     assert new_clients_change(with_preset) == 50.0
     assert new_clients_change(plain) == 200.0
     assert new_clients_change(explicit) == 200.0
+
+
+def test_a_comparison_row_copies_the_lower_is_better_flag_of_the_current_card():
+    flagged, plain = _comparison_rows(
+        [
+            {'label': 'Неявки', 'value': 5, 'format': 'number', 'lower_is_better': True},
+            {'label': 'Записи', 'value': 9, 'format': 'number'},
+        ],
+        [{'label': 'Неявки', 'value': 4, 'format': 'number'}, {'label': 'Записи', 'value': 8, 'format': 'number'}],
+    )
+    assert flagged['lower_is_better'] is True
+    assert 'lower_is_better' not in plain

@@ -1,0 +1,46 @@
+.period-step {
+  display: flex;
+  gap: 4px;
+  align-items: stretch;
+}
+
+.period-step > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.period-step .period-step__button {
+  flex: 0 0 auto;
+  min-width: 32px;
+  min-height: 0;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.period-step .period-step__button:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--surface-muted);
+}
+
+.period-step .period-step__button:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+}
+
+.period-step .period-step__button:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 1px;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .period-step .period-step__button {
+    min-width: 40px;
+  }
+}

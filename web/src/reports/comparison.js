@@ -33,11 +33,13 @@ export function cellDelta(column, row, previousRow) {
   if (!DELTA_FORMATS.has(column.format) || !isNumber(row?.[column.key])) return null;
   const current = Number(row[column.key]);
   const previous = previousRow?.[column.key];
-  if (!isNumber(previous)) return { value: null, format: column.format };
+  // Emitted only when set, so the shape of an ordinary delta is unchanged.
+  const flag = column.lower_is_better ? { lowerIsBetter: true } : {};
+  if (!isNumber(previous)) return { value: null, format: column.format, ...flag };
   const base = Number(previous);
-  if (column.format === 'percent') return { value: current - base, format: 'percent' };
-  if (base === 0) return { value: null, format: column.format };
-  return { value: (100 * (current - base)) / Math.abs(base), format: column.format };
+  if (column.format === 'percent') return { value: current - base, format: 'percent', ...flag };
+  if (base === 0) return { value: null, format: column.format, ...flag };
+  return { value: (100 * (current - base)) / Math.abs(base), format: column.format, ...flag };
 }
 
 /** Rows of a table paired with their previous-window rows, ready for the renderer. */

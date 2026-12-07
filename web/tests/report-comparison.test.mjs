@@ -214,7 +214,7 @@ test('the manager draws the comparison series dashed in the colour of its origin
   const [current, previous] = manager.instances.get('c').data.datasets;
   assert.ok(!current.borderDash?.length, 'the current series is solid');
   assert.ok(Array.isArray(previous.borderDash) && previous.borderDash.length > 0, 'the comparison series is dashed');
-  assert.ok(previous.borderColor.startsWith(current.borderColor), 'same hue as the original');
+  assert.equal(previous.borderColor, mutedColor(current.borderColor), 'same hue as the original');
   assert.notEqual(previous.borderColor, current.borderColor, 'but muted');
   assert.equal(previous.reportCompare, true);
   manager.clear();
@@ -301,4 +301,41 @@ test('a link without a tick, or without a preset, does not claim the baseline co
   });
   assert.equal(typed.has('compare_previous'), false);
   assert.equal(typed.get('compare_start_date'), '2026-06-01');
+});
+
+test('a lower-is-better column and comparison row colour an increase as bad', () => {
+  const noShows = { key: 'no_show', label: 'Неявки', format: 'number', lower_is_better: true };
+  assert.deepEqual(cellDelta(noShows, { no_show: 12 }, { no_show: 10 }), { value: 20, format: 'number', lowerIsBetter: true });
+  assert.equal(cellDelta({ ...noShows, lower_is_better: undefined }, { no_show: 12 }, { no_show: 10 }).lowerIsBetter, undefined);
+
+  const data = {
+    period: { start: '2026-08-01', end: '2026-08-31' },
+    cards: [],
+    charts: [],
+    tables: [{
+      id: 't',
+      row_key: 'title',
+      columns: [text, noShows, money],
+      rows: [{ title: 'A', no_show: 12, revenue: 120 }],
+    }],
+    comparison: {
+      period: { start: '2026-07-01', end: '2026-07-31' },
+      source_status: 'ready',
+      cards: [],
+      tables: [{ id: 't', rows: [{ title: 'A', no_show: 10, revenue: 100 }] }],
+      rows: [
+        { label: 'Неявки', format: 'number', current: 12, compare: 10, delta: 2, delta_pct: 20, lower_is_better: true },
+        { label: 'Записи', format: 'number', current: 12, compare: 10, delta: 2, delta_pct: 20 },
+      ],
+    },
+  };
+  const container = fakeContainer();
+  renderReportData(container, data, fakeCharts());
+  const html = container.innerHTML;
+  // cell deltas: the flagged column is down, the plain money column is up
+  assert.equal((html.match(/reports-cell-delta delta down/g) || []).length, 1);
+  assert.equal((html.match(/reports-cell-delta delta up/g) || []).length, 1);
+  // comparison block: flagged row has both deltas down, the plain row both up
+  assert.equal((html.match(/<span class="delta down">/g) || []).length, 2);
+  assert.equal((html.match(/<span class="delta up">/g) || []).length, 2);
 });

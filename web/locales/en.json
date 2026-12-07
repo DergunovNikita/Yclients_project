@@ -103,7 +103,17 @@
     "search": "Search…",
     "nothingFound": "Nothing found",
     "selectedCount": "Selected: {count}",
-    "clearSelection": "Clear selection"
+    "clearSelection": "Clear selection",
+    "periodPrev": "Previous period",
+    "periodNext": "Next period",
+    "chartNoData": "No data for the period",
+    "chartAllZero": "All values for the period are 0"
+  },
+  "theme": {
+    "label": "Theme",
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
   },
   "roles": {
     "platform_admin": "Platform administrator",

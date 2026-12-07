@@ -60,6 +60,17 @@ test('a financials_hidden field renders as an em dash, never a misleading zero',
   assert.equal(format.formatDecimal(0), '0');
 });
 
+test('lower-is-better swaps the delta tones, and a change that rounds to zero stays toneless', async (t) => {
+  const { format, server } = await loadFormat();
+  t.after(() => server.close());
+
+  assert.equal(format.deltaClass(5, 1, true), 'down');
+  assert.equal(format.deltaClass(-5, 1, true), 'up');
+  assert.equal(format.deltaClass(5, 1, false), 'up');
+  assert.equal(format.deltaClass(5, null, true), 'down');
+  for (const tiny of [0.04, -0.04, 0, null, undefined]) assert.equal(format.deltaClass(tiny, 1, true), '', String(tiny));
+});
+
 test('exact money keeps kopecks where whole roubles would hide them', async (t) => {
   const { format, server } = await loadFormat();
   t.after(() => server.close());

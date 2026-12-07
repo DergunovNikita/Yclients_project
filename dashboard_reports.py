@@ -715,14 +715,17 @@ def _comparison_rows(current_cards: list[dict[str, Any]], compare_cards: list[di
             # Four decimals, not two: the page rounds once to one decimal, and a value already rounded to
             # -0.55 would land on -0.6 while the table cells of the same metric (exact values) say -0.5.
             delta_pct = round(100.0 * delta / compare_value, 4) if compare_value else None
-        rows.append({
+        row = {
             'label': label,
             'format': card.get('format') or (compare_card.get('format') if compare_card else None),
             'current': current_value,
             'compare': compare_value,
             'delta': delta,
             'delta_pct': delta_pct,
-        })
+        }
+        if card.get('lower_is_better'):
+            row['lower_is_better'] = True
+        rows.append(row)
     return rows
 
 

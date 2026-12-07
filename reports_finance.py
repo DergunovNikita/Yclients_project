@@ -1316,7 +1316,7 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
         card('Безнал за смены с вводом, ₽', round(share_base, 2), MONEY_FORMAT),
         card('Доля Яндекс Пэй', percent(float(share_yp), share_base, 2), PERCENT_FORMAT),
         card('Смен с вводом', int(total('entered')), NUMBER_FORMAT),
-        card('Смен без ввода', int(total('shifts') - total('entered')), NUMBER_FORMAT),
+        card('Смен без ввода', int(total('shifts') - total('entered')), NUMBER_FORMAT, lower_is_better=True),
     ]
 
     def share_of(company_ids_: list[int], key: str) -> float | None:
@@ -1384,6 +1384,7 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
             ],
             rows,
             row_key='staff_id',
+            lower_is_better=('off_shift',),
         ),
         table(
             'periods',

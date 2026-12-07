@@ -1,0 +1,15 @@
+/* Report tables: heat shading (peak_load) and data bars (ranking tables). Levels come inline from ranking.js. */
+
+/* Capped at 25 %: --text keeps >= 6.8:1 on the darkest shade in both themes (checked on surface and stripe rows). */
+.reports-table td.reports-heat {
+  background-color: color-mix(in srgb, var(--heat) calc(var(--heat-level) * 25%), transparent);
+}
+
+/* The coloured delta colours do not reach 4.5:1 on a shaded cell, and "more visits at peak hour" is neither good nor bad. */
+.reports-table td.reports-heat .reports-cell-delta {
+  color: var(--text-3);
+}
+
+.reports-table td.reports-bar {
+  background-image: linear-gradient(90deg, var(--data-bar) calc(var(--bar-level) * 100%), transparent 0);
+}

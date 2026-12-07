@@ -24,10 +24,10 @@
   padding: 6px 4px;
   overflow: auto;
   transform: translateY(-50%);
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--input-border);
   border-radius: 16px;
-  background: rgb(255 255 255 / 92%);
-  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+  background: var(--surface-glass);
+  box-shadow: var(--shadow-sm);
 }
 
 .jump-nav__item {
@@ -39,7 +39,7 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #334155;
+  color: var(--text-2);
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
@@ -51,7 +51,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #94a3b8;
+  background: var(--faint);
 }
 
 /* Collapsed to dots; hover or keyboard focus opens the labels. `:focus-visible`, not `:focus-within`: a mouse click
@@ -71,22 +71,22 @@
 }
 
 .jump-nav__item:hover {
-  background: #e6fffb;
-  color: #0f766e;
+  background: var(--brand-soft);
+  color: var(--brand-text);
 }
 
 .jump-nav__item:focus-visible {
-  outline: 2px solid #0f766e;
+  outline: 2px solid var(--brand-text);
   outline-offset: 1px;
 }
 
 .jump-nav__item.active {
-  color: #0f766e;
+  color: var(--brand-text);
 }
 
 .jump-nav__item.active .jump-nav__dot {
-  background: #0f766e;
-  box-shadow: 0 0 0 3px #ccfbf1;
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-ring);
 }
 
 @media (max-width: 560px) {
@@ -115,7 +115,7 @@
   }
 
   .jump-nav__item.active {
-    background: #e6fffb;
+    background: var(--brand-soft);
   }
 
   .jump-nav .jump-nav__label,

@@ -1,15 +1,15 @@
 /* Loading indicator (loader.js). The placeholder is a direct child of a view, after its controls: every data block
    that follows it is a sibling, so the sibling rules below hide or dim exactly the data. No overflow, transform or
    filter on hosts: sticky table heads and the sticky report filter row depend on that.
-   Light-only, like the dashboard. Palette: a brand pole is a two-line change of --pole-a / --pole-b. */
+   Surfaces and the chrome follow the theme tokens; the pole stripes and the glass sheen are fixed. Palette: a brand pole is a two-line change of --pole-a / --pole-b. */
 
 .view-loader {
-  --pole-a: #c8102e;
-  --pole-b: #1f3a93;
-  --pole-c: #ffffff;
-  --stripe-gap: #eef2f7;
-  --chrome: #cbd5e1;
-  --chrome-dark: #64748b;
+  --pole-a: #c8102e; /* fixed-color: barber-pole identity stripe */
+  --pole-b: #1f3a93; /* fixed-color: barber-pole identity stripe */
+  --pole-c: #ffffff; /* fixed-color: barber-pole identity stripe */
+  --stripe-gap: var(--pole-gap);
+  --chrome: var(--pole-chrome);
+  --chrome-dark: var(--pole-chrome-dark);
   --w: 9px;
   --p: calc(var(--w) * 5.656854);
   position: relative;
@@ -62,7 +62,7 @@
   min-height: 1.45em;
   font-size: 15px;
   font-weight: 600;
-  color: #172033;
+  color: var(--text);
 }
 
 .view-loader__caption.is-changing {
@@ -89,7 +89,7 @@
   height: 18px;
   margin-bottom: -4px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #fff, var(--chrome) 55%, var(--chrome-dark));
+  background: radial-gradient(circle at 35% 30%, #fff, var(--chrome) 55%, var(--chrome-dark)); /* fixed-color: glass highlight */
 }
 
 .view-loader__cap {
@@ -98,7 +98,7 @@
   width: 46px;
   height: 12px;
   border-radius: 6px;
-  background: linear-gradient(90deg, var(--chrome-dark), #f8fafc 38%, var(--chrome) 62%, var(--chrome-dark));
+  background: linear-gradient(90deg, var(--chrome-dark), #f8fafc 38%, var(--chrome) 62%, var(--chrome-dark)); /* fixed-color: metal highlight */
 }
 
 .view-loader__glass {
@@ -133,11 +133,11 @@
   inset: 0;
   background: linear-gradient(
     90deg,
-    rgb(15 23 42 / 30%),
-    rgb(255 255 255 / 45%) 30%,
-    rgb(255 255 255 / 0%) 52%,
-    rgb(15 23 42 / 6%) 75%,
-    rgb(15 23 42 / 34%)
+    rgb(15 23 42 / 30%), /* fixed-color: glass sheen */
+    rgb(255 255 255 / 45%) 30%, /* fixed-color: glass sheen */
+    rgb(255 255 255 / 0%) 52%, /* fixed-color: glass sheen */
+    rgb(15 23 42 / 6%) 75%, /* fixed-color: glass sheen */
+    rgb(15 23 42 / 34%) /* fixed-color: glass sheen */
   );
 }
 

@@ -1,0 +1,68 @@
+.theme-switcher {
+  display: inline-flex;
+  align-items: center;
+}
+
+.theme-switcher__group {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--input-border);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.theme-switcher__btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  min-height: 0; /* the dashboard's global button rule sets min-height: 40px */
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.theme-switcher__btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.theme-switcher__btn:hover {
+  color: var(--text);
+}
+
+.theme-switcher__btn[aria-pressed="true"] {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+
+.theme-switcher__btn:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--focus-ring);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .theme-switcher__btn {
+    width: 36px;
+    height: 32px;
+  }
+}
+
+/* Auth pages: the switcher sits in the flow under the subhead / inside the onboarding side panel */
+.auth-subhead ~ .theme-switcher {
+  margin-bottom: 16px;
+}
+
+.auth-brand .theme-switcher {
+  margin-top: 16px;
+}

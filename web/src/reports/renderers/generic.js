@@ -10,7 +10,7 @@ import {
 import { escapeHtml } from '../../html.js';
 import { intlLocale, t } from '../../i18n.js';
 import { sourceLabel } from '../registry.js';
-import { rankingRowsForMetric, tableHasRows } from '../ranking.js';
+import { rankingRowsForMetric, tableHasRows, tableShading } from '../ranking.js';
 
 function renderCards(cards = []) {
   if (!cards.length) return '';
@@ -81,17 +81,27 @@ function renderCellDelta(delta) {
   const text = delta.format === 'percent'
     ? formatSignedValue(delta.value, 'percent')
     : formatDeltaPct(delta.value);
-  return `<small class="reports-cell-delta delta ${deltaClass(delta.value, 1)}" title="${escapeHtml(t('reports.deltaVsCompare'))}">${escapeHtml(text)}</small>`;
+  return `<small class="reports-cell-delta delta ${deltaClass(delta.value, 1, delta.lowerIsBetter)}" title="${escapeHtml(t('reports.deltaVsCompare'))}">${escapeHtml(text)}</small>`;
 }
 
-function renderTableRows(rows, columns, table, comparisonTable) {
-  return pairedRows(table, rows, comparisonTable).map(({ row, previous, compared }) => `
+function shadingAttrs(shade) {
+  if (shade.heat !== undefined) return { className: ' reports-heat', style: ` style="--heat-level:${shade.heat}"` };
+  if (shade.bar !== undefined) return { className: ' reports-bar', style: ` style="--bar-level:${shade.bar}"` };
+  return { className: '', style: '' };
+}
+
+function renderTableRows(rows, columns, table, comparisonTable, barMetric = null) {
+  const shading = tableShading(table, rows, columns, barMetric);
+  return pairedRows(table, rows, comparisonTable).map(({ row, previous, compared }, rowIndex) => `
     <tr>
-      ${columns.map((column) => `
-        <td class="${column.format !== 'text' && column.format !== 'date' ? 'number' : ''}">
+      ${columns.map((column) => {
+    const { className, style } = shadingAttrs(shading(rowIndex, column.key));
+    return `
+        <td class="${column.format !== 'text' && column.format !== 'date' ? 'number' : ''}${className}"${style}>
           ${escapeHtml(formatValue(row[column.key], column.format))}${compared && column.key !== table.row_key ? renderCellDelta(cellDelta(column, row, previous)) : ''}
         </td>
-      `).join('')}
+      `;
+  }).join('')}
     </tr>
   `).join('');
 }
@@ -137,7 +147,7 @@ function renderTables(tables = [], comparison = null) {
                 </tr>
               </thead>
               <tbody>
-                ${renderTableRows(rows, columns, table, comparisonTableFor(comparison, table))}
+                ${renderTableRows(rows, columns, table, comparisonTableFor(comparison, table), ranking?.default_metric)}
               </tbody>
             </table>
           </div>
@@ -162,7 +172,7 @@ function wireRankingTables(container, tables = [], comparison = null) {
       const empty = panel.querySelector('[data-ranking-empty]');
       const count = panel.querySelector('[data-ranking-count]');
       const snapshot = panel.querySelector('[data-report-snapshot]');
-      if (body) body.innerHTML = renderTableRows(rows, table.columns || [], table, comparisonTableFor(comparison, table));
+      if (body) body.innerHTML = renderTableRows(rows, table.columns || [], table, comparisonTableFor(comparison, table), select.value);
       if (scroll) scroll.hidden = rows.length === 0;
       if (empty) empty.hidden = rows.length > 0;
       if (count) count.textContent = rowsCountText(rows.length);
@@ -219,8 +229,8 @@ function renderComparison(data) {
                 <td>${escapeHtml(row.label || '')}</td>
                 <td class="number">${escapeHtml(formatValue(row.current, row.format))}</td>
                 <td class="number">${escapeHtml(formatValue(row.compare, row.format))}</td>
-                <td class="number"><span class="delta ${deltaClass(row.delta, deltaDigits(row.format))}">${escapeHtml(formatSignedValue(row.delta, row.format))}</span></td>
-                <td class="number"><span class="delta ${deltaClass(deltaPct, 1)}">${escapeHtml(formatDeltaPct(deltaPct))}</span></td>
+                <td class="number"><span class="delta ${deltaClass(row.delta, deltaDigits(row.format), row.lower_is_better)}">${escapeHtml(formatSignedValue(row.delta, row.format))}</span></td>
+                <td class="number"><span class="delta ${deltaClass(deltaPct, 1, row.lower_is_better)}">${escapeHtml(formatDeltaPct(deltaPct))}</span></td>
               </tr>`;
   }).join('')}
           </tbody>

@@ -56,12 +56,15 @@ export function deltaDigits(format) {
   return DELTA_DIGITS[format] ?? DELTA_DIGITS.number;
 }
 
-/** CSS tone of a change; with `digits` the change is judged as displayed, so a rounded-away change has none. */
-export function deltaClass(value, digits = null) {
+/**
+ * CSS tone of a change; with `digits` the change is judged as displayed, so a rounded-away change has none.
+ * `lowerIsBetter` swaps the tones for metrics where an increase is bad (no-shows, churn).
+ */
+export function deltaClass(value, digits = null, lowerIsBetter = false) {
   if (value === null || value === undefined) return '';
   const shown = digits === null ? value : roundedTo(value, digits);
   if (shown === 0) return '';
-  return shown > 0 ? 'up' : 'down';
+  return (shown > 0) !== lowerIsBetter ? 'up' : 'down';
 }
 
 function signed(value, digits) {

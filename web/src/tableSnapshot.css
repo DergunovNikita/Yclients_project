@@ -1,4 +1,4 @@
-/* Table snapshot (tableSnapshot.js). Light-only, like the dashboard. */
+/* Table snapshot (tableSnapshot.js). The sheet itself is always light (data-theme="light"); the dialog follows the page theme. */
 
 /* The off-screen place a clone of a table is drawn from. The sheet inside it is in normal flow (see buildSheet). */
 .table-snapshot-host {
@@ -10,8 +10,8 @@
 
 .table-snapshot-sheet {
   box-sizing: border-box;
-  background: #ffffff;
-  color: #172033;
+  background: var(--surface);
+  color: var(--text);
 }
 
 .table-snapshot-sheet__caption {
@@ -25,7 +25,7 @@
 
 .table-snapshot-sheet__caption p {
   margin: 4px 0 0;
-  color: #64748b;
+  color: var(--muted);
   font-size: 13px;
 }
 
@@ -49,11 +49,11 @@
   max-width: none;
   max-height: calc(100dvh - 16px);
   padding: 0;
-  border: 1px solid #dbe3ef;
+  border: 1px solid var(--border);
   border-radius: 12px;
-  background: #ffffff;
-  color: #172033;
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
 }
 
 .table-snapshot-dialog[open] {
@@ -62,7 +62,7 @@
 }
 
 .table-snapshot-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.48);
+  background: rgba(15, 23, 42, 0.48); /* fixed-color: ::backdrop does not inherit custom properties everywhere */
 }
 
 .table-snapshot-dialog__content {
@@ -81,13 +81,13 @@
 
 .table-snapshot-dialog p {
   margin: 0;
-  color: #475569;
+  color: var(--text-3);
   font-size: 13px;
   line-height: 1.45;
 }
 
 .table-snapshot-dialog p.table-snapshot-dialog__caption {
-  color: #172033;
+  color: var(--text);
   font-weight: 700;
 }
 
@@ -95,9 +95,9 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--surface-muted);
 }
 
 .table-snapshot-dialog__stage img {
@@ -108,7 +108,7 @@
 }
 
 .table-snapshot-dialog p.table-snapshot-dialog__message {
-  color: #991b1b;
+  color: var(--danger-text);
   font-weight: 600;
 }
 

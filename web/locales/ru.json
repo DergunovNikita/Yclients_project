@@ -103,7 +103,17 @@
     "search": "Поиск…",
     "nothingFound": "Ничего не найдено",
     "selectedCount": "Выбрано: {count}",
-    "clearSelection": "Сбросить выбор"
+    "clearSelection": "Сбросить выбор",
+    "periodPrev": "Предыдущий период",
+    "periodNext": "Следующий период",
+    "chartNoData": "Нет данных за период",
+    "chartAllZero": "За период все значения — 0"
+  },
+  "theme": {
+    "label": "Тема",
+    "light": "Светлая",
+    "dark": "Тёмная",
+    "system": "Как в системе"
   },
   "roles": {
     "platform_admin": "Платформенный администратор",

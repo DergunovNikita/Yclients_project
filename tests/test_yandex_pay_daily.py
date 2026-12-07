@@ -680,6 +680,9 @@ async def shifts(seeded):
 @pytest.mark.asyncio
 async def test_the_report_gives_each_administrator_the_share_of_their_shifts_with_a_sum(client, shifts):
     data = await _shifts_report(client)
+    assert [item['label'] for item in data['cards'] if item.get('lower_is_better')] == ['Смен без ввода']
+    by_admin = next(item for item in data['tables'] if item['id'] == 'by_admin')
+    assert [c['key'] for c in by_admin['columns'] if c.get('lower_is_better')] == ['off_shift']
 
     assert _cards(data) == {
         'Яндекс Пэй, ₽': 105.0,

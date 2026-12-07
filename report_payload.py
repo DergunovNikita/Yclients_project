@@ -65,8 +65,12 @@ def top_rows(req: ReportRequest, rows: list[Any], limit: int) -> list[Any]:
     return rows if req.for_comparison else rows[:limit]
 
 
-def card(label: str, value: Any, fmt: str = NUMBER_FORMAT) -> dict[str, Any]:
-    return {'label': label, 'value': value, 'format': fmt}
+def card(label: str, value: Any, fmt: str = NUMBER_FORMAT, *, lower_is_better: bool = False) -> dict[str, Any]:
+    """Build a card; `lower_is_better` makes the page colour an increase as bad (no-shows, churn)."""
+    payload = {'label': label, 'value': value, 'format': fmt}
+    if lower_is_better:
+        payload['lower_is_better'] = True
+    return payload
 
 
 def chart(
@@ -110,19 +114,33 @@ def table(
     wrap_headers: bool = False,
     row_key: str | None = None,
     x_kind: str | None = None,
+    lower_is_better: tuple[str, ...] = (),
+    heatmap_columns: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Build a table spec.
 
     `row_key` names the column that identifies a row across periods; comparison matches rows by it, so it is
     emitted only for tables that have such a column. `x_kind='time'` marks a table whose rows are consecutive
     periods: every window has its own period labels, so comparison pairs such rows by position, like a time chart.
+    `lower_is_better` lists columns whose increase is bad (cell deltas are coloured inversely); `heatmap_columns`
+    lists columns the page shades by value relative to the largest cell among them.
     """
+    keys = {key for key, _label, _fmt in columns}
+    for name, flagged in (('lower_is_better', lower_is_better), ('heatmap_columns', heatmap_columns)):
+        unknown = [key for key in flagged if key not in keys]
+        if unknown:
+            raise ValueError(f'{name} names unknown columns of table {table_id}: {unknown}')
     payload = {
         'id': table_id,
         'title': title,
-        'columns': [{'key': key, 'label': label, 'format': fmt} for key, label, fmt in columns],
+        'columns': [
+            {'key': key, 'label': label, 'format': fmt, **({'lower_is_better': True} if key in lower_is_better else {})}
+            for key, label, fmt in columns
+        ],
         'rows': rows,
     }
+    if heatmap_columns:
+        payload['heatmap_columns'] = list(heatmap_columns)
     if row_key is not None:
         payload['row_key'] = row_key
     if x_kind is not None:

@@ -14,6 +14,9 @@ import {
 // Side-effect only: registers the global responsive tick/legend plugin shared with the
 // report viewer's charts.js — see chartResponsive.js for how/why it applies before layout.
 import './chartResponsive.js';
+import { setChartEmptyState } from './chartEmpty.js';
+import { chartColor, onChartThemeChange } from './chartTheme.js';
+import { chartEmptyState } from './reports/chartSpec.js';
 import { enhanceSelect, refreshSelect, setSelectExclusive, syncSelectDisabled } from './customSelect.js';
 import { mountJumpNav } from './jumpNav.js';
 import { planBoard } from './planBoard.js';
@@ -105,7 +108,19 @@ import {
   normalizeHiddenPlanMetricCodes,
   setPlanMetricHidden,
 } from './planMetricVisibility.js';
-import { branchToday, inputDateValue, monthOfRange, monthRange, monthValue } from './period.js';
+import {
+  branchToday,
+  inputDateValue,
+  monthOfRange,
+  monthRange,
+  monthValue,
+  createTrailingTimer,
+  insideHorizontalScroller,
+  mountPeriodStep,
+  shiftPeriod,
+  stepUnit,
+} from './period.js';
+import './periodStep.css';
 import { branchesForPeriod } from './reportingWindow.js';
 // Shared with Reports: a financials_hidden field (e.g. revenue.service_revenue for the manager
 // default, see AGENTS.md) renders as "—" instead of a misleading "0 ₽", and formatDate pins a
@@ -390,9 +405,9 @@ const charts = {
 const PLAN_SCALE_GROUPS = [
   // Money metrics differ in magnitude between themselves (revenue vs avg check),
   // so each gets its own chart, laid out in a single row.
-  { format: 'money', labelKey: 'dash.scaleMoney', color: '#0f766e', perMetric: true },
-  { format: 'number', labelKey: 'dash.scaleCount', color: '#2563eb' },
-  { format: 'percent', labelKey: 'dash.scalePercent', color: '#b45309' },
+  { format: 'money', labelKey: 'dash.scaleMoney', color: 'chart-1', perMetric: true },
+  { format: 'number', labelKey: 'dash.scaleCount', color: 'chart-2' },
+  { format: 'percent', labelKey: 'dash.scalePercent', color: 'chart-3' },
 ];
 
 let activeView = 'overview';
@@ -1205,15 +1220,36 @@ function renderAppointmentsMetrics(summary) {
   els.appointmentsWarning.classList.toggle('visible', Boolean(notice));
 }
 
-function destroyChart(name) {
+// How to draw each live chart again from the data it was last drawn with: a theme change rebuilds them
+// (colours are resolved when a chart is built), and a chart in a hidden view is rebuilt too, so it is right when shown.
+const chartRedraws = new Map();
+
+function dropChartInstance(name) {
   if (charts[name]) {
     charts[name].destroy();
     charts[name] = null;
   }
 }
 
+function destroyChart(name) {
+  chartRedraws.delete(name);
+  dropChartInstance(name);
+}
+
+onChartThemeChange(() => [...chartRedraws.values()].forEach((redraw) => redraw()));
+
+// True when there is nothing to draw: the note is shown instead and any previous chart is gone.
+function chartIsEmpty(name, canvas, labels, datasets) {
+  const state = chartEmptyState(labels, datasets);
+  setChartEmptyState(canvas, state);
+  if (state) dropChartInstance(name);
+  return Boolean(state);
+}
+
 function renderRevenueChart(daily) {
   destroyChart('revenue');
+  chartRedraws.set('revenue', () => renderRevenueChart(daily));
+  if (chartIsEmpty('revenue', els.revenueChart, daily.map((item) => item.date), [{ data: daily.map((item) => item.revenue) }])) return;
   charts.revenue = new Chart(els.revenueChart, {
     type: 'line',
     data: {
@@ -1222,8 +1258,8 @@ function renderRevenueChart(daily) {
         {
           label: t('dash.revenue'),
           data: daily.map((item) => item.revenue),
-          borderColor: '#0f766e',
-          backgroundColor: 'rgba(15, 118, 110, 0.12)',
+          borderColor: chartColor('chart-1'),
+          backgroundColor: chartColor('chart-fill'),
           fill: true,
           tension: 0.28,
           pointRadius: 2,
@@ -1251,6 +1287,8 @@ function renderRevenueChart(daily) {
 
 function renderAppointmentsChart(daily) {
   destroyChart('appointments');
+  chartRedraws.set('appointments', () => renderAppointmentsChart(daily));
+  if (chartIsEmpty('appointments', els.appointmentsChart, daily.map((item) => item.date), [{ data: daily.map((item) => item.appointments) }])) return;
   charts.appointments = new Chart(els.appointmentsChart, {
     type: 'bar',
     data: {
@@ -1259,7 +1297,7 @@ function renderAppointmentsChart(daily) {
         {
           label: t('dash.appointments'),
           data: daily.map((item) => item.appointments),
-          backgroundColor: '#2563eb',
+          backgroundColor: chartColor('chart-2'),
           borderRadius: 4,
         },
       ],
@@ -1274,6 +1312,11 @@ function renderAppointmentsChart(daily) {
 
 function renderOpzChart(daily) {
   destroyChart('opz');
+  chartRedraws.set('opz', () => renderOpzChart(daily));
+  if (chartIsEmpty('opz', els.opzChart, daily.map((item) => item.date), [
+    { data: daily.map((item) => item.opz_qty || 0) },
+    { data: daily.map((item) => item.opz_pct || 0) },
+  ])) return;
   charts.opz = new Chart(els.opzChart, {
     type: 'bar',
     data: {
@@ -1282,7 +1325,7 @@ function renderOpzChart(daily) {
         {
           label: t('dash.cardOpzQty'),
           data: daily.map((item) => item.opz_qty || 0),
-          backgroundColor: '#7c3aed',
+          backgroundColor: chartColor('chart-opz-bar'),
           borderRadius: 4,
           yAxisID: 'y',
         },
@@ -1290,8 +1333,8 @@ function renderOpzChart(daily) {
           type: 'line',
           label: t('dash.completedVisitShare'),
           data: daily.map((item) => item.opz_pct || 0),
-          borderColor: '#ea580c',
-          backgroundColor: '#ea580c',
+          borderColor: chartColor('chart-opz-line'),
+          backgroundColor: chartColor('chart-opz-line'),
           tension: 0.25,
           pointRadius: 2,
           yAxisID: 'y1',
@@ -1326,6 +1369,13 @@ function renderOpzChart(daily) {
 
 function renderServicesChart(services) {
   destroyChart('services');
+  chartRedraws.set('services', () => renderServicesChart(services));
+  if (chartIsEmpty(
+    'services',
+    els.servicesChart,
+    services.map((item) => item.title || item.service_id),
+    [{ data: services.map((item) => item.revenue) }],
+  )) return;
   charts.services = new Chart(els.servicesChart, {
     type: 'bar',
     data: {
@@ -1334,7 +1384,7 @@ function renderServicesChart(services) {
         {
           label: t('dash.revenue'),
           data: services.map((item) => item.revenue),
-          backgroundColor: '#b45309',
+          backgroundColor: chartColor('chart-3'),
           borderRadius: 4,
         },
       ],
@@ -1702,23 +1752,29 @@ function chartValue(value) {
   return Number(value || 0);
 }
 
-function buildStaffPlanChart(canvas, metrics, factColor) {
+function buildStaffPlanChart(canvas, metrics, factToken) {
   const format = metrics[0]?.format || 'number';
+  const labels = metrics.map((metric) => metric.label);
+  const planData = metrics.map((metric) => chartValue(metric.plan));
+  const factData = metrics.map((metric) => chartValue(metric.fact));
+  const emptyState = chartEmptyState(labels, [{ data: planData }, { data: factData }]);
+  setChartEmptyState(canvas, emptyState);
+  if (emptyState) return null;
   return new Chart(canvas, {
     type: 'bar',
     data: {
-      labels: metrics.map((metric) => metric.label),
+      labels,
       datasets: [
         {
           label: t('dash.plan'),
-          data: metrics.map((metric) => chartValue(metric.plan)),
-          backgroundColor: '#94a3b8',
+          data: planData,
+          backgroundColor: chartColor('chart-plan'),
           borderRadius: 4,
         },
         {
           label: t('dash.fact'),
-          data: metrics.map((metric) => chartValue(metric.fact)),
-          backgroundColor: factColor,
+          data: factData,
+          backgroundColor: chartColor(factToken),
           borderRadius: 4,
         },
       ],
@@ -1736,10 +1792,73 @@ function buildStaffPlanChart(canvas, metrics, factColor) {
   });
 }
 
+function buildGoodsKpiChart(canvas, goodsKpis) {
+  const labels = goodsKpis.map((metric) => metric.label);
+  const planData = goodsKpis.map((metric) => chartValue(metric.plan));
+  const factData = goodsKpis.map((metric) => chartValue(metric.fact));
+  const emptyState = chartEmptyState(labels, [{ data: planData }, { data: factData }]);
+  setChartEmptyState(canvas, emptyState);
+  if (emptyState) return null;
+  return new Chart(canvas, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: t('dash.plan'),
+          data: planData,
+          backgroundColor: chartColor('chart-plan'),
+          borderRadius: 4,
+        },
+        {
+          label: t('dash.fact'),
+          data: factData,
+          backgroundColor: chartColor('chart-3'),
+          borderRadius: 4,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: { y: { beginAtZero: true } },
+      plugins: {
+        tooltip: {
+          callbacks: {
+            label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, goodsKpis[ctx.dataIndex]?.format)}`,
+            afterBody: (items) => {
+              const item = goodsKpis[items[0]?.dataIndex];
+              return item ? [t('dash.completionTooltip', { value: formatMetricValue(item.completion_pct, 'percent') })] : [];
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+// Draws the plan/fact charts into the canvases renderPlanInsights has already put on the page.
+function drawPlanCharts(staffPlanScaleGroups, goodsKpis) {
+  charts.staffPlanGroups.forEach((chart) => chart.destroy());
+  charts.staffPlanGroups = [];
+  dropChartInstance('goodsKpi');
+
+  staffPlanScaleGroups.forEach((group) => {
+    const canvas = document.getElementById(group.canvasId);
+    if (!canvas) return;
+    const chart = buildStaffPlanChart(canvas, group.metrics, group.color);
+    if (chart) charts.staffPlanGroups.push(chart);
+  });
+
+  const goodsCanvas = document.getElementById('goods-kpi-chart');
+  if (goodsCanvas && goodsKpis.length) charts.goodsKpi = buildGoodsKpiChart(goodsCanvas, goodsKpis);
+}
+
 function renderPlanInsights(planFact) {
   charts.staffPlanGroups.forEach((chart) => chart.destroy());
   charts.staffPlanGroups = [];
   destroyChart('goodsKpi');
+  chartRedraws.delete('planCharts');
   if (!els.planInsights) return;
 
   // The goods KPI is a branch figure: next to the rows of one level or of chosen people it would describe other people.
@@ -1809,51 +1928,8 @@ function renderPlanInsights(planFact) {
 
   els.planInsights.innerHTML = panels.join('');
 
-  staffPlanScaleGroups.forEach((group) => {
-    const canvas = document.getElementById(group.canvasId);
-    if (!canvas) return;
-    charts.staffPlanGroups.push(buildStaffPlanChart(canvas, group.metrics, group.color));
-  });
-
-  const goodsCanvas = document.getElementById('goods-kpi-chart');
-  if (goodsCanvas && goodsKpis.length) {
-    charts.goodsKpi = new Chart(goodsCanvas, {
-      type: 'bar',
-      data: {
-        labels: goodsKpis.map((metric) => metric.label),
-        datasets: [
-          {
-            label: t('dash.plan'),
-            data: goodsKpis.map((metric) => chartValue(metric.plan)),
-            backgroundColor: '#94a3b8',
-            borderRadius: 4,
-          },
-          {
-            label: t('dash.fact'),
-            data: goodsKpis.map((metric) => chartValue(metric.fact)),
-            backgroundColor: '#b45309',
-            borderRadius: 4,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: { y: { beginAtZero: true } },
-        plugins: {
-          tooltip: {
-            callbacks: {
-              label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, goodsKpis[ctx.dataIndex]?.format)}`,
-              afterBody: (items) => {
-                const item = goodsKpis[items[0]?.dataIndex];
-                return item ? [t('dash.completionTooltip', { value: formatMetricValue(item.completion_pct, 'percent') })] : [];
-              },
-            },
-          },
-        },
-      },
-    });
-  }
+  chartRedraws.set('planCharts', () => drawPlanCharts(staffPlanScaleGroups, goodsKpis));
+  drawPlanCharts(staffPlanScaleGroups, goodsKpis);
 }
 
 function renderPlanDiagnostics(diagnostics) {
@@ -3487,6 +3563,7 @@ const WIDE_VIEWS = new Set(['plan', 'planSettings', 'reports']);
 function setActiveView(view) {
   view = accessibleView(view);
   const previousView = activeView;
+  if (view !== previousView) cancelPeriodReloads();
   Object.entries(viewRequestScopes).forEach(([requestView, scope]) => {
     if (requestView === 'branches' || requestView === 'syncStatus' || requestView === view) return;
     scope.abort();
@@ -3507,6 +3584,8 @@ function setActiveView(view) {
   if (MANUAL_FACT_VIEWS.has(view) || view === 'yandexPayFacts' || view === 'yandexPayMonthly') limitManualFactPeriods();
   els.reportsView.classList.toggle('active', view === 'reports');
   els.shell.classList.toggle('shell--wide', WIDE_VIEWS.has(view));
+  // Read per activation: a tab left open across midnight would keep offering the old "today".
+  refreshPeriodSteps();
   els.viewLinks.forEach((link) => {
     const isActive = link.dataset.viewLink === view || (link.dataset.viewLink === YANDEX_PAY_TAB && isYandexPayView(view));
     link.classList.toggle('active', isActive);
@@ -3795,6 +3874,7 @@ async function init() {
     afterChange: () => window.location.reload(),
   });
   [filterEls.overview, filterEls.plan].forEach((filter) => defaultDates(filter));
+  refreshPeriodSteps();
   setManualFactDefaults();
   highlightOverviewPreset(overviewPreset);
   els.planSettingsMonth.value = currentMonthValue();
@@ -3855,6 +3935,128 @@ filterEls.plan.month.addEventListener('change', async () => {
 });
 filterEls.plan.branch.addEventListener('change', async () => {
   await refreshStaffForBranch(filterEls.plan, loadPlanFact);
+});
+
+// Period steps ‹ › (and ←/→): the Overview keeps its preset, Plan/fact steps by month while the
+// month picker holds one. Each step reuses its view's reload path; stale responses are dropped by
+// the view's request supersession, so quick repeated steps never interleave.
+const periodSteps = {};
+
+function planPeriodUnit() {
+  return stepUnit('', filterEls.plan.month.value);
+}
+
+function refreshPeriodSteps() {
+  const views = {
+    overview: [filterEls.overview, overviewPreset],
+    plan: [filterEls.plan, planPeriodUnit()],
+  };
+  Object.entries(views).forEach(([view, [filter, preset]]) => {
+    const buttons = periodSteps[view];
+    if (!buttons) return;
+    const range = { start: filter.start.value, end: filter.end.value, preset };
+    buttons.prev.disabled = !shiftPeriod(range, -1);
+    buttons.next.disabled = !shiftPeriod(range, 1);
+  });
+}
+
+// The window and the controls move at once; the reload waits for the last step, so fast clicks and key taps
+// cost one request (an abandoned one keeps running on the server).
+const overviewReload = createTrailingTimer(async () => {
+  if (await refilterForPeriod(filterEls.overview)) loadDashboard();
+});
+const planReload = createTrailingTimer(async () => {
+  if (await refilterForPeriod(filterEls.plan)) loadPlanFact();
+});
+const cancelPeriodReloads = () => {
+  overviewReload.cancel();
+  planReload.cancel();
+};
+window.addEventListener('portal:session-transition', cancelPeriodReloads);
+
+function stepOverviewPeriod(step) {
+  const filter = filterEls.overview;
+  const next = shiftPeriod(
+    { start: filter.start.value, end: filter.end.value, preset: overviewPreset },
+    step,
+  );
+  if (!next) return;
+  filter.start.value = next.start;
+  filter.end.value = next.end;
+  filter.month.value = overviewPreset === 'month' ? monthOfRange(next.start, next.end) : '';
+  const presetWindow = overviewPreset ? overviewPresetRange(overviewPreset) : null;
+  highlightOverviewPreset(
+    presetWindow
+      && inputDateValue(presetWindow.start) === next.start
+      && inputDateValue(presetWindow.end) === next.end
+      ? overviewPreset
+      : '',
+  );
+  refreshPeriodSteps();
+  overviewReload.schedule();
+}
+
+function stepPlanPeriod(step) {
+  const filter = filterEls.plan;
+  const unit = planPeriodUnit();
+  const next = shiftPeriod({ start: filter.start.value, end: filter.end.value, preset: unit }, step);
+  if (!next) return;
+  filter.start.value = next.start;
+  filter.end.value = next.end;
+  if (unit) filter.month.value = monthOfRange(next.start, next.end);
+  refreshPeriodSteps();
+  planReload.schedule();
+}
+
+[
+  ['overview', filterEls.overview, stepOverviewPeriod],
+  ['plan', filterEls.plan, stepPlanPeriod],
+].forEach(([view, filter, onStep]) => {
+  periodSteps[view] = mountPeriodStep(filter.month, {
+    prevLabel: t('common.periodPrev'),
+    nextLabel: t('common.periodNext'),
+    onStep,
+  });
+  [filter.month, filter.start, filter.end].forEach((input) => {
+    // A hand-made change loads on its own; the step's pending reload would only repeat it.
+    input.addEventListener('change', () => {
+      (view === 'overview' ? overviewReload : planReload).cancel();
+      refreshPeriodSteps();
+    });
+  });
+});
+els.overviewPresetButtons.forEach((button) => button.addEventListener('click', () => {
+  overviewReload.cancel();
+  refreshPeriodSteps();
+}));
+refreshPeriodSteps();
+
+// The last node pressed: the browser scrolls its scroll box on ←/→ even though focus stays on the body.
+let lastPointerTarget = null;
+document.addEventListener('pointerdown', (event) => { lastPointerTarget = event.target; }, true);
+
+// ←/→ click the matching step button, so the keyboard and the mouse share one path.
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  if (event.defaultPrevented || event.isComposing || event.repeat) return;
+  if (event.target instanceof Element
+    && event.target.closest('input, textarea, select, [contenteditable], .custom-select')) return;
+  if (document.querySelector('dialog[open], .idle-modal:not([hidden]), .reauth-modal:not([hidden])')) return;
+  if (!els.planColumnMenu.hidden) return;
+  if (lastPointerTarget && !lastPointerTarget.isConnected) lastPointerTarget = null;
+  if (insideHorizontalScroller(event.target) || insideHorizontalScroller(lastPointerTarget)) return;
+  const scope = {
+    overview: '#overview-view',
+    plan: '#plan-view',
+    reports: '#reports-viewer.visible',
+  }[activeView];
+  if (!scope) return;
+  const step = event.key === 'ArrowLeft' ? -1 : 1;
+  const button = document.querySelector(`${scope} [data-period-step="${step}"]`);
+  if (!button || button.disabled || button.closest('[hidden]')) return;
+  event.preventDefault();
+  button.click();
 });
 bindStaffLevelExclusion(filterEls.plan, () => loadPlanFact());
 els.planViewButtons.forEach((button) => {

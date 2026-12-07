@@ -140,3 +140,138 @@ export function defaultComparePeriod(startValue, endValue) {
   compareStart.setDate(compareStart.getDate() - span);
   return { start: inputDateValue(compareStart), end: inputDateValue(compareEnd) };
 }
+
+const MIN_PERIOD_DAY = '2000-01-01';
+const MAX_PERIOD_DAY = '2099-12-31';
+
+function parseDay(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value ?? ''))) return null;
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime()) || inputDateValue(date) !== value) return null;
+  return date;
+}
+
+function addDays(date, days) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+function withinSupportedDays(start, end) {
+  return start >= MIN_PERIOD_DAY && end <= MAX_PERIOD_DAY;
+}
+
+/**
+ * The window one step before (-1) or after (+1) the given one, or null when there is none.
+ *
+ * The unit is the preset: today moves a day, week a Monday–Sunday week, month / quarter / year a
+ * whole calendar unit; no preset (or an unknown one) moves the window by its own length.
+ * A unit that is still running ends at today, and no step starts after today or leaves the
+ * supported calendar. The caller keeps the preset: the comparison baseline follows it, so it is
+ * never inferred from the new dates.
+ */
+export function shiftPeriod({ start, end, preset = '' }, step, today = branchToday()) {
+  if (step !== -1 && step !== 1) return null;
+  const from = parseDay(start);
+  const to = parseDay(end);
+  if (!from || !to || to < from || start < MIN_PERIOD_DAY || end > MAX_PERIOD_DAY) return null;
+  const todayValue = inputDateValue(today);
+  const clampToToday = (value) => (value > todayValue ? todayValue : value);
+
+  let next;
+  if (preset === 'today') {
+    const target = step < 0 ? addDays(from, -1) : addDays(to, 1);
+    next = { start: inputDateValue(target), end: inputDateValue(target) };
+  } else if (preset === 'week') {
+    const monday = addDays(from, 1 - (from.getDay() || 7) + 7 * step);
+    next = { start: inputDateValue(monday), end: clampToToday(inputDateValue(addDays(monday, 6))) };
+  } else if (preset === 'month' || preset === 'quarter' || preset === 'year') {
+    const months = { month: 1, quarter: 3, year: 12 }[preset];
+    const baseMonth = { month: from.getMonth(), quarter: Math.floor(from.getMonth() / 3) * 3, year: 0 }[preset];
+    const first = new Date(from.getFullYear(), baseMonth + step * months, 1);
+    const last = new Date(first.getFullYear(), first.getMonth() + months, 0);
+    next = { start: inputDateValue(first), end: clampToToday(inputDateValue(last)) };
+  } else {
+    const length = Math.round((to - from) / 86400000) + 1;
+    if (step < 0) {
+      next = { start: inputDateValue(addDays(from, -length)), end: inputDateValue(addDays(from, -1)) };
+    } else {
+      const first = addDays(to, 1);
+      next = { start: inputDateValue(first), end: clampToToday(inputDateValue(addDays(first, length - 1))) };
+    }
+  }
+  if (next.start > todayValue || next.end < next.start || !withinSupportedDays(next.start, next.end)) return null;
+  return next;
+}
+
+let labelIdCounter = 0;
+
+/**
+ * Put a ‹ › pair right after a period input. The input moves into a flex row, so the grid of the
+ * toolbar around it keeps its column count. Buttons carry data-period-step (-1 / +1) for the
+ * keyboard shortcut; the caller owns what a step does and which of them are enabled.
+ */
+export function mountPeriodStep(input, { prevLabel, nextLabel, onStep }) {
+  // Inside a <label> the buttons would become part of the input's accessible name: name it by the label's own text.
+  const labelText = input.closest('label')?.querySelector(':scope > span');
+  if (labelText && !input.hasAttribute('aria-labelledby')) {
+    if (!labelText.id) labelText.id = `period-step-label-${labelIdCounter += 1}`;
+    input.setAttribute('aria-labelledby', labelText.id);
+  }
+  const row = document.createElement('span');
+  row.className = 'period-step';
+  input.before(row);
+  row.append(input);
+  const make = (step, text, label) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'period-step__button';
+    button.dataset.periodStep = String(step);
+    button.textContent = text;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', () => onStep(step));
+    return button;
+  };
+  const prev = make(-1, '‹', `${prevLabel} (←)`);
+  const next = make(1, '›', `${nextLabel} (→)`);
+  row.append(prev, next);
+  return { prev, next };
+}
+
+/** The unit a period step moves by: the preset, else a calendar month while the month picker holds one, else ''. */
+export function stepUnit(preset, monthPickerValue) {
+  return preset || (monthPickerValue ? 'month' : '');
+}
+
+/**
+ * One trailing timer: `schedule()` restarts the wait, `fn` runs once after `delay` ms without another call,
+ * `cancel()` drops a pending run. Used so fast clicks or key taps on ‹ › cost a single reload (a held key steps once: auto-repeat is ignored).
+ */
+export function createTrailingTimer(fn, delay = 350) {
+  let timer = null;
+  return {
+    schedule() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        fn();
+      }, delay);
+    },
+    cancel() {
+      clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
+/**
+ * Whether `node` or an ancestor scrolls horizontally right now (overflow-x auto/scroll and content wider than the box).
+ * ←/→ belong to such a box: the browser scrolls it even when focus is on the body after a click inside it.
+ * `styleOf` is injectable so the check runs without a DOM.
+ */
+export function insideHorizontalScroller(node, styleOf = (el) => getComputedStyle(el)) {
+  for (let el = node; el && el.nodeType === 1; el = el.parentElement) {
+    const overflowX = styleOf(el).overflowX;
+    if ((overflowX === 'auto' || overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 1) return true;
+  }
+  return false;
+}

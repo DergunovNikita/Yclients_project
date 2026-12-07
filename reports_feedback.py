@@ -122,7 +122,7 @@ async def build_nps_dashboard(req: ReportRequest) -> dict[str, Any]:
     base['cards'] = [
         card('Отзывов', reviews, NUMBER_FORMAT),
         card('Средняя оценка', float(avg_rating) if avg_rating is not None else None, DECIMAL_FORMAT),
-        card('Доля оценок ниже 5', percent(below_max, reviews, 2), PERCENT_FORMAT),
+        card('Доля оценок ниже 5', percent(below_max, reviews, 2), PERCENT_FORMAT, lower_is_better=True),
         card('Отзывов с текстом', with_text, NUMBER_FORMAT),
     ]
     ratings = list(range(1, MAX_RATING + 1))

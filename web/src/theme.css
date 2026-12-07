@@ -1,0 +1,238 @@
+/*
+ * Colour tokens: every colour on the site comes from here.
+ *
+ * `public/theme-init.js` sets `data-theme` on <html> before the first paint (the stored choice, or the OS
+ * preference for "system"). The dark block is `:root[data-theme="dark"]` so it outranks `:root`; the light block
+ * also matches any `[data-theme="light"]` element, which lets a subtree (the table snapshot) stay light inside a
+ * dark page. Both blocks must define the same tokens (web/tests/theme.test.mjs).
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #f5f7fb;
+  --surface: #ffffff;
+  --surface-muted: #f8fafc;
+  --surface-sunken: #f1f5f9;
+  --surface-strong: #e2e8f0;
+  --surface-stripe: #eef2f7;
+  --surface-glass: rgb(255 255 255 / 92%);
+  --tooltip-bg: #0f172a;
+  --tooltip-text: #f8fafc;
+
+  /* Borders */
+  --border: #dbe3ef;
+  --border-subtle: #e2e8f0;
+  --input-border: #cbd5e1;
+  --border-hover: #94a3b8;
+
+  /* Text */
+  --text: #172033;
+  --text-strong: #0f172a;
+  --text-2: #334155;
+  --text-3: #475569;
+  --muted: #62718a; /* slate-500 nudged: #64748b is 4.44:1 on --bg, under AA */
+  --faint: #94a3b8;
+  --text-on-brand: #ffffff;
+
+  /* Brand: --brand fills (buttons, white text on top), --brand-text colours text, borders and icons */
+  --brand: #0f766e;
+  --brand-dark: #0d5f59;
+  --brand-text: #0f766e;
+  --brand-soft: #e6fffb;
+  --brand-soft-2: #f0fdfa;
+  --brand-border: #99f6e4;
+  --brand-ring: #ccfbf1;
+  --brand-glow: rgb(15 118 110 / 18%);
+  --focus-ring: rgb(15 118 110 / 24%);
+
+  /* Links, info, accent */
+  --link: #2563eb;
+  --link-border: #93c5fd;
+  --info-bg: #eff6ff;
+  --info-border: #bfdbfe;
+  --info-text: #1e40af;
+  --accent-bg: #eef2ff;
+  --accent-text: #4338ca;
+
+  /* Status: success / warn (amber) / caution (orange) / danger */
+  --success-bg: #ecfdf5;
+  --success-border: #a7f3d0;
+  --success-text: #047857;
+  --success-chip-bg: #dcfce7;
+  --success-chip-text: #166534;
+  --success-strong: #15803d;
+  --dot-ok: #16a34a;
+
+  --warn-bg: #fffbeb;
+  --warn-border: #fcd34d;
+  --warn-text: #92400e;
+  --warn-strong: #b45309;
+  --warn-chip-bg: #fef3c7;
+  --dot-warn: #f59e0b;
+
+  --caution-bg: #fff7ed;
+  --caution-border: #fed7aa;
+  --caution-text: #9a3412;
+  --caution-chip-bg: #ffedd5;
+
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --danger-border-strong: #fca5a5;
+  --danger-text: #991b1b;
+  --danger-strong: #b91c1c;
+  --danger-chip-bg: #fee2e2;
+  --dot-error: #dc2626;
+  /* Muted destructive button / text (quieter than --danger-strong) */
+  --danger-fill: #a86565;
+  --danger-fill-hover: #946060;
+  --danger-fill-border: #986060;
+  --danger-muted: #a86565;
+  --danger-muted-border: #d9a3a3;
+
+  /* Data visualisation */
+  --heat: #0f766e;
+  --data-bar: rgb(15 118 110 / 14%);
+  --chart-text: #64748b;
+  --chart-label: #334155;
+  --chart-grid: #e2e8f0;
+  --chart-1: #0f766e;
+  --chart-2: #2563eb;
+  --chart-3: #b45309;
+  --chart-4: #16a34a;
+  --chart-5: #9333ea;
+  --chart-6: #db2777;
+  --chart-7: #0891b2;
+  --chart-8: #64748b;
+  --chart-9: #4d7c0f;
+  --chart-10: #dc2626;
+  --chart-11: #a21caf;
+  --chart-12: #4338ca;
+  --chart-fill: rgba(15, 118, 110, 0.12);
+  --chart-opz-bar: #7c3aed;
+  --chart-opz-line: #ea580c;
+  --chart-plan: #94a3b8;
+
+  /* Elevation */
+  --shadow-sm: 0 4px 14px rgb(15 23 42 / 8%);
+  --shadow-md: 0 12px 28px rgb(15 23 42 / 14%);
+  --shadow-lg: 0 24px 64px rgb(15 23 42 / 22%);
+  --shadow: 0 24px 60px rgb(15 23 42 / 8%);
+  --overlay: rgb(15 23 42 / 48%);
+
+  /* Barber-pole loader (the red, blue and white stripes are identity colours and stay in loader.css) */
+  --pole-gap: #eef2f7;
+  --pole-chrome: #cbd5e1;
+  --pole-chrome-dark: #64748b;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #0b1220;
+  --surface: #121a2b;
+  --surface-muted: #172235;
+  --surface-sunken: #1b2638;
+  --surface-strong: #243147;
+  --surface-stripe: #1e293b;
+  --surface-glass: rgb(18 26 43 / 92%);
+  --tooltip-bg: #e2e8f0;
+  --tooltip-text: #0f172a;
+
+  --border: #263248;
+  --border-subtle: #1f2a3e;
+  --input-border: #334155;
+  --border-hover: #4b5b73;
+
+  --text: #e2e8f0;
+  --text-strong: #f1f5f9;
+  --text-2: #cbd5e1;
+  --text-3: #b6c2d2;
+  --muted: #94a3b8;
+  --faint: #6b7a90;
+  --text-on-brand: #ffffff;
+
+  --brand: #0f766e;
+  --brand-dark: #0d5f59;
+  --brand-text: #5eead4;
+  --brand-soft: #0f2f2d;
+  --brand-soft-2: #0e2725;
+  --brand-border: #155e57;
+  --brand-ring: #134e4a;
+  --brand-glow: rgb(45 212 191 / 22%);
+  --focus-ring: rgb(45 212 191 / 35%);
+
+  --link: #7cb3ff;
+  --link-border: #1e4fa8;
+  --info-bg: #0f1d36;
+  --info-border: #1e3a6e;
+  --info-text: #bfdbfe;
+  --accent-bg: #1e1b4b;
+  --accent-text: #c7d2fe;
+
+  --success-bg: #0b2a20;
+  --success-border: #14532d;
+  --success-text: #6ee7b7;
+  --success-chip-bg: #10301f;
+  --success-chip-text: #86efac;
+  --success-strong: #4ade80;
+  --dot-ok: #22c55e;
+
+  --warn-bg: #2a2010;
+  --warn-border: #7a5a12;
+  --warn-text: #fcd34d;
+  --warn-strong: #fbbf24;
+  --warn-chip-bg: #3a2c0c;
+  --dot-warn: #fbbf24;
+
+  --caution-bg: #2b1a0e;
+  --caution-border: #7c3a12;
+  --caution-text: #fdba74;
+  --caution-chip-bg: #3b2210;
+
+  --danger-bg: #2b1215;
+  --danger-border: #6b1d22;
+  --danger-border-strong: #8f2a30;
+  --danger-text: #fca5a5;
+  --danger-strong: #f87171;
+  --danger-chip-bg: #3b1519;
+  --dot-error: #f87171;
+  --danger-fill: #a24f55;
+  --danger-fill-hover: #8f434a;
+  --danger-fill-border: #7f3a40;
+  --danger-muted: #e08a8f;
+  --danger-muted-border: #7a3a3f;
+
+  --heat: #2dd4bf;
+  --data-bar: rgb(45 212 191 / 18%);
+  --chart-text: #94a3b8;
+  --chart-label: #cbd5e1;
+  --chart-grid: #243147;
+  --chart-1: #2dd4bf;
+  --chart-2: #60a5fa;
+  --chart-3: #fbbf24;
+  --chart-4: #4ade80;
+  --chart-5: #c084fc;
+  --chart-6: #f472b6;
+  --chart-7: #22d3ee;
+  --chart-8: #94a3b8;
+  --chart-9: #a3e635;
+  --chart-10: #f87171;
+  --chart-11: #e879f9;
+  --chart-12: #818cf8;
+  --chart-fill: rgba(45, 212, 191, 0.16);
+  --chart-opz-bar: #a78bfa;
+  --chart-opz-line: #fb923c;
+  --chart-plan: #64748b;
+
+  --shadow-sm: 0 4px 14px rgb(0 0 0 / 35%);
+  --shadow-md: 0 12px 28px rgb(0 0 0 / 45%);
+  --shadow-lg: 0 24px 64px rgb(0 0 0 / 55%);
+  --shadow: 0 24px 60px rgb(0 0 0 / 40%);
+  --overlay: rgb(2 6 23 / 70%);
+
+  --pole-gap: #1e293b;
+  --pole-chrome: #475569;
+  --pole-chrome-dark: #94a3b8;
+}

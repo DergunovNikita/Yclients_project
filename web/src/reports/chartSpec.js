@@ -1,25 +1,15 @@
 import { shouldRenderReportDataLabel } from '../dashboardRequestState.js';
 
-export const SERIES_PALETTE = [
-  '#0f766e',
-  '#2563eb',
-  '#b45309',
-  '#16a34a',
-  '#9333ea',
-  '#db2777',
-  '#0891b2',
-  '#64748b',
-  '#4d7c0f',
-  '#dc2626',
-  '#a21caf',
-  '#4338ca',
-];
+// The curated series colours are the `--chart-1` … `--chart-12` theme tokens (read by chartTheme.js); this
+// module stays free of the DOM so Node tests can import it, and takes the palette as an argument.
+export const SERIES_PALETTE_SIZE = 12;
 
 // Past the palette there is nothing curated left to pick, so the hue simply keeps
 // rotating. The palette is sized so year-over-year never gets there: it plots one
 // series per year of history, which reaches twelve only in 2029.
 const GENERATED_SATURATION = 62;
 const GENERATED_LIGHTNESS = 38;
+const GENERATED_LIGHTNESS_DARK = 62;
 
 function seriesIndex(index) {
   return Number.isInteger(index) && index >= 0 ? index : 0;
@@ -29,10 +19,16 @@ function generatedHue(index) {
   return (index * 137) % 360;
 }
 
-export function chartSeriesColor(index) {
+/**
+ * Colour of series `index`: the themed palette entry, then generated hues once it runs out.
+ *
+ * `palette` is the list of colours read from the theme tokens; without one (tests, no DOM) every colour is generated.
+ */
+export function chartSeriesColor(index, palette = [], dark = false) {
   const position = seriesIndex(index);
-  if (position < SERIES_PALETTE.length) return SERIES_PALETTE[position];
-  return `hsl(${generatedHue(position)}, ${GENERATED_SATURATION}%, ${GENERATED_LIGHTNESS}%)`;
+  if (position < palette.length && palette[position]) return palette[position];
+  const lightness = dark ? GENERATED_LIGHTNESS_DARK : GENERATED_LIGHTNESS;
+  return `hsl(${generatedHue(position)}, ${GENERATED_SATURATION}%, ${lightness}%)`;
 }
 
 /** The same colour, faded: how the comparison window is drawn next to the current one. */
@@ -179,4 +175,21 @@ export function withComparisonDatasets(spec, comparisonChart, compareLabel = '')
     }];
   });
   return shadows.length ? { ...spec, datasets: [...spec.datasets, ...shadows] } : spec;
+}
+
+function isChartNumber(value) {
+  return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
+}
+
+/**
+ * Why a chart has nothing to draw, or null when it has something.
+ *
+ * 'noData': no labels or no numeric value at all; 'allZero': numbers exist but every one is 0.
+ * Comparison series count like any other: a zero current window next to a real previous one is a chart worth drawing.
+ */
+export function chartEmptyState(labels, datasets) {
+  if (!(labels || []).length) return 'noData';
+  const values = (datasets || []).flatMap((dataset) => dataset?.data || []).filter(isChartNumber);
+  if (!values.length) return 'noData';
+  return values.every((value) => Number(value) === 0) ? 'allZero' : null;
 }

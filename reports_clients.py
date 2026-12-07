@@ -710,9 +710,14 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
 
     base = req.base
     base['cards'] = [
-        card('Ушедших клиентов', churned_total, NUMBER_FORMAT),
-        card('Доля от клиентов периода', percent(churned_total, share_base_clients), PERCENT_FORMAT),
-        card('Ежемесячная выручка под риском', monthly_at_risk, MONEY_FORMAT),
+        card('Ушедших клиентов', churned_total, NUMBER_FORMAT, lower_is_better=True),
+        card(
+            'Доля от клиентов периода',
+            percent(churned_total, share_base_clients),
+            PERCENT_FORMAT,
+            lower_is_better=True,
+        ),
+        card('Ежемесячная выручка под риском', monthly_at_risk, MONEY_FORMAT, lower_is_better=True),
     ]
     base['charts'] = [
         chart(
@@ -736,6 +741,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
             month_rows,
             row_key='month',
             x_kind='time',
+            lower_is_better=('clients', 'revenue'),
         ),
         table(
             'churn_by_staff',
@@ -749,6 +755,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
             ],
             staff_rows,
             row_key='staff_key',
+            lower_is_better=('clients', 'clients_pct', 'revenue'),
         ),
     ]
     base['notes'].append({

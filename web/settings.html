@@ -3,6 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)" />
+  <script src="/theme-init.js"></script>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/src/theme.css" />
+  <link rel="stylesheet" href="/src/themeSwitcher.css" />
   <title>Настройки — Salon Analytics</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -17,6 +23,7 @@
     </div>
     <div class="admin-topbar__nav">
       <div class="auth-lang" id="lang-switcher"></div>
+      <div class="theme-switcher" id="theme-switcher"></div>
       <a href="/" class="btn btn--ghost" data-i18n="common.toDashboard">Alla dashboard</a>
       <button type="button" class="btn btn--danger btn--sm" id="logout" data-i18n="common.logout">Esci</button>
     </div>

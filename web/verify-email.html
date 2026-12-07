@@ -3,6 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)" />
+  <script src="/theme-init.js"></script>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/src/theme.css" />
+  <link rel="stylesheet" href="/src/themeSwitcher.css" />
   <title>Подтверждаем email — Salon Analytics</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
@@ -32,6 +38,7 @@
         <p class="auth-subhead" data-i18n="verify.subhead">Attendi — stiamo controllando il link ricevuto via email…</p>
 
         <div class="auth-lang" id="lang-switcher"></div>
+        <div class="theme-switcher" id="theme-switcher"></div>
 
         <div class="alert error" id="error" hidden></div>
         <div class="alert success" id="success" hidden></div>
