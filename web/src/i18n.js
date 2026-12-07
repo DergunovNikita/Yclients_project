@@ -1,10 +1,10 @@
 import ru from '../locales/ru.json';
-import en from '../locales/en.json';
-import it from '../locales/it.json';
 
 const LOCALE_KEY = 'app_locale';
-const DEFAULT_LOCALE = 'it';
-const messages = { ru, en, it };
+const DEFAULT_LOCALE = 'ru';
+// Russian only for now: en.json and it.json stay in step (locale-parity test) but are not shipped.
+// To bring them back, import them and add them here; the switcher reappears by itself.
+const messages = { ru };
 export const LOCALES = Object.keys(messages);
 let cachedLocale = null;
 
@@ -40,7 +40,7 @@ export function getLocale() {
 
 /**
  * Translate a dotted key for the active locale.
- * Falls back to Italian, then to the key itself.
+ * Falls back to Russian, then to the key itself.
  */
 export function t(key, params = {}) {
   const locale = getLocale();
@@ -97,10 +97,15 @@ export function userDataLoadErrorMessage() {
 
 /**
  * Mount a <select> language switcher into `container` and wire it to setLocale.
- * Reloads translations in place; no page reload.
+ * Reloads translations in place; no page reload. With a single locale there is nothing to pick:
+ * the container is hidden (an empty box would still take a flex gap) and null is returned.
  */
 export function mountLanguageSwitcher(container, { beforeChange, afterChange } = {}) {
   if (!container) return null;
+  if (LOCALES.length < 2) {
+    container.hidden = true;
+    return null;
+  }
   const existing = container.querySelector('select.lang-switcher');
   if (existing) return existing;
   const select = document.createElement('select');

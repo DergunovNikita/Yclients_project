@@ -3,6 +3,11 @@
 Runtime internationalization for the Vite frontend. Russian (`ru`) is the
 **source of truth**; English (`en`) and Italian (`it`) are translations.
 
+**Only Russian is shipped for now.** `i18n.js` imports `ru.json` alone, so the page is always in Russian
+(a stored `app_locale` of `en`/`it` is ignored) and no language switcher is shown. `en.json` and `it.json`
+are still kept in step with `ru.json` (`tests/locale-parity.test.mjs`); to switch them back on, import them
+in `i18n.js` and add them to `messages` — the switcher reappears by itself once there are two locales.
+
 ## Files
 
 - `ru.json`, `en.json`, `it.json` — translation dictionaries (nested JSON).
@@ -26,8 +31,9 @@ The active locale is persisted in `localStorage` under `app_locale`.
 - `data-i18n-attr="attr:key,attr2:key2"` → sets attributes (e.g. `placeholder:login.emailPlaceholder`).
 
 Call `applyTranslations(root=document)` once on load (and it re-runs automatically on
-`setLocale`). Current HTML uses Italian inline text as the no-JS fallback; `ru.json`
-remains the source of truth for the translation-key set.
+`setLocale`). Current HTML uses Italian inline text as the no-JS fallback (the `<title>`
+tags are Russian: settings, admin and onboarding do not rewrite them); `ru.json` remains the source of
+truth for the translation-key set.
 
 ## Adding a language
 
@@ -41,7 +47,7 @@ remains the source of truth for the translation-key set.
 
 1. Add the key to `ru.json` first, then mirror it into `en.json` and `it.json`.
 2. Reference it via `data-i18n` / `data-i18n-attr` in markup, or `t('key')` in JS.
-3. Missing keys fall back to Italian (`DEFAULT_LOCALE` in `i18n.js`), then to the literal key string.
+3. Missing keys fall back to Russian (`DEFAULT_LOCALE` in `i18n.js`), then to the literal key string.
 
 ## Wired pages
 
@@ -52,5 +58,5 @@ All Vite entrypoints are wired to the runtime i18n module:
 - portal: onboarding, settings and admin.
 
 Each page sets `<html lang>`, applies translations and mounts a language switcher
-where the layout provides one. New entrypoints should follow the same pattern and
+where the layout provides one (hidden while a single locale ships). New entrypoints should follow the same pattern and
 must add every new key to all three dictionaries.

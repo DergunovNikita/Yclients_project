@@ -705,7 +705,7 @@ test('a proxy 404/405 with the bare phrase reads as "service unavailable", not a
     globalThis.fetch = async () => new Response(JSON.stringify({ error: detail, detail }), { status });
     await assert.rejects(auth.authFetch('/dashboard/branches'), (error) => {
       assert.equal(error.status, status);
-      assert.match(error.message, /unavailable/i);
+      assert.match(error.message, /Сервис временно недоступен/);
       return true;
     });
   }
@@ -750,7 +750,7 @@ test('an HTTP error carries the status and server text, and an invalid-email 422
   const emailIssue = { type: 'value_error', loc: ['body', 'email'], msg: 'value is not a valid email address', input: 'a@b' };
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: [emailIssue] }), { status: 422 });
   await assert.rejects(auth.authFetch('/auth/admin/users', { method: 'POST' }), (error) => {
-    assert.match(error.message, /^Invalid email/);
+    assert.match(error.message, /^Некорректный email/);
     assert.equal(error.details.server, 'body.email: value is not a valid email address');
     return true;
   });

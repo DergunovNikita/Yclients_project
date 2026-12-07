@@ -1,37 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-let storedLocale = 'ru';
-globalThis.localStorage = { getItem: () => storedLocale, setItem: (key, value) => { storedLocale = value; } };
+// A stored choice from when English was shipped must not pick a locale that is no longer bundled.
+globalThis.localStorage = { getItem: () => 'en', setItem() {} };
 
-const switcherListeners = [];
 const container = {
+  hidden: false,
+  appended: 0,
   querySelector: () => null,
-  appendChild: () => {},
+  appendChild() { this.appended += 1; },
 };
 globalThis.document = {
   documentElement: { lang: '' },
   title: '',
   querySelectorAll: () => [],
   getElementById: (id) => (id === 'lang-switcher' ? container : null),
-  createElement: () => ({
-    setAttribute() {},
-    appendChild() {},
-    addEventListener: (type, listener) => { if (type === 'change') switcherListeners.push(listener); },
-  }),
+  createElement: () => { throw new Error('no switcher is built while only Russian ships'); },
 };
 
-const { initPage, t } = await import('../src/i18n.js');
+const { LOCALES, initPage, t } = await import('../src/i18n.js');
 
-test('a public auth page gets its language and title, and the title follows a language switch', async () => {
+test('a public auth page is in Russian with its title, and has no language switcher while only Russian ships', () => {
+  assert.deepEqual(LOCALES, ['ru']);
   initPage({ titleKey: 'login.title' });
   assert.equal(document.documentElement.lang, 'ru');
   assert.equal(document.title, `${t('login.title')} — Salon Analytics`);
-  const russianTitle = document.title;
-
-  const select = { value: 'en', disabled: false };
-  await Promise.all(switcherListeners.map((listener) => listener({ target: select })));
-  assert.equal(document.documentElement.lang, 'en');
-  assert.equal(document.title, `${t('login.title')} — Salon Analytics`);
-  assert.notEqual(document.title, russianTitle);
+  assert.equal(t('login.title'), 'Вход');
+  assert.equal(container.appended, 0);
+  assert.equal(container.hidden, true);
 });

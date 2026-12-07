@@ -89,7 +89,8 @@ payment_methods.py  — формы оплаты и месячный ввод Я�
                       `DAILY_ENTRY_FROM` — дата перехода на ввод по дням, `fetch_yandex_pay_daily_entries` — чтение дневных строк
 yandex_pay_daily.py — Яндекс Пэй по дням и администраторам: распределение безнала по сменам, дневной редактор
                       (`/dashboard/payments/yandex_pay_daily`), источник отчёта `yandex_pay_shifts`
-web/                — Vite MPA (dashboard/reports, auth, onboarding, settings, admin, i18n ru/en/it)
+web/                — Vite MPA (dashboard/reports, auth, onboarding, settings, admin, i18n: пока в сборке только ru,
+                      переключателя языка нет; en/it лежат в `web/locales` и держатся в паритете — см. `web/locales/README.md`)
 deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршрутов API — единственный источник), `api-allowlist.conf` (генерируется из неё),
                       `static-headers.conf` (заголовки безопасности статики); site-конфиг с доменом и секретом — в приватной документации
 ```

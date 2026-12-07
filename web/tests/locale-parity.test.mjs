@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-// Mirrors the locale set i18n.js imports (LOCALES = Object.keys({ ru, en, it })).
+// All three files on disk, not only what i18n.js ships (Russian only for now): en/it stay ready to switch back on.
 const LOCALES = ['ru', 'en', 'it'];
 
 function leafKeys(node, prefix = '') {
