@@ -268,3 +268,29 @@ test('one edit re-checks the draft once: change for toggles, input for typed cel
   assert.equal(editEventChecksDraft({ type: 'input', target: {} }), true);
   assert.equal(editEventChecksDraft({ type: 'change', target: {} }), false);
 });
+
+test('the services tab shows the save dock for either of its editors', () => {
+  const base = {
+    activeView: 'serviceManagement',
+    planSettingsDirty: false,
+    planSettingsSaving: false,
+    reviewFactDirty: false,
+    reviewFactSaving: false,
+    opzFactDirty: false,
+    opzFactSaving: false,
+  };
+  assert.deepEqual(editorSaveDockState(base), { visible: false, saving: false });
+  assert.deepEqual(editorSaveDockState({ ...base, serviceManagementDirty: true }), { visible: true, saving: false });
+  assert.deepEqual(
+    editorSaveDockState({ ...base, serviceManagementSaving: true }),
+    { visible: true, saving: true },
+  );
+  assert.deepEqual(
+    editorSaveDockState({ ...base, activeView: 'overview', serviceManagementDirty: true }),
+    { visible: false, saving: false },
+  );
+  assert.deepEqual(
+    editorSaveDockState({ ...base, serviceManagementDirty: true, isDemo: true }),
+    { visible: false, saving: false },
+  );
+});

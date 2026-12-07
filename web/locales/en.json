@@ -344,7 +344,6 @@
     "kpiGroupFilterExtra": "Counted as extra services",
     "unreviewedServicesNotice": "New services without a group: {count}",
     "show": "Show",
-    "confirmDiscardKpiGroups": "There are unsaved changes in KPI groups. Leave without saving?",
     "kpiGroupsConflict": "The KPI groups or their services were just changed by someone else. The data has been reloaded — check it and re-enter your edits.",
     "kpiGroupTitleDuplicate": "An active group with this title already exists",
     "kpiGroupServiceRejected": "This group cannot be assigned to a service of this branch. The data has been reloaded — check it and enter your changes again.",
@@ -399,6 +398,8 @@
     "jumpNavLabel": "Jump to section",
     "jumpPlanBranches": "Branches",
     "jumpPlanStaff": "Staff",
+    "jumpServicesCatalog": "Services",
+    "jumpKpiGroups": "KPI groups",
     "clients": "Clients",
     "revenueByDay": "Revenue by day",
     "appointmentsByDay": "Appointments by day",
@@ -522,7 +523,6 @@
     "unsavedChangesMessage": "Are you sure you want to leave this page? All unsaved changes will be lost",
     "unsavedChangesLeave": "Leave",
     "unsavedChangesStay": "Stay",
-    "confirmDiscardServiceManagement": "There are unsaved service changes. Leave without saving?",
     "servicesCount": "{count} services",
     "noServicesForFilters": "No services for the selected filters",
     "updated": "Updated",
@@ -783,7 +783,7 @@
   },
   "idle": {
     "title": "Are you still there?",
-    "text": "Because of inactivity your session will end in {time}. Unsaved input in plans, reviews, OPZ and Yandex Pay will be kept as a draft.",
+    "text": "Because of inactivity your session will end in {time}. Unsaved input in plans, services and KPI groups, reviews, OPZ and Yandex Pay will be kept as a draft.",
     "continue": "Yes, continue"
   },
   "loader": {

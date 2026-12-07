@@ -302,12 +302,13 @@ export function serviceManagementChanges(current = {}, saved = {}) {
   return { row_changes: rowChanges };
 }
 
-// `groupsDirty`: unsaved edits in the KPI-group panel lock the catalogue (a reload would drop them).
+// Filters stay live while edits are unsaved: changing one asks through the shared guard. `groupsDirty` locks the
+// catalogue rows instead: saving KPI groups reloads the catalogue, so only one editor may hold edits at a time.
 export function serviceManagementControls({ loading, hasData, dirty, groupsDirty = false }) {
   return {
-    filtersDisabled: Boolean(loading || dirty || groupsDirty),
+    filtersDisabled: Boolean(loading),
     editorDisabled: Boolean(loading || groupsDirty),
-    refreshDisabled: Boolean(loading || dirty || groupsDirty),
+    refreshDisabled: Boolean(loading),
     saveDisabled: Boolean(loading || !hasData || !dirty),
     resetDisabled: Boolean(loading || !hasData || !dirty),
   };
@@ -315,10 +316,6 @@ export function serviceManagementControls({ loading, hasData, dirty, groupsDirty
 
 export function serviceManagementLoadAllowed({ loading, dirty, groupsDirty = false }) {
   return !loading && !dirty && !groupsDirty;
-}
-
-export function serviceManagementNavigationAllowed({ mutationPending, activeView }) {
-  return !(mutationPending && activeView === 'serviceManagement');
 }
 
 export function latestServiceManagementTimestamp(...values) {

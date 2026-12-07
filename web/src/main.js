@@ -14,7 +14,7 @@ import {
 // Side-effect only: registers the global responsive tick/legend plugin shared with the
 // report viewer's charts.js — see chartResponsive.js for how/why it applies before layout.
 import './chartResponsive.js';
-import { enhanceSelect, setSelectExclusive } from './customSelect.js';
+import { enhanceSelect, refreshSelect, setSelectExclusive, syncSelectDisabled } from './customSelect.js';
 import { mountJumpNav } from './jumpNav.js';
 import { planBoard } from './planBoard.js';
 import {
@@ -43,6 +43,7 @@ import {
   kpiGroupChanges,
   kpiGroupControls,
   kpiGroupOptions,
+  kpiGroupsDraftCells,
   kpiGroupsProblem,
   normalizeGroupTitle,
   groupTitleProblem,
@@ -50,6 +51,8 @@ import {
   kpiGroupsStateStale,
   planSettingsGroupGone,
   rowCountsAsExtra,
+  serviceDraftRestore,
+  serviceDraftRows,
   sortedGroups,
   validGroupFilter,
 } from './kpiGroups.js';
@@ -63,7 +66,6 @@ import {
   serviceManagementChanges,
   serviceManagementControls,
   serviceManagementLoadAllowed,
-  serviceManagementNavigationAllowed,
   runServiceManagementMutation,
   settleServiceManagementLoad,
   staffRefreshAllowsDataLoad,
@@ -367,6 +369,13 @@ Object.values(filterEls).forEach((filter) => {
   }
 });
 
+// The services filters are single selects: one branch, one category, one group.
+const serviceFilterDropdowns = [
+  [els.serviceFilterBranch, t('dash.allBranches')],
+  [els.serviceFilterCategory, t('dash.allCategories')],
+  [els.serviceFilterGroup, t('dash.kpiGroupFilterAll')],
+].map(([select, placeholder]) => enhanceSelect(select, { placeholder }));
+
 const charts = {
   revenue: null,
   appointments: null,
@@ -406,6 +415,8 @@ let serviceManagementSavedSnapshot = '';
 let serviceManagementDirty = false;
 let serviceManagementLoading = false;
 let serviceManagementMutationPending = false;
+// The filters the rows on screen were loaded for; the controls may already show a choice the guard is asking about.
+let serviceManagementLoadedParams = null;
 let reportsController = null;
 let selectedTenant = null;
 let retryCurrentView = null;
@@ -482,6 +493,7 @@ function finishUnsavedChangesDialog() {
 function hasProtectedDirtyChanges() {
   return (
     (activeView === 'planSettings' && planSettingsDirty)
+    || (activeView === 'serviceManagement' && (serviceManagementDirty || kpiGroupsDirty))
     || Boolean(manualEditors.byView[activeView]?.dirty)
   );
 }
@@ -489,12 +501,17 @@ function hasProtectedDirtyChanges() {
 function protectedSavePending() {
   return (
     (activeView === 'planSettings' && planSettingsSaving)
+    || (activeView === 'serviceManagement' && (serviceManagementMutationPending || kpiGroupsBusy))
     || Boolean(manualEditors.byView[activeView]?.saving)
   );
 }
 
 function discardProtectedChanges() {
   if (activeView === 'planSettings') resetPlanSettingsToSaved();
+  if (activeView === 'serviceManagement') {
+    resetServiceManagementToSaved();
+    resetKpiGroupsToSaved();
+  }
   manualEditors.byView[activeView]?.discard();
 }
 
@@ -557,6 +574,8 @@ function updateFloatingEditorSave() {
     yandexPaySaving: manualEditors.yandex.saving,
     yandexPayMonthlyDirty: manualEditors.monthly.dirty,
     yandexPayMonthlySaving: manualEditors.monthly.saving,
+    serviceManagementDirty: serviceManagementDirty || kpiGroupsDirty,
+    serviceManagementSaving: serviceManagementMutationPending || kpiGroupsBusy,
     isDemo: document.body.classList.contains('demo-mode'),
   });
   els.floatingEditorSave.hidden = !state.visible;
@@ -564,18 +583,13 @@ function updateFloatingEditorSave() {
   if (!state.visible) return;
   els.floatingEditorSaveStatus.textContent = t('dash.unsavedChanges');
   // Rows of one month with the picker already on another: saving then would write the wrong month.
-  els.floatingEditorSaveButton.disabled = state.saving || (activeView === 'planSettings' && planSettingsLoading);
+  els.floatingEditorSaveButton.disabled = state.saving
+    || (activeView === 'planSettings' && planSettingsLoading)
+    || (activeView === 'serviceManagement' && serviceManagementLoading);
   els.floatingEditorSaveButton.textContent = state.saving ? t('common.saving') : t('dash.saveChanges');
 }
 
-async function runDashboardNavigation(action) {
-  if (!serviceManagementNavigationAllowed({
-    mutationPending: serviceManagementMutationPending || kpiGroupsBusy,
-    activeView,
-  })) return false;
-  if (!confirmDiscardServiceManagement()) return false;
-  if (serviceManagementDirty) setServiceManagementDirty(false);
-  if (kpiGroupsDirty) setKpiGroupsDirty(false);
+function runDashboardNavigation(action) {
   return protectedChangesGuard.run(action);
 }
 
@@ -2398,11 +2412,6 @@ function renderPlanSettings(data, { updateSnapshot = true, dirty = false } = {})
   }
 }
 
-function confirmDiscardServiceManagement() {
-  if (serviceManagementDirty && !window.confirm(t('dash.confirmDiscardServiceManagement'))) return false;
-  return !kpiGroupsDirty || window.confirm(t('dash.confirmDiscardKpiGroups'));
-}
-
 function setPlanSettingsLoading(isLoading) {
   planSettingsLoading = isLoading;
   els.planSettingsLoad.disabled = isLoading;
@@ -2518,6 +2527,7 @@ function renderServiceBranchOptions() {
   const options = branchesForPeriod(branchOptions, today, today);
   fillBranchSelect(els.serviceFilterBranch, options);
   els.serviceFilterBranch.value = options.some((branch) => String(branch.id) === selected) ? selected : '';
+  refreshSelect(els.serviceFilterBranch);
 }
 
 function kpiGroupLabels() {
@@ -2551,6 +2561,8 @@ function renderServiceFilterOptions(data) {
   els.serviceFilterGroup.innerHTML = optionsHtml(
     groupFilterOptions(data.groups, kpiGroupLabels()).map((option) => ({ ...option, selected: option.value === selectedGroup })),
   );
+  refreshSelect(els.serviceFilterCategory);
+  refreshSelect(els.serviceFilterGroup);
 }
 
 function renderUnreviewedNotice(data) {
@@ -2636,7 +2648,65 @@ function updateServiceManagementDirtyFromForm() {
   setServiceManagementDirty(JSON.stringify(collectServiceManagementPayload()) !== serviceManagementSavedSnapshot);
 }
 
+const serviceCatalogNoticeAnchor = () => els.serviceCatalogTable;
+const serviceDraftScope = () => serviceManagementLoadedParams || {};
+
+function scheduleServiceManagementDraft() {
+  if (!serviceManagementSavedData || !serviceManagementLoadedParams) return;
+  editorDrafts.schedule('serviceManagement', serviceDraftScope(), () => {
+    const saved = serviceManagementSavedSnapshot ? JSON.parse(serviceManagementSavedSnapshot).rows : [];
+    const rows = serviceDraftRows(collectServiceManagementPayload().rows, saved);
+    return rows.length ? { rows } : null;
+  });
+}
+
+function discardServiceManagementDraft() {
+  editorDrafts.clear('serviceManagement', serviceDraftScope());
+  editorDrafts.hideNotice(serviceCatalogNoticeAnchor());
+}
+
+function resetServiceManagementToSaved() {
+  discardServiceManagementDraft();
+  if (serviceManagementSavedData) renderServiceManagement(structuredClone(serviceManagementSavedData));
+  else setServiceManagementDirty(false);
+}
+
+// Called only after a load from the server: a row comes back only if the server still holds what it was typed over.
+function restoreServiceManagementDraft() {
+  if (kpiGroupsDirty) return;
+  const scope = serviceDraftScope();
+  const stored = editorDrafts.read('serviceManagement', scope);
+  if (!stored) return;
+  const draftRows = Array.isArray(stored.rows) ? stored.rows : [];
+  const saved = JSON.parse(serviceManagementSavedSnapshot).rows;
+  const anchor = serviceCatalogNoticeAnchor();
+  const { apply } = serviceDraftRestore(draftRows, saved);
+  const selects = new Map([...els.serviceCatalogTable.querySelectorAll('.service-group-select')]
+    .map((select) => [`${select.dataset.companyId}:${select.dataset.serviceId}`, select]));
+  let applied = 0;
+  for (const { key, value } of apply) {
+    const option = [...(selects.get(key)?.options || [])].find((entry) => entry.value === value);
+    if (!option || option.disabled) continue;
+    selects.get(key).value = value;
+    applied += 1;
+  }
+  if (!applied) {
+    editorDrafts.clear('serviceManagement', scope);
+    if (draftRows.length) editorDrafts.showNotice(anchor, 'outdated');
+    return;
+  }
+  updateServiceManagementDirtyFromForm();
+  scheduleServiceManagementDraft();
+  editorDrafts.showNotice(anchor, 'restored', {
+    dropped: draftRows.length - applied,
+    onDiscard: resetServiceManagementToSaved,
+  });
+}
+
 function renderServiceManagement(data) {
+  // Whatever was waiting to be written belongs to the table that is about to be redrawn.
+  editorDrafts.cancel('serviceManagement');
+  editorDrafts.hideNotice(serviceCatalogNoticeAnchor());
   serviceManagementData = { rows: [], categories: [], groups: [], unreviewed_count: 0, ...data };
   renderServiceFilterOptions(serviceManagementData);
   renderUnreviewedNotice(serviceManagementData);
@@ -2667,6 +2737,23 @@ function setServiceManagementMutationLoading(isLoading) {
   setServiceManagementLoading(isLoading);
 }
 
+function restoreServiceFilters() {
+  const params = serviceManagementLoadedParams;
+  if (!params) return;
+  els.serviceFilterBranch.value = params.company_id;
+  els.serviceFilterCategory.value = params.category;
+  els.serviceFilterQuery.value = params.q;
+  els.serviceFilterGroup.value = params.kpi_group || '';
+  serviceFilterDropdowns.forEach((dropdown) => dropdown.refresh());
+}
+
+// Every way of asking for another list (a filter, «Обновить», Enter in the search, «Показать») ends up here:
+// unsaved edits are asked about first, and on «stay» the controls go back to what the rows were loaded for.
+async function reloadServiceManagement() {
+  const loaded = await protectedChangesGuard.run(() => loadServiceManagement());
+  if (!loaded) restoreServiceFilters();
+}
+
 function updateServiceManagementControls() {
   const controls = serviceManagementControls({
     loading: serviceManagementLoading,
@@ -2687,9 +2774,11 @@ function updateServiceManagementControls() {
   els.serviceCatalogTable.querySelectorAll('input, select, button').forEach((editor) => {
     editor.disabled = controls.editorDisabled;
   });
+  serviceFilterDropdowns.forEach((dropdown) => syncSelectDisabled(dropdown.select));
   els.serviceManagementSave.disabled = controls.saveDisabled;
   els.serviceManagementReset.disabled = controls.resetDisabled;
   updateKpiGroupControls();
+  updateFloatingEditorSave();
 }
 
 async function loadServiceManagement() {
@@ -2702,13 +2791,16 @@ async function loadServiceManagement() {
   clearError();
   setServiceManagementLoading(true);
   void loadKpiGroups();
+  const params = serviceManagementParams();
   try {
-    const payload = await fetchJson('/dashboard/services', serviceManagementParams(), {
+    const payload = await fetchJson('/dashboard/services', params, {
       retry: () => loadServiceManagement(),
       signal: request.signal,
     });
     if (!request.isCurrent()) return;
     renderServiceManagement(payload.data);
+    serviceManagementLoadedParams = params;
+    restoreServiceManagementDraft();
     markViewLoaded('serviceManagement');
     clearError();
     setLoadedApiState(payload.data, {
@@ -2725,6 +2817,8 @@ async function loadServiceManagement() {
 
 // Someone else changed the groups or the assignments: their state wins, what was typed is not merged in.
 async function reloadAfterKpiConflict(messageKey = 'dash.kpiGroupsConflict') {
+  discardServiceManagementDraft();
+  discardKpiGroupsDraft();
   setServiceManagementDirty(false);
   setKpiGroupsDirty(false);
   await loadServiceManagement();
@@ -2742,21 +2836,20 @@ async function saveServiceManagement() {
     return;
   }
   setApiState(t('dash.apiSaving'), 'warn');
-  await runServiceManagementMutation(
+  const outcome = await runServiceManagementMutation(
     () => patchJson('/dashboard/services', changes),
     {
       setLoading: setServiceManagementMutationLoading,
       onSuccess: (payload) => {
         const currentData = mergeServiceManagementResult(serviceManagementData, current);
         const mergedData = mergeServiceManagementResult(currentData, payload.data);
-        renderServiceManagement(filterServiceManagementResult(mergedData, serviceManagementParams()));
+        renderServiceManagement(filterServiceManagementResult(mergedData, serviceManagementLoadedParams || {}));
+        discardServiceManagementDraft();
         setApiState(t('dash.apiConnected'), 'ok');
       },
       onError: (error) => {
-        if (kpiGroupsStateStale(error)) {
-          void reloadAfterKpiConflict(kpiGroupErrorKey(error) || 'dash.kpiGroupServiceRejected');
-          return;
-        }
+        // Handled after the mutation settles: a reload started from here would find the load still locked.
+        if (kpiGroupsStateStale(error)) return;
         const key = kpiGroupErrorKey(error);
         showError(key ? t(key) : error.message, {
           apiStatus: error.apiStatus,
@@ -2765,6 +2858,9 @@ async function saveServiceManagement() {
       },
     },
   );
+  if (!outcome.ok && kpiGroupsStateStale(outcome.error)) {
+    await reloadAfterKpiConflict(kpiGroupErrorKey(outcome.error) || 'dash.kpiGroupServiceRejected');
+  }
 }
 
 // ---- KPI-group panel ------------------------------------------------------------------------
@@ -2783,6 +2879,8 @@ function showKpiGroupsError(message) {
 }
 
 function renderKpiGroups() {
+  editorDrafts.cancel('kpiGroups');
+  editorDrafts.hideNotice(kpiGroupsNoticeAnchor());
   const groups = kpiGroupsData.groups;
   const editable = kpiGroupsEditable();
   els.kpiGroupsMeta.textContent = t('dash.kpiGroupsCount', { count: groups.length })
@@ -2854,6 +2952,84 @@ function collectKpiGroupsPayload() {
   return { groups };
 }
 
+// The group panel has no per-row lock, so its draft is put back only over the very list it was typed on.
+const kpiGroupsDraftScope = { panel: 'groups' };
+const kpiGroupsNoticeAnchor = () => els.kpiGroupsTable;
+
+function kpiGroupsFormRows() {
+  return [...els.kpiGroupsTable.querySelectorAll('tr[data-group-id]')]
+    .filter((row) => row.querySelector('.kpi-group-title'))
+    .map((row) => ({
+      id: Number(row.dataset.groupId),
+      title: row.querySelector('.kpi-group-title').value,
+      counts_as_extra: row.querySelector('.kpi-group-extra').checked,
+      is_active: row.dataset.active === '1',
+      sort_order: row.querySelector('.kpi-group-order').value,
+    }));
+}
+
+function scheduleKpiGroupsDraft() {
+  if (!kpiGroupsEditable()) return;
+  editorDrafts.schedule('kpiGroups', kpiGroupsDraftScope, () => {
+    const cells = kpiGroupsDraftCells(kpiGroupsFormRows(), kpiGroupsData.groups);
+    return Object.keys(cells).length ? { fingerprint: fingerprint(kpiGroupsSavedSnapshot), cells } : null;
+  });
+}
+
+function discardKpiGroupsDraft() {
+  editorDrafts.clear('kpiGroups', kpiGroupsDraftScope);
+  editorDrafts.hideNotice(kpiGroupsNoticeAnchor());
+}
+
+function resetKpiGroupsToSaved() {
+  discardKpiGroupsDraft();
+  showKpiGroupsError('');
+  renderKpiGroups();
+}
+
+function setKpiGroupRowActive(row, active) {
+  row.dataset.active = active ? '1' : '0';
+  row.classList.toggle('is-archived', !active);
+  row.querySelector('.kpi-group-status').textContent = active ? t('dash.kpiGroupActive') : t('dash.kpiGroupArchived');
+  row.querySelector('.kpi-group-toggle').textContent = active ? t('dash.kpiGroupArchive') : t('dash.kpiGroupRestore');
+}
+
+// Called only after a load from the server rendered the panel.
+function restoreKpiGroupsDraft() {
+  if (!kpiGroupsEditable() || serviceManagementDirty) return;
+  const stored = editorDrafts.read('kpiGroups', kpiGroupsDraftScope);
+  if (!stored) return;
+  const cells = stored.cells && typeof stored.cells === 'object' ? stored.cells : {};
+  if (!Object.keys(cells).length) {
+    editorDrafts.clear('kpiGroups', kpiGroupsDraftScope);
+    return;
+  }
+  const anchor = kpiGroupsNoticeAnchor();
+  if (stored.fingerprint !== fingerprint(kpiGroupsSavedSnapshot)) {
+    editorDrafts.clear('kpiGroups', kpiGroupsDraftScope);
+    editorDrafts.showNotice(anchor, 'outdated');
+    return;
+  }
+  let applied = 0;
+  els.kpiGroupsTable.querySelectorAll('tr[data-group-id]').forEach((row) => {
+    const cell = cells[row.dataset.groupId];
+    const title = row.querySelector('.kpi-group-title');
+    if (!cell || !title) return;
+    title.value = String(cell.title ?? '');
+    row.querySelector('.kpi-group-extra').checked = Boolean(cell.counts_as_extra);
+    row.querySelector('.kpi-group-order').value = String(cell.sort_order ?? '');
+    setKpiGroupRowActive(row, Boolean(cell.is_active));
+    applied += 1;
+  });
+  if (!applied) {
+    editorDrafts.clear('kpiGroups', kpiGroupsDraftScope);
+    return;
+  }
+  updateKpiGroupsDirtyFromForm();
+  scheduleKpiGroupsDraft();
+  editorDrafts.showNotice(anchor, 'restored', { onDiscard: resetKpiGroupsToSaved });
+}
+
 function setKpiGroupsDirty(isDirty) {
   kpiGroupsDirty = isDirty;
   els.kpiGroupsDirty.classList.toggle('visible', isDirty);
@@ -2892,11 +3068,15 @@ async function loadKpiGroups() {
     kpiGroupsData = { groups: sortedGroups(payload.data?.groups || []) };
     showKpiGroupsError('');
   } catch (error) {
-    if (isSupersededRequest(error) || sequence !== kpiGroupsLoadSequence) return;
+    // Same rule as the success path: a failed background re-read must not wipe edits that are still unsaved.
+    if (isSupersededRequest(error) || sequence !== kpiGroupsLoadSequence || kpiGroupsDirty || kpiGroupsBusy) return;
     kpiGroupsData = { groups: [] };
     showKpiGroupsError(error.message || t('dash.kpiGroupsLoadFailed'));
+    renderKpiGroups();
+    return;
   }
   renderKpiGroups();
+  restoreKpiGroupsDraft();
 }
 
 async function runKpiGroupsMutation(mutate) {
@@ -2925,6 +3105,7 @@ async function runKpiGroupsMutation(mutate) {
     return false;
   }
   // Selects, filters and the notice depend on the groups: re-read the catalogue with them.
+  discardKpiGroupsDraft();
   setKpiGroupsDirty(false);
   await loadServiceManagement();
   return true;
@@ -3713,7 +3894,11 @@ document.addEventListener('keydown', (event) => {
 });
 els.floatingEditorSaveButton.addEventListener('click', () => {
   if (activeView === 'planSettings') savePlanSettings();
-  else manualEditors.byView[activeView]?.save();
+  else if (activeView === 'serviceManagement') {
+    // The two editors lock each other, so at most one holds edits.
+    if (kpiGroupsDirty) saveKpiGroups();
+    else saveServiceManagement();
+  } else manualEditors.byView[activeView]?.save();
 });
 els.planSettingsLoad.addEventListener('click', () => reloadPlanSettingsMonth());
 els.planSettingsMonth.addEventListener('change', () => reloadPlanSettingsMonth());
@@ -3726,51 +3911,47 @@ els.planSettingsSave.addEventListener('click', () => savePlanSettings());
     schedulePlanSettingsDraft();
   });
 });
-els.serviceFilterLoad.addEventListener('click', () => loadServiceManagement());
-els.serviceFilterBranch.addEventListener('change', () => loadServiceManagement());
-els.serviceFilterCategory.addEventListener('change', () => loadServiceManagement());
-els.serviceFilterGroup.addEventListener('change', () => loadServiceManagement());
+els.serviceFilterLoad.addEventListener('click', () => reloadServiceManagement());
+els.serviceFilterBranch.addEventListener('change', () => reloadServiceManagement());
+els.serviceFilterCategory.addEventListener('change', () => reloadServiceManagement());
+els.serviceFilterGroup.addEventListener('change', () => reloadServiceManagement());
 els.serviceUnreviewedShow.addEventListener('click', () => {
   // The notice counts the whole backlog, so the list it opens must not stay narrowed by an earlier branch or search.
   els.serviceFilterBranch.value = '';
   els.serviceFilterCategory.value = '';
   els.serviceFilterQuery.value = '';
   els.serviceFilterGroup.value = 'unreviewed';
-  loadServiceManagement();
+  serviceFilterDropdowns.forEach((dropdown) => dropdown.refresh());
+  reloadServiceManagement();
 });
 els.serviceFilterQuery.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') loadServiceManagement();
+  if (event.key === 'Enter') reloadServiceManagement();
 });
 ['input', 'change'].forEach((type) => els.serviceCatalogTable.addEventListener(type, (event) => {
-  if (editEventChecksDraft(event)) updateServiceManagementDirtyFromForm();
+  if (!editEventChecksDraft(event)) return;
+  updateServiceManagementDirtyFromForm();
+  scheduleServiceManagementDraft();
 }));
 els.serviceManagementSave.addEventListener('click', () => saveServiceManagement());
 ['input', 'change'].forEach((type) => els.kpiGroupsTable.addEventListener(type, (event) => {
-  if (editEventChecksDraft(event)) updateKpiGroupsDirtyFromForm();
+  if (!editEventChecksDraft(event)) return;
+  updateKpiGroupsDirtyFromForm();
+  scheduleKpiGroupsDraft();
 }));
 els.kpiGroupsTable.addEventListener('click', (event) => {
   const button = event.target.closest('.kpi-group-toggle');
   if (!button || button.disabled) return;
   const row = button.closest('tr');
-  const active = row.dataset.active !== '1';
-  row.dataset.active = active ? '1' : '0';
-  row.classList.toggle('is-archived', !active);
-  row.querySelector('.kpi-group-status').textContent = active ? t('dash.kpiGroupActive') : t('dash.kpiGroupArchived');
-  button.textContent = active ? t('dash.kpiGroupArchive') : t('dash.kpiGroupRestore');
+  setKpiGroupRowActive(row, row.dataset.active !== '1');
   updateKpiGroupsDirtyFromForm();
+  scheduleKpiGroupsDraft();
 });
 els.kpiGroupAddForm.addEventListener('submit', (event) => addKpiGroup(event));
 els.kpiGroupsSave.addEventListener('click', () => saveKpiGroups());
 els.kpiGroupsReset.addEventListener('click', () => {
-  if (kpiGroupsBusy) return;
-  showKpiGroupsError('');
-  renderKpiGroups();
+  if (!kpiGroupsBusy) resetKpiGroupsToSaved();
 });
-els.serviceManagementReset.addEventListener('click', () => {
-  if (serviceManagementSavedData) {
-    renderServiceManagement(structuredClone(serviceManagementSavedData));
-  }
-});
+els.serviceManagementReset.addEventListener('click', resetServiceManagementToSaved);
 
 function closeCardHints(except = null) {
   document.querySelectorAll('[data-card-hint].is-open').forEach((button) => {
@@ -3858,8 +4039,7 @@ els.profileSettingsLink?.addEventListener('click', async (event) => {
 
 function navigationNeedsGuard() {
   return protectedSavePending()
-    || hasProtectedDirtyChanges()
-    || (activeView === 'serviceManagement' && (serviceManagementDirty || serviceManagementMutationPending || kpiGroupsDirty || kpiGroupsBusy));
+    || hasProtectedDirtyChanges();
 }
 
 window.addEventListener('popstate', async (event) => {

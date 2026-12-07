@@ -10,12 +10,15 @@ import {
   kpiGroupControls,
   kpiGroupErrorKey,
   kpiGroupOptions,
+  kpiGroupsDraftCells,
   kpiGroupsProblem,
   kpiGroupsStateStale,
   normalizeGroupTitle,
   planSettingsGroupGone,
   rowCountsAsExtra,
   selectionValue,
+  serviceDraftRestore,
+  serviceDraftRows,
   validGroupFilter,
 } from '../src/kpiGroups.js';
 
@@ -163,4 +166,58 @@ test('a plan save that hits a group archived in another tab is recognised', () =
   assert.equal(planSettingsGroupGone({ status: 400, message: 'unknown KPI group 12 for company 3' }), true);
   assert.equal(planSettingsGroupGone({ status: 400, message: 'company is not allowed: 3' }), false);
   assert.equal(planSettingsGroupGone({ status: 500, message: 'unknown KPI group 12 for company 3' }), false);
+});
+
+const SAVED_ROWS = [
+  { company_id: 1, service_id: 10, kpi_group_id: null, reviewed: true },
+  { company_id: 1, service_id: 20, kpi_group_id: 5, reviewed: true },
+  { company_id: 1, service_id: 30, kpi_group_id: null, reviewed: false },
+];
+
+test('a service draft keeps only the rows whose choice changed, with what the server held', () => {
+  const current = [
+    { company_id: 1, service_id: 10, kpi_group_id: null, reviewed: true },
+    { company_id: 1, service_id: 20, kpi_group_id: 8, reviewed: true },
+    { company_id: 1, service_id: 30, kpi_group_id: 5, reviewed: true },
+    { company_id: 9, service_id: 99, kpi_group_id: 5, reviewed: true },
+  ];
+  assert.deepEqual(serviceDraftRows(current, SAVED_ROWS), [
+    { key: '1:20', cells: { kpi_group_id: 8, reviewed: true }, previous: { kpi_group_id: 5, reviewed: true } },
+    { key: '1:30', cells: { kpi_group_id: 5, reviewed: true }, previous: { kpi_group_id: null, reviewed: false } },
+  ]);
+  assert.deepEqual(serviceDraftRows(SAVED_ROWS, SAVED_ROWS), []);
+});
+
+test('a service draft row comes back only over the value it was typed on', () => {
+  const draft = [
+    { key: '1:20', cells: { kpi_group_id: 8, reviewed: true }, previous: { kpi_group_id: 5, reviewed: true } },
+    { key: '1:10', cells: { kpi_group_id: 5, reviewed: true }, previous: { kpi_group_id: null, reviewed: true } },
+    { key: '1:30', cells: { kpi_group_id: null, reviewed: true }, previous: { kpi_group_id: null, reviewed: false } },
+    { key: '1:77', cells: { kpi_group_id: 5, reviewed: true }, previous: { kpi_group_id: null, reviewed: true } },
+  ];
+  // Someone moved row 10 to group 8 meanwhile; row 77 is gone from the list.
+  const saved = [{ ...SAVED_ROWS[0], kpi_group_id: 8 }, SAVED_ROWS[1], SAVED_ROWS[2]];
+  assert.deepEqual(serviceDraftRestore(draft, saved), {
+    apply: [{ key: '1:20', value: '8' }, { key: '1:30', value: 'none' }],
+    dropped: 2,
+  });
+});
+
+test('a group draft keeps the raw values of the rows that differ from the loaded list', () => {
+  const form = [
+    { id: 5, title: 'Wax', counts_as_extra: true, is_active: true, sort_order: '1' },
+    { id: 8, title: 'Care+', counts_as_extra: false, is_active: true, sort_order: '2' },
+    { id: 9, title: 'Old', counts_as_extra: true, is_active: true, sort_order: '' },
+    { id: 404, title: 'Ghost', counts_as_extra: true, is_active: true, sort_order: '1' },
+  ];
+  assert.deepEqual(kpiGroupsDraftCells(form, GROUPS), {
+    8: { title: 'Care+', counts_as_extra: false, is_active: true, sort_order: '2' },
+    9: { title: 'Old', counts_as_extra: true, is_active: true, sort_order: '' },
+  });
+  assert.deepEqual(kpiGroupsDraftCells(form.slice(0, 1), GROUPS), {});
+});
+
+test('a group draft ignores spacing the dirty check also ignores', () => {
+  const form = [{ id: 5, title: '  Wax ', counts_as_extra: true, is_active: true, sort_order: '1' }];
+  assert.deepEqual(kpiGroupsDraftCells(form, GROUPS), {});
 });

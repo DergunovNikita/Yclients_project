@@ -30,6 +30,11 @@ export function refreshSelect(selectEl) {
   registry.get(selectEl)?.refresh();
 }
 
+/** Mirror the native select's `disabled` onto the dropdown (it is set from code, e.g. while a list loads). */
+export function syncSelectDisabled(selectEl) {
+  registry.get(selectEl)?.syncDisabled();
+}
+
 function normalizeSearch(value) {
   return String(value || '').trim().toLowerCase();
 }
@@ -166,6 +171,11 @@ class CustomSelect {
     this.refresh();
   }
 
+  syncDisabled() {
+    this.trigger.disabled = this.select.disabled;
+    if (this.select.disabled && this.open) this.close();
+  }
+
   toggle() {
     if (this.open) {
       this.close();
@@ -300,6 +310,7 @@ class CustomSelect {
     this.updateSearchVisibility();
     this.applySearch();
     this.syncFromNative();
+    this.syncDisabled();
   }
 
   choose(value) {

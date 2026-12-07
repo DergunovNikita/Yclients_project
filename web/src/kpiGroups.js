@@ -1,5 +1,6 @@
 // Pure logic of the «Услуги» tab around KPI groups: select options, filters, diffs and who may edit.
 // Kept free of the DOM so the node tests can drive it.
+import { changedRows, decideDraftRestore } from './editorDrafts.js';
 
 export const KPI_GROUP_TITLE_MAX = 60;
 const INT32_MAX = 2147483647;
@@ -112,6 +113,61 @@ export function rowMatchesGroupFilter(row, groups, filter) {
 export function validGroupFilter(filter, groups) {
   if (!filter || [UNREVIEWED_VALUE, NO_GROUP_VALUE, 'extra'].includes(filter)) return filter || '';
   return groupById(groups, Number(filter)) ? filter : '';
+}
+
+// ---- Drafts of unsaved input ------------------------------------------------------------------
+
+export const serviceRowKey = (row) => `${row.company_id}:${row.service_id}`;
+
+const serviceSelection = (row) => ({ kpi_group_id: row.kpi_group_id ?? null, reviewed: row.reviewed !== false });
+
+/**
+ * Catalogue rows worth drafting: those whose choice differs from the saved one. `previous` is what the server held,
+ * so a restore can tell whether someone else changed the row since.
+ */
+export function serviceDraftRows(currentRows = [], savedRows = []) {
+  const saved = new Map(savedRows.map((row) => [serviceRowKey(row), serviceSelection(row)]));
+  return changedRows(currentRows
+    .filter((row) => saved.has(serviceRowKey(row)))
+    .map((row) => {
+      const server = saved.get(serviceRowKey(row));
+      return { key: serviceRowKey(row), cells: serviceSelection(row), server, previous: server };
+    }));
+}
+
+/** `{ apply: [{ key, value }], dropped }`: `value` is the select value to put back. */
+export function serviceDraftRestore(draftRows = [], savedRows = []) {
+  const { apply, dropped } = decideDraftRestore(
+    draftRows,
+    savedRows.map((row) => ({ key: serviceRowKey(row), previous: serviceSelection(row) })),
+  );
+  return { apply: apply.map(({ key, cells }) => ({ key, value: selectionValue(cells) })), dropped };
+}
+
+/**
+ * Group-panel rows worth drafting, as the raw field values typed (`sort_order` is the input's string): the panel has
+ * no per-row lock, so the draft is trusted only against a fingerprint of the whole loaded list.
+ */
+export function kpiGroupsDraftCells(formRows = [], groups = []) {
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const cells = {};
+  for (const row of formRows) {
+    const group = byId.get(row.id);
+    if (!group) continue;
+    // Spacing alone is not an edit: the dirty check compares normalised titles too.
+    if (normalizeGroupTitle(row.title) !== group.title
+      || row.counts_as_extra !== Boolean(group.counts_as_extra)
+      || row.is_active !== Boolean(group.is_active)
+      || row.sort_order !== String(group.sort_order)) {
+      cells[row.id] = {
+        title: row.title,
+        counts_as_extra: row.counts_as_extra,
+        is_active: row.is_active,
+        sort_order: row.sort_order,
+      };
+    }
+  }
+  return cells;
 }
 
 // ---- Group panel -----------------------------------------------------------------------------

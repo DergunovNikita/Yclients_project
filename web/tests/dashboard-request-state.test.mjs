@@ -28,7 +28,6 @@ import {
   serviceManagementChanges,
   serviceManagementControls,
   serviceManagementLoadAllowed,
-  serviceManagementNavigationAllowed,
   settleServiceManagementLoad,
   shouldRenderReportDataLabel,
   mergeServiceManagementResult,
@@ -192,10 +191,11 @@ test('service management controls reflect dirty and loading state', () => {
     saveDisabled: true,
     resetDisabled: true,
   });
+  // Unsaved edits do not lock the filters: changing one goes through the shared guard.
   assert.deepEqual(serviceManagementControls({ loading: false, hasData: true, dirty: true }), {
-    filtersDisabled: true,
+    filtersDisabled: false,
     editorDisabled: false,
-    refreshDisabled: true,
+    refreshDisabled: false,
     saveDisabled: false,
     resetDisabled: false,
   });
@@ -256,21 +256,6 @@ test('an aborted service load releases its loading state', () => {
   assert.equal(request.signal.aborted, true);
   assert.equal(request.isCurrent(), false);
   assert.equal(loading, false);
-});
-
-test('pending service mutations block every SPA navigation path', () => {
-  assert.equal(serviceManagementNavigationAllowed({
-    mutationPending: true,
-    activeView: 'serviceManagement',
-  }), false);
-  assert.equal(serviceManagementNavigationAllowed({
-    mutationPending: false,
-    activeView: 'serviceManagement',
-  }), true);
-  assert.equal(serviceManagementNavigationAllowed({
-    mutationPending: true,
-    activeView: 'overview',
-  }), true);
 });
 
 test('service management displays the latest catalog mutation timestamp', () => {
@@ -348,7 +333,7 @@ test('service management merges the normalized batch result into the loaded rows
 });
 
 test('a group edit locks the catalogue and blocks reloads until it is saved', () => {
-  assert.equal(serviceManagementControls({ loading: false, hasData: true, dirty: false, groupsDirty: true }).filtersDisabled, true);
+  assert.equal(serviceManagementControls({ loading: false, hasData: true, dirty: false, groupsDirty: true }).filtersDisabled, false);
   assert.equal(serviceManagementControls({ loading: false, hasData: true, dirty: false, groupsDirty: true }).editorDisabled, true);
   assert.equal(serviceManagementLoadAllowed({ loading: false, dirty: false, groupsDirty: true }), false);
   assert.equal(serviceManagementLoadAllowed({ loading: false, dirty: false, groupsDirty: false }), true);

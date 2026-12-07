@@ -344,7 +344,6 @@
     "kpiGroupFilterExtra": "Contati come servizi extra",
     "unreviewedServicesNotice": "Nuovi servizi senza gruppo: {count}",
     "show": "Mostra",
-    "confirmDiscardKpiGroups": "Ci sono modifiche non salvate nei gruppi KPI. Uscire senza salvare?",
     "kpiGroupsConflict": "I gruppi KPI o i loro servizi sono stati appena modificati da un altro utente. I dati sono stati aggiornati: controllali e reinserisci le tue modifiche.",
     "kpiGroupTitleDuplicate": "Esiste già un gruppo attivo con questo nome",
     "kpiGroupServiceRejected": "Questo gruppo non può essere assegnato a un servizio di questa filiale. I dati sono stati ricaricati: li controlli e inserisca di nuovo le modifiche.",
@@ -399,6 +398,8 @@
     "jumpNavLabel": "Vai alla sezione",
     "jumpPlanBranches": "Filiali",
     "jumpPlanStaff": "Dipendenti",
+    "jumpServicesCatalog": "Servizi",
+    "jumpKpiGroups": "Gruppi KPI",
     "clients": "Clienti",
     "revenueByDay": "Ricavi per giorno",
     "appointmentsByDay": "Appuntamenti per giorno",
@@ -522,7 +523,6 @@
     "unsavedChangesMessage": "Vuoi davvero lasciare questa pagina? Tutte le modifiche non salvate andranno perse",
     "unsavedChangesLeave": "Esci",
     "unsavedChangesStay": "Rimani",
-    "confirmDiscardServiceManagement": "Ci sono modifiche non salvate nei servizi. Uscire senza salvare?",
     "servicesCount": "{count} servizi",
     "noServicesForFilters": "Nessun servizio per i filtri selezionati",
     "updated": "Aggiornato",
@@ -783,7 +783,7 @@
   },
   "idle": {
     "title": "Sei ancora qui?",
-    "text": "Per inattività la sessione terminerà tra {time}. Le modifiche non salvate in piani, recensioni, OPZ e Yandex Pay verranno conservate come bozza.",
+    "text": "Per inattività la sessione terminerà tra {time}. Le modifiche non salvate in piani, servizi e gruppi KPI, recensioni, OPZ e Yandex Pay verranno conservate come bozza.",
     "continue": "Sì, continua"
   },
   "loader": {

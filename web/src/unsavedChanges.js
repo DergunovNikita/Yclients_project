@@ -40,6 +40,8 @@ export function editorSaveDockState({
   yandexPaySaving = false,
   yandexPayMonthlyDirty = false,
   yandexPayMonthlySaving = false,
+  serviceManagementDirty = false,
+  serviceManagementSaving = false,
   isDemo = false,
 }) {
   const editors = {
@@ -62,6 +64,10 @@ export function editorSaveDockState({
     yandexPayMonthly: {
       dirty: yandexPayMonthlyDirty,
       saving: yandexPayMonthlySaving,
+    },
+    serviceManagement: {
+      dirty: serviceManagementDirty,
+      saving: serviceManagementSaving,
     },
   };
   const editor = editors[activeView];
