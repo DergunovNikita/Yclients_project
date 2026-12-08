@@ -18,19 +18,19 @@ from pathlib import Path
 # Allow ``python scripts/seed_demo.py`` in addition to ``python -m scripts.seed_demo``.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select
 
-import clock  # noqa: E402
-from auth_service import generate_bootstrap_password, hash_password, normalize_email  # noqa: E402
-from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER  # noqa: E402
-from database import init_database  # noqa: E402
-from models import (  # noqa: E402
+import clock
+from auth_service import generate_bootstrap_password, hash_password, normalize_email
+from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
+from database import init_database
+from models import (
     Company,
     PortalAccount,
     PortalBranch,
     PortalUser,
 )
-from seed_fake_data import seed_activity, seed_companies  # noqa: E402
+from seed_fake_data import seed_activity, seed_companies
 
 DEMO_EMAIL = 'demo@portal.local'
 DEMO_SOURCE_TYPE = 'demo'

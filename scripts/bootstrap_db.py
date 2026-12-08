@@ -17,11 +17,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from alembic import command  # noqa: E402
-from alembic.config import Config  # noqa: E402
-from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER  # noqa: E402
-from database import alembic_config_value, init_database, quote_identifier  # noqa: E402
-from models import SYSTEM_SCHEMA, Base  # noqa: E402
+from alembic import command
+from alembic.config import Config
+from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
+from database import alembic_config_value, init_database, quote_identifier
+from models import SYSTEM_SCHEMA, Base
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

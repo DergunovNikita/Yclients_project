@@ -109,7 +109,7 @@ def _is_exact_cors_origin(value: str) -> bool:
         return False
     parsed = urlsplit(value)
     try:
-        parsed.port
+        parsed.port  # noqa: B018 - reading the property is what raises ValueError on a bad port
     except ValueError:
         return False
     return (

@@ -278,7 +278,7 @@ def seed_companies(
             account_id = advance_pk(account_id, negative=negative_ids)
 
         company_good_category_ids: list[int] = []
-        for s_idx, storage_title in enumerate(["Retail", "Care"]):
+        for storage_title in ["Retail", "Care"]:
             company_good_category_ids.append(good_category_id)
             db.add(
                 GoodCategoryCatalog(

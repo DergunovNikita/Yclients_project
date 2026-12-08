@@ -73,7 +73,7 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
         )
         try:
             await req.db.rollback()
-        except Exception as rollback_error:  # noqa: BLE001 - the original failure is what the caller needs
+        except Exception as rollback_error:
             logger.warning('staff_leaderboard rollback failed: %s', type(rollback_error).__name__)
         raise ReportCalculationError('staff leaderboard plan/fact failed') from error
     finally:

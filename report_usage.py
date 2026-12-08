@@ -79,7 +79,7 @@ async def _insert(fields: ReportUsage) -> None:
 async def _write(fields: ReportUsage) -> None:
     try:
         await asyncio.wait_for(_insert(fields), WRITE_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001 - analytics must never surface
+    except Exception as exc:
         # Class name only: driver errors embed the row's parameters.
         logger.warning('report usage event not recorded: %s', type(exc).__name__)
 
@@ -91,7 +91,7 @@ def record_report_usage(fields: ReportUsage) -> None:
         return
     try:
         task = asyncio.get_running_loop().create_task(_write(fields))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning('report usage event not scheduled: %s', type(exc).__name__)
         return
     # The loop keeps only weak references to tasks; without this set a pending write can be collected mid-flight.
@@ -181,7 +181,7 @@ def track_report_usage(
                         period_preset=period_preset,
                     )
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.warning('report usage event not built: %s', type(exc).__name__)
 
 

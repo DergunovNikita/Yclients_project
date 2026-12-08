@@ -218,11 +218,11 @@ def main():
                 ):
                     try:
                         sweep(db)
-                    except Exception as exc:  # noqa: BLE001 - maintenance must never stop sync
+                    except Exception as exc:
                         print(f'⚠ Retention sweep {sweep.__name__} failed: {exc}')
                         try:
                             db.rollback()
-                        except Exception as rollback_exc:  # noqa: BLE001
+                        except Exception as rollback_exc:
                             # The likeliest reason a bulk DELETE failed is a dead connection,
                             # which is also the case where rollback() raises — unguarded, it
                             # would escape this handler, pass the finally below, leave main()
