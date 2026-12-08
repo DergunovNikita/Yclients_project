@@ -215,7 +215,7 @@ test('the pre-filled compare window matches the backend baseline when no preset 
   // its own against `DateRange.previous_period(None)`, and the comparison block uses the
   // window pre-filled here. A month shorter than its predecessor is where a calendar-based
   // rule and this day-based one part ways, so those are the cases worth pinning.
-  // Mirrors tests/test_dashboard_api.py::test_previous_period_steps_back_by_the_presets_own_unit.
+  // Mirrors tests/test_dashboard_overview.py::test_previous_period_steps_back_by_the_presets_own_unit.
   assert.deepEqual(
     defaultComparePeriod('2025-11-01', '2025-11-30'),
     { start: '2025-10-02', end: '2025-10-31' },

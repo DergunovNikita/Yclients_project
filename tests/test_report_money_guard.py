@@ -1,6 +1,6 @@
 """A role without revenue must not get a ruble amount from any report, wherever the amount is hiding.
 
-The shape-only check on an empty database (test_dashboard_api) cannot see a leaked *value*: a note such as
+The shape-only check on an empty database (test_dashboard_reports_registry) cannot see a leaked *value*: a note such as
 "revenue N" or a bare number in a card only exists once there is data. These tests seed payments with amounts
 that are unlikely to be counts and search every numeric and text leaf of the payload for them.
 """

@@ -240,7 +240,7 @@ python scripts/enqueue-sync.py --status                          # текущи�
 Локальные unit/API тесты:
 
 ```bash
-./scripts/check.sh tests/test_sync_parsing.py tests/test_api.py tests/test_dashboard_api.py
+./scripts/check.sh tests/test_sync_parsing.py tests/test_api.py tests/test_dashboard_overview.py
 ```
 
 Postgres integration tests (they drop the `public` and `system` schemas, so the database must be local, end with `_test`
