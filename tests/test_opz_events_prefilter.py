@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import literal, select
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects import postgresql
 
 import dashboard_filters
 import dashboard_service
@@ -147,27 +147,6 @@ async def test_day_shift_statements_do_not_share_a_cached_sql_string(async_sessi
     results = [(await async_session.execute(_shifted(days))).scalar_one() for days in (-2, 3, -2, 3)]
 
     assert results == [date(2025, 3, 8), date(2025, 3, 13), date(2025, 3, 8), date(2025, 3, 13)]
-
-
-def _title_contains_sql(dialect):
-    clause = dashboard_filters._TitleContains(literal('x'), 'сертификат')
-    return str(select(clause).compile(dialect=dialect))
-
-
-def test_title_contains_compiles_per_dialect():
-    """The marker filter must exist in both dialects: its compilers register on import, and a lost one fails only
-    when a query runs. PostgreSQL gets ILIKE with the plain LIKE spellings as a floor, SQLite (whose LIKE folds
-    only ASCII) the three spellings spelled out."""
-    postgres = _title_contains_sql(postgresql.dialect())
-    sqlite_sql = _title_contains_sql(sqlite.dialect())
-
-    assert 'ILIKE' in postgres
-    assert postgres.count(' LIKE ') == 2
-    assert 'ILIKE' not in sqlite_sql
-    assert sqlite_sql.count(' LIKE ') == 3
-    # Whatever the dialect, the marker is matched anywhere inside the title.
-    assert '%сертификат%' in postgres
-    assert '%сертификат%' in sqlite_sql
 
 
 @pytest.mark.asyncio

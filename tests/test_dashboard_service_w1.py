@@ -178,6 +178,26 @@ async def test_plan_settings_refuse_a_month_after_the_branch_left(async_session)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('end, month', [(date(2025, 8, 15), '2025-08'), (date(2025, 9, 1), '2025-09')])
+async def test_plan_settings_accept_a_month_the_branch_ended_in_or_on_the_first_day_of(async_session, end, month):
+    """A branch whose window ends inside a month, or on its first day, can still be planned for that month.
+
+    Catches the month being judged by its last day or the end day counting as already gone: the tenant would lose the
+    plan of a month the branch still belonged to it for.
+    """
+    await _seed_departed_branch(async_session)
+    (await async_session.get(Company, 2)).reporting_end_date = end
+    await async_session.commit()
+
+    await dashboard_service.save_plan_settings(
+        async_session, month, [{'company_id': 2, 'cosmo_pct': 10}], [],
+        allowed_company_ids=[1, 2], actor_user_id=None, portal_account_id=None,
+    )
+
+    assert {row.company_id for row in (await async_session.execute(select(PlanBranchSetting))).scalars()} == {2}
+
+
+@pytest.mark.asyncio
 async def test_duplicate_plan_rows_are_a_validation_error_not_a_conflict(async_session):
     await _seed_departed_branch(async_session)
     staff_row = {'company_id': 1, 'staff_id': 11, 'staff_category': 'administrator', 'reviews_qty': 3}
