@@ -98,6 +98,38 @@ test('failed service mutation keeps edits retryable and blocks overlapping reloa
   assert.equal(serviceManagementLoadAllowed({ loading, dirty }), false);
 });
 
+test('a successful service mutation reports its result, then releases the loading state', async () => {
+  // Catches a save whose result never reaches the page (rows are not merged) or that leaves the controls locked.
+  const states = [];
+  let seen = null;
+  const outcome = await runServiceManagementMutation(
+    async () => ({ rows: [{ company_id: 1, service_id: 10 }] }),
+    {
+      setLoading: (value) => states.push(value),
+      onSuccess: (result) => { seen = result; },
+      onError: () => assert.fail('a successful mutation must not report an error'),
+    },
+  );
+
+  assert.deepEqual(outcome, { ok: true, result: { rows: [{ company_id: 1, service_id: 10 }] } });
+  assert.deepEqual(seen, outcome.result);
+  assert.deepEqual(states, [true, false]);
+});
+
+test('a load that is no longer current frees the controls but does not finish the newer request', () => {
+  // Catches a late answer ending the request of the load that replaced it.
+  const finished = [];
+  const loading = [];
+  const request = (current) => ({ isCurrent: () => current, finish: () => finished.push(current) });
+
+  settleServiceManagementLoad(request(false), (value) => loading.push(value));
+  assert.deepEqual(finished, []);
+  settleServiceManagementLoad(request(true), (value) => loading.push(value));
+
+  assert.deepEqual(finished, [true]);
+  assert.deepEqual(loading, [false, false]);
+});
+
 test('an aborted service load releases its loading state', () => {
   const scope = createLatestRequestScope();
   const request = scope.start();
@@ -183,6 +215,17 @@ test('service management merges the normalized batch result into the loaded rows
   // one row left the unreviewed pool; the notice counts every branch, so it is decremented, not recounted
   assert.equal(merged.unreviewed_count, 6);
   assert.equal(mergeServiceManagementResult(merged, { rows: merged.rows }).unreviewed_count, 6);
+});
+
+test('a batch result row the loaded page does not have yet is appended, not dropped', () => {
+  // Catches a saved service vanishing from the table when it was filtered out of the loaded page.
+  const data = { rows: [{ company_id: 1, service_id: 10, title: 'Mask', reviewed: true }], unreviewed_count: 3 };
+  const merged = mergeServiceManagementResult(data, {
+    rows: [{ company_id: 2, service_id: 30, title: 'Wax', reviewed: true }],
+  });
+
+  assert.deepEqual(merged.rows.map((row) => `${row.company_id}:${row.service_id}`), ['1:10', '2:30']);
+  assert.equal(merged.unreviewed_count, 3);
 });
 
 test('a group edit locks the catalogue and blocks reloads until it is saved', () => {

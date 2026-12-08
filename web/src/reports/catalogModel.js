@@ -1,4 +1,5 @@
 import { escapeHtml } from '../html.js';
+import { safeLocalStorage } from '../storage.js';
 import { decodePathSegment, migrateFavorites } from './routing.js';
 
 // A copy is shown while the same report reloads, so only the latest few are worth the memory.
@@ -12,8 +13,9 @@ export function rememberReportData(cache, cacheKey, data) {
 
 export const FAVORITES_KEY = 'yclients_reports_favorites';
 
-// `storage` is a parameter so the catalog can be exercised without a browser.
-export function getFavorites(storage = localStorage) {
+// `storage` is a parameter so the catalog can be exercised without a browser. The default goes through `safeLocalStorage`:
+// merely reading `localStorage` throws when the browser blocks site data, and that must read as "no favourites".
+export function getFavorites(storage = safeLocalStorage()) {
   try {
     return new Set(JSON.parse(storage.getItem(FAVORITES_KEY) || '[]'));
   } catch {
@@ -21,7 +23,7 @@ export function getFavorites(storage = localStorage) {
   }
 }
 
-export function saveFavorites(favorites, storage = localStorage) {
+export function saveFavorites(favorites, storage = safeLocalStorage()) {
   try {
     storage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
   } catch {
@@ -30,7 +32,7 @@ export function saveFavorites(favorites, storage = localStorage) {
 }
 
 // Retired ids follow their alias, so a favourite pinned before the catalog was merged keeps its star.
-export function migrateStoredFavorites(reports, storage = localStorage) {
+export function migrateStoredFavorites(reports, storage = safeLocalStorage()) {
   const { favorites, changed } = migrateFavorites([...getFavorites(storage)], reports);
   if (changed) saveFavorites(new Set(favorites), storage);
 }

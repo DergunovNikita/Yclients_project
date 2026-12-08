@@ -382,3 +382,10 @@ test('a refresh keeps the report on screen, a first load has nothing to keep', (
   assert.deepEqual(reportRefreshPresentation(null), { state: 'loading', retainedData: null });
   assert.deepEqual(reportRefreshPresentation(undefined), { state: 'loading', retainedData: null });
 });
+
+test('a one-day comparison window is a valid window', () => {
+  // Catches the inverted-window guard turning `start == end` (a single day) into "still being typed".
+  const day = { compare_enabled: true, compare_start_date: '2025-08-15', compare_end_date: '2025-08-15' };
+
+  assert.deepEqual(reportCompareParams(day), { compare_start_date: '2025-08-15', compare_end_date: '2025-08-15' });
+});

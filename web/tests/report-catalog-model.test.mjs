@@ -131,6 +131,25 @@ test('favorites: stored as a JSON list under one key, read back as a set', () =>
   assert.deepEqual([...getFavorites(storage)], ['a', 'b']);
 });
 
+test('favorites: a browser that throws on touching localStorage reads as no favourites and never breaks the catalog', () => {
+  // Catches the default storage argument reading the global outside the try: the catalog render would then throw.
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new DOMException('site data is blocked', 'SecurityError');
+    },
+  });
+  try {
+    assert.deepEqual([...getFavorites()], []);
+    assert.doesNotThrow(() => saveFavorites(new Set(['peak_load'])));
+    assert.doesNotThrow(() => migrateStoredFavorites(REPORTS));
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
+});
+
 test('favorites: broken JSON reads as no favourites, a failing storage does not throw', () => {
   const storage = new MemoryStorage();
   storage.setItem(FAVORITES_KEY, '{not json');
