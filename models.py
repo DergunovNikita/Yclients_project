@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    MetaData,
     Numeric,
     SmallInteger,
     String,
@@ -19,7 +20,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base
 
-Base = declarative_base()
+# The indexes in `system` were created without the schema in their name (`ix_portal_users_email`); metadata would
+# otherwise call them `ix_system_portal_users_email`. Only `ix`: constraint names must stay what the database has.
+Base = declarative_base(metadata=MetaData(naming_convention={'ix': 'ix_%(table_name)s_%(column_0_name)s'}))
 SYSTEM_SCHEMA = 'system'
 
 # YClients ids are global counters that already passed 2^31, so every id mirrored from
@@ -107,7 +110,7 @@ class ServiceCatalog(Base):
     price_min = Column(Float)
     duration = Column(Integer)
     category_id = Column(Integer)
-    category_title = Column(String, index=True)
+    category_title = Column(String)
     is_active = Column(Boolean, nullable=False, default=True, server_default='true', index=True)
     updated_at = Column(DateTime, nullable=False)
 
@@ -247,7 +250,7 @@ class AccountCatalog(Base):
     company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     account_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
-    type = Column(Integer, index=True)
+    type = Column(Integer)
     comment = Column(Text)
     updated_at = Column(DateTime, nullable=False)
 
@@ -262,7 +265,7 @@ class GoodCategoryCatalog(Base):
     company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     category_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
-    parent_category_id = Column(Integer, index=True)
+    parent_category_id = Column(Integer)
     updated_at = Column(DateTime, nullable=False)
 
     __table_args__ = (
@@ -278,10 +281,10 @@ class GoodCatalog(Base):
     title = Column(String, nullable=False)
     cost = Column(Float)
     actual_cost = Column(Float)
-    barcode = Column(String, index=True)
+    barcode = Column(String)
     unit_short_title = Column(String)
-    category_id = Column(Integer, index=True)
-    last_change_date = Column(DateTime, index=True)
+    category_id = Column(Integer)
+    last_change_date = Column(DateTime)
     updated_at = Column(DateTime, nullable=False)
 
     __table_args__ = (
@@ -849,38 +852,60 @@ class YClientsCredentialCompany(Base):
     company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False)
 
 
+# The first `system` tables were built by create_all, which put the schema in the index name
+# (`ix_system_sync_runs_status`); every later `system` index was written by a migration without it. Both names exist in
+# the database, so the older ones are declared by hand instead of through `index=True` (the naming convention above
+# produces the shorter form).
 class SyncState(Base):
     __tablename__ = 'sync_state'
-    __table_args__ = {'schema': SYSTEM_SCHEMA}
+    __table_args__ = (
+        Index('ix_system_sync_state_updated_at', 'updated_at'),
+        {'schema': SYSTEM_SCHEMA},
+    )
 
     key = Column(String, primary_key=True)
     value = Column(String)
-    updated_at = Column(DateTime, index=True)
+    updated_at = Column(DateTime)
 
 
 class SyncRun(Base):
     __tablename__ = 'sync_runs'
-    __table_args__ = {'schema': SYSTEM_SCHEMA}
+    __table_args__ = (
+        Index('ix_system_sync_runs_trigger_type', 'trigger_type'),
+        Index('ix_system_sync_runs_mode', 'mode'),
+        Index('ix_system_sync_runs_status', 'status'),
+        Index('ix_system_sync_runs_started_at', 'started_at'),
+        Index('ix_system_sync_runs_finished_at', 'finished_at'),
+        {'schema': SYSTEM_SCHEMA},
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    trigger_type = Column(String, nullable=False, index=True)
-    mode = Column(String, nullable=False, index=True)
-    status = Column(String, nullable=False, index=True)
+    trigger_type = Column(String, nullable=False)
+    mode = Column(String, nullable=False)
+    status = Column(String, nullable=False)
     initiator = Column(String)
-    started_at = Column(DateTime, nullable=False, index=True)
-    finished_at = Column(DateTime, index=True)
+    started_at = Column(DateTime, nullable=False)
+    finished_at = Column(DateTime)
     log_path = Column(String)
     message = Column(Text)
 
 
 class SyncJob(Base):
     __tablename__ = 'sync_jobs'
-    __table_args__ = {'schema': SYSTEM_SCHEMA}
+    __table_args__ = (
+        Index('ix_system_sync_jobs_mode', 'mode'),
+        Index('ix_system_sync_jobs_status', 'status'),
+        Index('ix_system_sync_jobs_requested_at', 'requested_at'),
+        Index('ix_system_sync_jobs_started_at', 'started_at'),
+        Index('ix_system_sync_jobs_finished_at', 'finished_at'),
+        Index('ix_system_sync_jobs_run_id', 'run_id'),
+        {'schema': SYSTEM_SCHEMA},
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    mode = Column(String, nullable=False, index=True)
+    mode = Column(String, nullable=False)
     initiator = Column(String)
-    status = Column(String, nullable=False, index=True)
+    status = Column(String, nullable=False)
     portal_account_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id'), index=True)
     credential_id = Column(
         Integer, ForeignKey(f'{SYSTEM_SCHEMA}.yclients_credentials.id', ondelete='SET NULL'), index=True
@@ -889,10 +914,10 @@ class SyncJob(Base):
     progress_pct = Column(Integer, nullable=False, default=0)
     current_stage = Column(String)
     step_results = Column(JSON)
-    requested_at = Column(DateTime, nullable=False, index=True)
-    started_at = Column(DateTime, index=True)
-    finished_at = Column(DateTime, index=True)
-    run_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.sync_runs.id'), index=True)
+    requested_at = Column(DateTime, nullable=False)
+    started_at = Column(DateTime)
+    finished_at = Column(DateTime)
+    run_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.sync_runs.id'))
     error_message = Column(Text)
 
 
