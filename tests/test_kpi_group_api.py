@@ -574,11 +574,12 @@ async def test_a_new_group_takes_the_next_sort_order_even_next_to_the_ceiling(cl
 
 
 @pytest.mark.asyncio
-async def test_a_group_batch_that_loses_a_concurrent_write_at_commit_is_a_conflict_and_changes_nothing(
+async def test_a_group_batch_that_loses_a_concurrent_write_is_a_conflict_and_changes_nothing(
     client, seeded, monkeypatch
 ):
-    """Only a race can reach this: an integrity error while the batch commits. The page answers a 409 by
-    reloading; a 500 would leave it stuck, and without the rollback the batch's edits would stay in the session."""
+    """Only a race can reach this: an integrity error raised after the edits are staged (here from the audit
+    write, which runs just before the commit). The page answers a 409 by reloading; a 500 would leave it stuck,
+    and without the rollback the batch's edits would stay in the session."""
 
     async def concurrent_write(*args, **kwargs):
         raise IntegrityError('UPDATE kpi_groups', {}, Exception('a concurrent write'))

@@ -70,12 +70,14 @@ def test_the_registry_refuses_a_builder_that_is_not_a_coroutine_function():
 
 
 def test_the_registry_indexes_a_well_formed_table_in_catalog_order():
-    # The control of the refusals below: they hand it the same real definitions, bent one way each.
-    first, second = dashboard_reports.REPORT_DEFINITIONS[:2]
+    # The control of the refusals below: they hand it the same real definitions, bent one way each. The two come
+    # from different groups and go in reversed, so the catalog order (group order, then table order) is exercised.
+    first = dashboard_reports.REPORT_DEFINITIONS[0]
+    other = next(d for d in dashboard_reports.REPORT_DEFINITIONS if d.group != first.group)
 
-    registry = dashboard_reports._build_registry((first, second))
+    registry = dashboard_reports._build_registry((other, first))
 
-    assert list(registry) == [first.id, second.id]
+    assert list(registry) == [first.id, other.id]
 
 
 def test_the_registry_refuses_two_reports_with_one_id():

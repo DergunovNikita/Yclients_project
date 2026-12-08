@@ -469,4 +469,5 @@ async def test_opz_facts_of_someone_outside_the_branch_roster_are_zero(async_ses
 
     assert segments == ()
     assert facts == (0.0, 0.0, 0, 0)
-    assert member[0] + member[1] > 0
+    # (after first, after repeat, visits, first visits): the roster member's own seeded events and visits.
+    assert member == (1.0, 1.0, 4, 2)

@@ -1489,8 +1489,15 @@ async def test_a_row_outside_the_selection_or_the_access_refuses_the_whole_batch
 
 @pytest.mark.asyncio
 async def test_saving_no_rows_changes_nothing_and_answers_with_the_editor(client, seeded):
+    """A smoke test of the empty payload: the answer is the editor exactly as a fresh read shows it.
+
+    The early return for an empty batch is an optimisation, so this cannot tell it from the full path; it catches
+    an empty save that answers without the rows, or that writes a row or an audit event on the way.
+    """
+    before = await _get(client)
+
     response = await _save(client, [])
 
     assert response.status_code == 200
-    assert response.json()['data']['rows']
+    assert response.json()['data']['rows'] == before['rows'] != []
     assert await _stored(seeded) == [] and await _audits(seeded) == []

@@ -145,18 +145,14 @@ async def test_a_takeover_cuts_the_old_tenants_credential_link_of_the_moved_bran
 
 
 @pytest.mark.asyncio
-async def test_a_takeover_moves_the_branch_with_its_history_and_does_not_copy_it(prepared):
-    """Catches a takeover that builds a second `Company` (history stays behind, the new tenant starts empty)."""
+async def test_a_takeover_leaves_the_branch_the_owner_did_not_pick_with_its_tenant(prepared):
+    """Catches a takeover that sweeps the tenant's other branches along with the selected one.
+
+    That the selected branch moves with its history, not as a copy, is pinned in `test_data_sources.py`.
+    """
     await _adapter().materialize_branches(prepared, OWNER_TENANT, [101])
     await prepared.commit()
 
-    companies = (await prepared.execute(select(Company).where(Company.external_id == 101))).scalars().all()
-    assert [(company.id, company.portal_account_id) for company in companies] == [(MOVED, OWNER_TENANT)]
-    branch = (await prepared.execute(select(PortalBranch).where(PortalBranch.company_id == MOVED))).scalar_one()
-    assert branch.portal_account_id == OWNER_TENANT
-    assert (await prepared.get(Appointment, 900)).company_id == MOVED
-    assert (await prepared.get(Staff, 500)).company_id == MOVED
-    # The branch the owner did not pick is not touched.
     staying_branch = (
         await prepared.execute(select(PortalBranch).where(PortalBranch.company_id == STAYING))
     ).scalar_one()
@@ -166,7 +162,11 @@ async def test_a_takeover_moves_the_branch_with_its_history_and_does_not_copy_it
 
 @pytest.mark.asyncio
 async def test_a_takeover_wipes_the_moved_branchs_kpi_rows_and_only_those(prepared):
-    """The old tenant's groups mean nothing to the new tenant: its services and percents must start empty."""
+    """An end-state check through the production entry point (`materialize_branches`), not a pin on one call site.
+
+    The old tenant's groups mean nothing to the new tenant: its services and percents must start empty. Each
+    call of `drop_branch_group_rows` is pinned on its own in `test_kpi_group_facts.py` and `test_data_sources.py`.
+    """
     await _adapter().materialize_branches(prepared, OWNER_TENANT, [101])
     await prepared.commit()
 

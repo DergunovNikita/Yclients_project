@@ -14804,6 +14804,10 @@ async def test_manual_fact_service_refuses_a_row_outside_the_selection_without_t
 
 @pytest.mark.asyncio
 async def test_saving_no_manual_fact_rows_writes_nothing_and_returns_the_editor(async_session):
+    """A smoke test of the empty batch: it cannot tell the early return from the full path (that is an optimisation).
+
+    It catches an empty save that drops the editor from its answer or writes a value or an audit event.
+    """
     async_session.add_all([Group(id=1, title='G1'), Company(id=1, title='Salon', group_id=1)])
     await async_session.flush()
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
