@@ -2904,7 +2904,7 @@ async def test_service_staff_rows_are_never_offered_or_given_an_account(auth_db,
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add_all([
         Staff(id=9041, name='Лист ожидания', email='waitlist@example.com', company_id=1, fired=0, bookable=True),
-        Staff(id=9042, name='Администратор Ковалевской', email='desk@example.com', company_id=1, fired=0,
+        Staff(id=9042, name='Администратор Branch A', email='desk@example.com', company_id=1, fired=0,
               bookable=True),
         Staff(id=9043, name='Real Barber', email='real.barber@example.com', position='Барбер', company_id=1, fired=0,
               bookable=True),

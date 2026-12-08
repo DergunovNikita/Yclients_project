@@ -97,19 +97,19 @@ test('a chosen level that the list no longer offers drops out of the selection',
 
 test('the levels chosen in the network survive a narrower scope by their keys, not by their ids', () => {
   const network = levelOptions([
-    barber(1, 141895, 'топбарбер', 'ТОП-барбер'),
-    barber(2, 443000, 'топбарбер', 'ТОП-барбер'),
+    barber(1, 100001, 'топбарбер', 'ТОП-барбер'),
+    barber(2, 100002, 'топбарбер', 'ТОП-барбер'),
     barber(3, 100, 'барбер', 'Барбер'),
   ]);
   const chosen = network.find((option) => option.key === 'топбарбер');
-  assert.equal(chosen.value, '141895,443000');
+  assert.equal(chosen.value, '100001,100002');
 
   const oneBranch = levelOptions([
-    barber(1, 443000, 'топбарбер', 'ТОП-барбер'),
+    barber(1, 100002, 'топбарбер', 'ТОП-барбер'),
     barber(3, 100, 'барбер', 'Барбер'),
   ]);
   // The ids differ in the branch; the selection follows the key and so sends the branch's own id set.
-  assert.deepEqual(levelSelection(oneBranch, [{ key: chosen.key, value: chosen.value }]), ['443000']);
+  assert.deepEqual(levelSelection(oneBranch, [{ key: chosen.key, value: chosen.value }]), ['100002']);
   // A branch without that level falls back to all levels.
   assert.deepEqual(levelSelection(levelOptions([barber(3, 100, 'барбер', 'Барбер'), barber(4, 101, 'барбер', 'Барбер')]),
     [{ key: chosen.key, value: chosen.value }]), []);

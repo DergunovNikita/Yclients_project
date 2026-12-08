@@ -76,7 +76,7 @@ async def link_db(async_session, monkeypatch):
         Staff(id=REAL_ANNA, external_id=REAL_ANNA, name='Anna', position='Администратор', company_id=1),
         Staff(id=REAL_BORIS, external_id=REAL_BORIS, name='Boris', position='Администратор', company_id=1),
         Staff(id=WAITLIST, external_id=WAITLIST, name='Лист ожидания', company_id=1),
-        Staff(id=PLACEHOLDER, external_id=PLACEHOLDER, name='Администратор Ковалевской', company_id=1),
+        Staff(id=PLACEHOLDER, external_id=PLACEHOLDER, name='Администратор Branch A', company_id=1),
         Staff(id=FIRED, external_id=FIRED, name='Gone', position='Администратор', company_id=1, fired=1),
         Staff(id=ANNA_SECOND_BRANCH, external_id=ANNA_SECOND_BRANCH, name='Anna', position='Администратор',
               company_id=2),

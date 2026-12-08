@@ -34,8 +34,8 @@ const lineSpec = (datasets, labels = []) => ({ type: 'line', labels, datasets })
 test('a line with nothing to connect is rendered as bars', () => {
   // granularity=month over a single calendar month: one bucket, one bare marker.
   assert.equal(chartRenderType(lineSpec([
-    { label: 'Выручка', data: [2026206] },
-    { label: 'Записи', data: [526], axis: 'y1' },
+    { label: 'Выручка', data: [2000000] },
+    { label: 'Записи', data: [500], axis: 'y1' },
   ], ['2026-08-01'])), 'bar');
 
   // Each year holding exactly one month draws isolated dots, never a segment.
@@ -50,13 +50,13 @@ test('a line with nothing to connect is rendered as bars', () => {
 
 test('a line with a drawable segment stays a line', () => {
   assert.equal(chartRenderType(lineSpec([
-    { label: 'Выручка', data: [470190, 542790, 243660] },
+    { label: 'Выручка', data: [400000, 500000, 300000] },
   ])), 'line');
 
   // Year-over-year: the opening year starts in August, the current one stops in September.
   assert.equal(chartRenderType(lineSpec([
-    { label: '2018', data: [null, null, null, null, null, null, null, 60170, 369765, 441615, 424510, 649550] },
-    { label: '2026', data: [7248070, 8423880, 9553350, null, null, null, null, null, null, null, null, null] },
+    { label: '2018', data: [null, null, null, null, null, null, null, 60000, 370000, 440000, 420000, 650000] },
+    { label: '2026', data: [7000000, 8000000, 9000000, null, null, null, null, null, null, null, null, null] },
   ])), 'line');
 
   // One series without a segment does not downgrade the whole chart.

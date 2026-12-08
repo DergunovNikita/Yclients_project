@@ -7346,8 +7346,8 @@ async def test_dashboard_staff_selector_hides_portal_owner_and_manager_mirror_ro
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon 1', group_id=1))
     async_session.add_all([
-        Staff(id=10, name='Аполлинария', position='Администратор', company_id=1, fired=0),
-        Staff(id=11, name='Аполлинария', position='branch_admin', company_id=1, fired=0),
+        Staff(id=10, name='Admin A', position='Администратор', company_id=1, fired=0),
+        Staff(id=11, name='Admin A', position='branch_admin', company_id=1, fired=0),
         Staff(id=12, name='Менеджер', position='manager', company_id=1, fired=0),
         Staff(id=13, name='Владелец', position='owner', company_id=1, fired=0),
         Staff(id=14, name='Платформа', position='platform_admin', company_id=1, fired=0),
