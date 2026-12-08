@@ -18,6 +18,10 @@ from models import (
     Transaction,
 )
 
+# The migration (already shipped, so not editable) binds dates and datetimes into raw SQL, which Python 3.12's
+# sqlite3 adapters report as deprecated. The warning names the adapter, not this module: the ini filter cannot match it.
+pytestmark = pytest.mark.filterwarnings('ignore:The default (date|datetime) adapter:DeprecationWarning')
+
 NOW = datetime(2025, 1, 1)
 PRE_TABLES = [
     Group.__table__, Company.__table__, PortalAccount.__table__, ServiceCatalog.__table__,
