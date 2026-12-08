@@ -13,12 +13,25 @@ import {
   setSelectedPortalAccountId,
   USER_ADMIN_ROLES,
 } from './auth.js';
+// The `...With` names are the pure rules from adminPage.js; the same-named functions below bind them to this page's state.
 import {
+  canLinkStaff as canLinkStaffWith,
+  canManageMetricVisibility as canManageMetricVisibilityWith,
+  canManageUsers as canManageUsersWith,
+  canManageYclientsCredentials as canManageYclientsCredentialsWith,
   changedVisibility,
   createModalManager,
   fieldsSnapshot,
+  filterInitialPasswords as filterInitialPasswordsWith,
+  filterUsers as filterUsersWith,
   firstBranchPosition,
+  invitesDeliverable as invitesDeliverableWith,
+  isPlatformAdmin as isPlatformAdminWith,
   roleRank,
+  rolesForEdit as rolesForEditWith,
+  scopedBranches as scopedBranchesWith,
+  selectedPortalAccountId as selectedPortalAccountIdWith,
+  staffLinkLabel as staffLinkLabelWith,
   tenantRequestGuard,
 } from './adminPage.js';
 import { buildCsv } from './adminSecurity.js';
@@ -240,18 +253,11 @@ function showSuccess(message) {
 }
 
 function rolesForEdit(user) {
-  const assignable = adminMeta?.assignable_roles || [];
-  const roles = new Set(assignable);
-  roles.add(user.role);
-  return [...roles];
+  return rolesForEditWith(adminMeta, user);
 }
 
 function scopedBranches() {
-  if (!adminMeta?.company_ids) {
-    return branches;
-  }
-  const allowed = new Set(adminMeta.company_ids);
-  return branches.filter((branch) => allowed.has(branch.id));
+  return scopedBranchesWith(adminMeta, branches);
 }
 
 function renderRoleOptions(selectEl, dropdown, roles) {
@@ -278,19 +284,15 @@ function renderBranchOptions(selectEl, dropdown, selectedIds = [], multiple = tr
 }
 
 function canManageUsers() {
-  if (typeof adminMeta?.can_manage_users === 'boolean') {
-    return adminMeta.can_manage_users;
-  }
-  return ADMIN_ROLES.has(currentUserRole || adminMeta?.role);
+  return canManageUsersWith(adminMeta, currentUserRole, ADMIN_ROLES);
 }
 
-// Only an explicit `false` counts: the server refuses a password-less account itself, this just saves the round trip.
 function invitesDeliverable() {
-  return adminMeta?.invites_deliverable !== false;
+  return invitesDeliverableWith(adminMeta);
 }
 
 function canManageYclientsCredentials() {
-  return (currentUserRole || adminMeta?.role) === 'platform_admin';
+  return canManageYclientsCredentialsWith(adminMeta, currentUserRole);
 }
 
 const MONEY_METRIC_LABELS = {
@@ -301,7 +303,7 @@ const MONEY_METRIC_LABELS = {
 };
 
 function canManageMetricVisibility() {
-  return ['owner', 'platform_admin'].includes(currentUserRole || adminMeta?.role);
+  return canManageMetricVisibilityWith(adminMeta, currentUserRole);
 }
 
 function moneyMetricLabel(metric) {
@@ -310,14 +312,11 @@ function moneyMetricLabel(metric) {
 }
 
 function isPlatformAdmin() {
-  return (currentUserRole || adminMeta?.role) === 'platform_admin';
+  return isPlatformAdminWith(adminMeta, currentUserRole);
 }
 
 function selectedPortalAccountId() {
-  if (isPlatformAdmin()) {
-    return getSelectedPortalAccountId();
-  }
-  return adminMeta?.portal_account_id ? String(adminMeta.portal_account_id) : '';
+  return selectedPortalAccountIdWith(adminMeta, currentUserRole, getSelectedPortalAccountId());
 }
 
 // Lists of the tenant on screen: an answer that arrives after the platform admin switched away is dropped.
@@ -491,12 +490,11 @@ function closeCreateStaffAccountModal() {
 }
 
 function canLinkStaff(user) {
-  return Boolean(user?.is_portal_user && user.manageable && STAFF_ACCOUNT_ROLES.includes(user.role));
+  return canLinkStaffWith(user, STAFF_ACCOUNT_ROLES);
 }
 
 function staffLinkLabel(row) {
-  const title = [row.name, row.position].filter(Boolean).join(' · ');
-  return row.fired ? `${title} (${t('admin.linkStaffFired')})` : title;
+  return staffLinkLabelWith(row, t);
 }
 
 function renderStaffLinks(branchLinks) {
@@ -851,23 +849,7 @@ function renderRowMenu(items) {
 }
 
 function filterUsers(rows, query) {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return rows;
-  return rows.filter((user) => {
-    const haystack = [
-      user.id,
-      user.staff_id,
-      user.email,
-      user.full_name,
-      user.role,
-      user.is_portal_user ? (user.email_verified ? t('admin.confirmed') : t('admin.pending')) : '',
-      branchTitles(user.company_ids),
-    ]
-      .filter((value) => value !== undefined && value !== null && value !== '—')
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(needle);
-  });
+  return filterUsersWith(rows, query, { t, branchTitles });
 }
 
 function renderUsers() {
@@ -906,23 +888,7 @@ function renderUsers() {
 }
 
 function filterInitialPasswords(rows, query) {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return rows;
-  return rows.filter((row) => {
-    const haystack = [
-      row.staff_id,
-      row.user_id,
-      row.email,
-      row.full_name,
-      row.role,
-      row.password_reset_sent_at,
-      branchTitles(row.company_ids),
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(needle);
-  });
+  return filterInitialPasswordsWith(rows, query, { branchTitles });
 }
 
 function resendCell(row) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createTrailingTimer, insideHorizontalScroller, shiftPeriod, stepUnit } from '../src/period.js';
+import { createTrailingTimer, insideHorizontalScroller, periodStepForKey, shiftPeriod, stepUnit } from '../src/period.js';
 
 const at = (value) => new Date(`${value}T00:00:00`);
 // 2026-12-09 is a Wednesday.
@@ -124,4 +124,48 @@ test('a node inside a horizontally scrolling box is detected, a box that fits is
   assert.equal(insideHorizontalScroller(node({}, fits), styleOf), false);
   assert.equal(insideHorizontalScroller(node({}, hiddenOverflow), styleOf), false);
   assert.equal(insideHorizontalScroller(null, styleOf), false);
+});
+
+const press = (over = {}) => ({
+  key: 'ArrowLeft',
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  shiftKey: false,
+  defaultPrevented: false,
+  isComposing: false,
+  repeat: false,
+  ...over,
+});
+const FREE = { inEditable: false, inMonthPicker: false, modalOpen: false, columnMenuOpen: false, inScroller: false };
+
+test('the arrows step the period back and forward', () => {
+  assert.equal(periodStepForKey(press({ key: 'ArrowLeft' }), FREE), -1);
+  assert.equal(periodStepForKey(press({ key: 'ArrowRight' }), FREE), 1);
+});
+
+test('any other key leaves the page alone', () => {
+  for (const key of ['ArrowUp', 'ArrowDown', 'a', 'Enter', 'Home']) {
+    assert.equal(periodStepForKey(press({ key }), FREE), null, key);
+  }
+});
+
+test('a chord, a held key, composition or a handled event is not a step', () => {
+  for (const over of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { altKey: true },
+    { shiftKey: true },
+    { repeat: true },
+    { isComposing: true },
+    { defaultPrevented: true },
+  ]) {
+    assert.equal(periodStepForKey(press(over), FREE), null, JSON.stringify(over));
+  }
+});
+
+test('the arrows belong to a field, the month picker, a dialog, the column menu or a scrolling box when focus is there', () => {
+  for (const state of ['inEditable', 'inMonthPicker', 'modalOpen', 'columnMenuOpen', 'inScroller']) {
+    assert.equal(periodStepForKey(press({ key: 'ArrowRight' }), { ...FREE, [state]: true }), null, state);
+  }
 });

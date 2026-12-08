@@ -5,7 +5,7 @@ import { stubLocaleStorage } from './stub-canvas.mjs';
 
 stubLocaleStorage();
 
-const { tableShading } = await import('../src/reports/ranking.js');
+const { rankingRowsForMetric, tableHasRows, tableShading } = await import('../src/reports/ranking.js');
 const { renderReportData } = await import('../src/reports/renderers/generic.js');
 
 const hour = { key: 'hour', label: 'Час', format: 'text' };
@@ -78,4 +78,29 @@ test('the renderer puts the level on heat cells and on the bar column, not on ot
   assert.match(container.innerHTML, /class="number reports-heat" style="--heat-level:0.5"/);
   assert.match(container.innerHTML, /class="number reports-heat" style="--heat-level:1"/);
   assert.equal((container.innerHTML.match(/reports-heat/g) || []).length, 2);
+});
+
+test('ranking variants switch locally through rows_by_metric', () => {
+  const table = {
+    rows: [{ staff: 'Default' }],
+    ranking: {
+      default_metric: 'pct',
+      rows_by_metric: {
+        qty: [{ staff: 'Quantity' }],
+        pct: [{ staff: 'Percent' }],
+      },
+    },
+  };
+
+  assert.deepEqual(rankingRowsForMetric(table, 'qty'), [{ staff: 'Quantity' }]);
+  assert.deepEqual(rankingRowsForMetric(table, 'pct'), [{ staff: 'Percent' }]);
+  assert.deepEqual(rankingRowsForMetric(table, 'missing'), []);
+});
+
+test('tableHasRows detects data across plain rows and ranking metrics', () => {
+  assert.equal(tableHasRows({ rows: [{ staff: 'A' }] }), true);
+  assert.equal(tableHasRows({ rows: [] }), false);
+  assert.equal(tableHasRows({ rows: [], ranking: { rows_by_metric: { qty: [], pct: [] } } }), false);
+  assert.equal(tableHasRows({ rows: [], ranking: { rows_by_metric: { qty: [], pct: [{ staff: 'A' }] } } }), true);
+  assert.equal(tableHasRows({}), false);
 });

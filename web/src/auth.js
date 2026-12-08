@@ -501,6 +501,25 @@ export function wait(ms) {
   });
 }
 
+// One more try after a 502/503/504 only; any other answer, a wrong password included, is final: repeating it
+// would only count against the login rate limit.
+export async function loginWithRetry(email, password, { fetcher = authFetch, pause = wait } = {}) {
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await fetcher('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+    } catch (error) {
+      lastError = error;
+      if (!isTransientAuthError(error) || attempt === 1) break;
+      await pause(450);
+    }
+  }
+  throw lastError;
+}
+
 export async function revalidateSessionIdentity({ force = false } = {}) {
   if (sessionTransitionStarted || isPublicAuthPage()) return false;
   if (!hasSessionHint()) {

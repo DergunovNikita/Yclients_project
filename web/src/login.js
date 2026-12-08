@@ -2,10 +2,9 @@ import './auth.css';
 import {
   authFetch,
   ensureOnboardingComplete,
-  isTransientAuthError,
+  loginWithRetry,
   safeReturnTo,
   setSelectedPortalAccountId,
-  wait,
 } from './auth.js';
 import { togglePasswordVisibility, withBusyButton } from './formHelpers.js';
 import { initPage } from './i18n.js';
@@ -23,23 +22,6 @@ function loginDestination() {
 }
 
 togglePasswordBtn?.addEventListener('click', () => togglePasswordVisibility(passwordInput, togglePasswordBtn));
-
-async function loginWithRetry(email, password) {
-  let lastError;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      return await authFetch('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-    } catch (error) {
-      lastError = error;
-      if (!isTransientAuthError(error) || attempt === 1) break;
-      await wait(450);
-    }
-  }
-  throw lastError;
-}
 
 // Production runs with public registration off, so the link is a dead end unless the build opts in.
 if (import.meta.env?.VITE_PUBLIC_REGISTRATION === 'true') {

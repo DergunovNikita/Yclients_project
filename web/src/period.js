@@ -44,6 +44,29 @@ export function defaultReportDates(today = branchToday()) {
   };
 }
 
+/** Window an Overview preset button stands for, as local-midnight Dates; an unknown preset is the one day. */
+export function overviewPresetRange(preset, today = branchToday()) {
+  const end = today;
+  const start = new Date(end);
+  if (preset === 'week') {
+    const day = start.getDay() || 7;
+    start.setDate(start.getDate() - day + 1);
+  } else if (preset === 'month') {
+    start.setDate(1);
+  } else if (preset === 'quarter') {
+    start.setMonth(Math.floor(start.getMonth() / 3) * 3, 1);
+  } else if (preset === 'year') {
+    start.setMonth(0, 1);
+  }
+  return { start, end };
+}
+
+/** The `YYYY-MM` before `month` (the month before today when it is empty). */
+export function previousMonthValue(month, today = branchToday()) {
+  const [year, monthNumber] = String(month || monthValue(today)).split('-').map(Number);
+  return monthValue(new Date(year, monthNumber - 2, 1));
+}
+
 /**
  * Window a picked month stands for: its 1st through its last day.
  *
@@ -62,6 +85,13 @@ export function monthRange(value, today = branchToday()) {
     start: inputDateValue(new Date(year, month - 1, 1)),
     end: inputDateValue(running ? today : new Date(year, month, 0)),
   };
+}
+
+/** The window a dashboard filter holds: typed dates, a single day, or a picked month ('' bounds while it is half typed). */
+export function filterPeriod(filter, today = branchToday()) {
+  if (filter.start && filter.end) return { start: filter.start.value, end: filter.end.value };
+  if (filter.day) return { start: filter.day.value, end: filter.day.value };
+  return monthRange(filter.month?.value, today) || { start: '', end: '' };
 }
 
 /**
@@ -265,6 +295,27 @@ export function createTrailingTimer(fn, delay = 350) {
       timer = null;
     },
   };
+}
+
+// The view containers whose ‹ › buttons ←/→ press; any other view has no period to step.
+export const PERIOD_STEP_SCOPES = {
+  overview: '#overview-view',
+  plan: '#plan-view',
+  reports: '#reports-viewer.visible',
+};
+
+/**
+ * Which way a keydown steps the period (-1, +1), or null when the key is not a step.
+ * `state` is what the page measured about where the key landed: in a field (`inEditable`), in the
+ * month picker, under an open dialog or modal, with the column menu open, or inside a box the browser
+ * scrolls sideways on ←/→; any of them keeps the arrows for itself.
+ */
+export function periodStepForKey(event, state) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return null;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
+  if (event.defaultPrevented || event.isComposing || event.repeat) return null;
+  if (state.inEditable || state.inMonthPicker || state.modalOpen || state.columnMenuOpen || state.inScroller) return null;
+  return event.key === 'ArrowLeft' ? -1 : 1;
 }
 
 /**

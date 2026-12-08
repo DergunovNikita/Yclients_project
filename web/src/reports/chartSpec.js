@@ -1,5 +1,3 @@
-import { shouldRenderReportDataLabel } from '../dashboardRequestState.js';
-
 // The curated series colours are the `--chart-1` … `--chart-12` theme tokens (read by chartTheme.js); this
 // module stays free of the DOM so Node tests can import it, and takes the palette as an argument.
 export const SERIES_PALETTE_SIZE = 12;
@@ -35,6 +33,21 @@ export function chartSeriesColor(index, palette = [], dark = false) {
 export function mutedColor(color, alpha = 0.55) {
   if (color.startsWith('#')) return `${color}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
   return color.replace(/^hsl\((.*)\)$/, `hsla($1, ${alpha})`);
+}
+
+export function shouldRenderReportDataLabel(raw) {
+  return raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw));
+}
+
+export function chartTooltipValue(parsed, indexAxis = 'x') {
+  // Arc charts parse to a bare number.
+  if (typeof parsed === 'number') return parsed;
+  if (!parsed || typeof parsed !== 'object') return null;
+  // On a category chart one axis carries the label index rather than the
+  // measurement: vertical charts measure on y, horizontal bars on x. Reading the
+  // wrong one reports the category position (2025 -> 8) as the value.
+  if (indexAxis === 'y') return parsed.x;
+  return parsed.y !== undefined ? parsed.y : parsed.x;
 }
 
 function hasDrawableSegment(data) {

@@ -30,7 +30,6 @@ import {
   registerUnsavedWork,
   requiresLogin,
   setSelectedPortalAccountId,
-  USER_ADMIN_ROLES,
 } from './auth.js';
 import {
   fetchJson as sharedFetchJson,
@@ -59,23 +58,31 @@ import {
   sortedGroups,
   validGroupFilter,
 } from './kpiGroups.js';
+import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } from './dashboardRequestState.js';
+import { reportSearchParams } from './reports/filters.js';
 import {
-  createLatestRequestScope,
   filterServiceManagementResult,
   latestServiceManagementTimestamp,
   mergeServiceManagementResult,
-  reportSearchParams,
-  scopeParams,
+  runServiceManagementMutation,
   serviceManagementChanges,
   serviceManagementControls,
   serviceManagementLoadAllowed,
-  runServiceManagementMutation,
   settleServiceManagementLoad,
-  staffRefreshAllowsDataLoad,
-} from './dashboardRequestState.js';
+} from './serviceManagement.js';
 
 import { escapeHtml } from './html.js';
-import { mergedStaffTable, spansBranches } from './planStaffTable.js';
+import {
+  PLAN_SCOPE_ORDER,
+  planScopeLabel,
+  renderMergedStaffSection,
+  renderPlanBoardSection,
+  renderPlanDiagnostics,
+  renderPlanSection,
+  renderPlanTable,
+  renderSelectedStaffPlanTable,
+  renderStaffWithoutRowsNote,
+} from './planFactHtml.js';
 import { alignedColumnWidths, unionColumnKeys } from './planTableColumns.js';
 import {
   administratorCards,
@@ -98,7 +105,6 @@ import {
   STAFF_PLAN_SETTING_FIELDS_BY_CATEGORY,
   buildPlanSettingsPayload,
   applyPlanSettingsCells,
-  isScheduleAttributionDiagnostic,
   planSettingsInputReader,
   planSettingsTypedCells,
 } from './planSettings.js';
@@ -110,6 +116,8 @@ import {
 } from './planMetricVisibility.js';
 import {
   branchToday,
+  defaultReportDates,
+  filterPeriod,
   inputDateValue,
   monthOfRange,
   monthRange,
@@ -117,6 +125,10 @@ import {
   createTrailingTimer,
   insideHorizontalScroller,
   mountPeriodStep,
+  overviewPresetRange,
+  PERIOD_STEP_SCOPES,
+  periodStepForKey,
+  previousMonthValue,
   shiftPeriod,
   stepUnit,
 } from './period.js';
@@ -133,9 +145,22 @@ import {
   formatNumber,
   formatValue,
 } from './reports/format.js';
-import { canEnterManualFacts, entersManualFactsForSelf } from './manualFactAccess.js';
+import { entersManualFactsForSelf } from './manualFactAccess.js';
 import { canViewBranchPayments } from './branchPaymentsAccess.js';
-import { canEnterYandexPay, defaultYandexPayMode, entersYandexPayForSelf } from './yandexPayAccess.js';
+import { canEnterYandexPay, entersYandexPayForSelf } from './yandexPayAccess.js';
+import {
+  accessibleView,
+  BRANCH_PAYMENT_VIEWS,
+  canAccessView,
+  defaultYandexPayView,
+  hasSettingsAdminAccess,
+  isYandexPayView,
+  MANUAL_FACT_VIEWS,
+  SETTINGS_VIEWS,
+  viewFromLocation,
+  YANDEX_PAY_TAB,
+  YANDEX_PAY_VIEWS,
+} from './viewAccess.js';
 import { formatInputNumber } from './manualFactInput.js';
 import { createManualEditors } from './manualEditors.js';
 import './editorDrafts.css';
@@ -640,72 +665,8 @@ window.addEventListener('portal:session-transition', () => {
   renderPlanColumnPicker();
 });
 
-const SETTINGS_ADMIN_ROLES = new Set(USER_ADMIN_ROLES);
-const SETTINGS_VIEWS = new Set(['planSettings', 'serviceManagement']);
-// Manual facts are not settings: a staff member enters their own value and the branch
-// manager corrects it, so these two tabs follow the server-side scope instead of the role.
-const MANUAL_FACT_VIEWS = new Set(['reviewFacts', 'opzFacts']);
-// Branch-wide money by payment form (the monthly Yandex Pay entry): not a settings tab and not a per-person fact, so
-// it has its own server-side flag (`branch_payments_access`) and not even every manual-fact role has it.
-const BRANCH_PAYMENT_VIEWS = new Set(['yandexPayMonthly']);
-// The daily Yandex Pay entry is per administrator: the server's `yandex_pay_scope` says who enters and for whom.
-const YANDEX_PAY_VIEWS = new Set(['yandexPayFacts']);
-// One «Яндекс Пэй» tab over both editors (by day and the monthly sums before the cutover); a switch inside picks one.
-const YANDEX_PAY_TAB = 'yandexPay';
-const YANDEX_PAY_MODE_VIEWS = { daily: 'yandexPayFacts', monthly: 'yandexPayMonthly' };
-// Hidden by the owner on 22.11.2026 (nobody entered extra OPZ in November): only the interface goes, the editor, its API
-// and the values already entered (they still count in reports) stay.
-const HIDDEN_VIEWS = new Set(['opzFacts']);
-
-function hasSettingsAdminAccess() {
-  if (apiKey && !currentUser) return true;
-  return SETTINGS_ADMIN_ROLES.has(currentUser?.role);
-}
-
-function manualFactAccessOptions() {
-  return { hasApiKey: Boolean(apiKey) };
-}
-
-function hasManualFactAccess() {
-  return canEnterManualFacts(currentUser, manualFactAccessOptions());
-}
-
-function hasBranchPaymentsAccess() {
-  return canViewBranchPayments(currentUser, manualFactAccessOptions());
-}
-
-function hasYandexPayAccess() {
-  return canEnterYandexPay(currentUser, manualFactAccessOptions());
-}
-
-function canAccessView(view) {
-  if (HIDDEN_VIEWS.has(view)) return false;
-  if (view === YANDEX_PAY_TAB) return canAccessView(defaultYandexPayView());
-  if (MANUAL_FACT_VIEWS.has(view)) return hasManualFactAccess();
-  if (YANDEX_PAY_VIEWS.has(view)) return hasYandexPayAccess();
-  if (BRANCH_PAYMENT_VIEWS.has(view)) return hasBranchPaymentsAccess();
-  return !SETTINGS_VIEWS.has(view) || hasSettingsAdminAccess();
-}
-
-function defaultYandexPayView() {
-  const mode = defaultYandexPayMode({
-    daily: canAccessView(YANDEX_PAY_MODE_VIEWS.daily),
-    monthly: canAccessView(YANDEX_PAY_MODE_VIEWS.monthly),
-    today: inputDateValue(branchToday()),
-    dailyFrom: currentUser?.yandex_pay_daily_from || null,
-  });
-  return YANDEX_PAY_MODE_VIEWS[mode];
-}
-
-function isYandexPayView(view) {
-  return Object.values(YANDEX_PAY_MODE_VIEWS).includes(view);
-}
-
-// The tab, or a Yandex Pay editor this person may not open (an old link), lands on the editor they may.
-function accessibleView(view) {
-  if (view === YANDEX_PAY_TAB || (isYandexPayView(view) && !canAccessView(view))) view = defaultYandexPayView();
-  return canAccessView(view) ? view : 'overview';
-}
+// Read on every call: the branch day moves under an open tab, and `today` picks the Yandex Pay editor.
+const accessCtx = () => ({ user: currentUser, hasApiKey: Boolean(apiKey), today: inputDateValue(branchToday()) });
 
 function setViewLinksHidden(view, hidden) {
   els.viewLinks
@@ -716,17 +677,18 @@ function setViewLinksHidden(view, hidden) {
 }
 
 function applyDashboardPermissions() {
-  const hideSettings = !hasSettingsAdminAccess();
+  const ctx = accessCtx();
+  const hideSettings = !hasSettingsAdminAccess(ctx.user, ctx.hasApiKey);
   SETTINGS_VIEWS.forEach((view) => setViewLinksHidden(view, hideSettings));
   els.planSettingsView.hidden = hideSettings;
   els.serviceManagementView.hidden = hideSettings;
-  MANUAL_FACT_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view)));
-  els.reviewFactsView.hidden = !canAccessView('reviewFacts');
-  els.opzFactsView.hidden = !canAccessView('opzFacts');
-  const hideBranchPayments = !hasBranchPaymentsAccess();
+  MANUAL_FACT_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view, ctx)));
+  els.reviewFactsView.hidden = !canAccessView('reviewFacts', ctx);
+  els.opzFactsView.hidden = !canAccessView('opzFacts', ctx);
+  const hideBranchPayments = !canViewBranchPayments(ctx.user, ctx);
   BRANCH_PAYMENT_VIEWS.forEach((view) => setViewLinksHidden(view, hideBranchPayments));
   els.yandexPayMonthlyView.hidden = hideBranchPayments;
-  const hideYandexPay = !hasYandexPayAccess();
+  const hideYandexPay = !canEnterYandexPay(ctx.user, ctx);
   YANDEX_PAY_VIEWS.forEach((view) => setViewLinksHidden(view, hideYandexPay));
   els.yandexPayView.hidden = hideYandexPay;
   setViewLinksHidden(YANDEX_PAY_TAB, hideYandexPay && hideBranchPayments);
@@ -739,14 +701,15 @@ function applyDashboardPermissions() {
 
 // Reporting for yourself leaves nobody to pick from, so the worker filter goes away.
 function applyManualFactSelfScope() {
-  const selfOnly = entersManualFactsForSelf(currentUser, manualFactAccessOptions());
+  const ctx = accessCtx();
+  const selfOnly = entersManualFactsForSelf(ctx.user, ctx);
   [filterEls.reviewFacts, filterEls.opzFacts].forEach((filter) => {
     const label = filter.staff.closest('label');
     if (label) label.hidden = selfOnly;
   });
   els.reviewFactSelfHint.hidden = !selfOnly;
   els.opzFactSelfHint.hidden = !selfOnly;
-  const yandexSelfOnly = entersYandexPayForSelf(currentUser, manualFactAccessOptions());
+  const yandexSelfOnly = entersYandexPayForSelf(ctx.user, ctx);
   const yandexStaffLabel = filterEls.yandexPay.staff.closest('label');
   if (yandexStaffLabel) yandexStaffLabel.hidden = yandexSelfOnly;
   els.yandexPaySelfHint.hidden = !yandexSelfOnly;
@@ -867,10 +830,10 @@ function patchJson(path, body, options = {}) {
 
 function defaultDates(filter) {
   const now = branchToday();
-  const start = new Date(now.getFullYear(), now.getMonth(), 1);
-  filter.end.value = inputDateValue(now);
-  filter.start.value = inputDateValue(start);
-  filter.month.value = monthOfRange(filter.start.value, filter.end.value, now);
+  const { start, end } = defaultReportDates(now);
+  filter.end.value = end;
+  filter.start.value = start;
+  filter.month.value = monthOfRange(start, end, now);
 }
 
 /**
@@ -903,22 +866,6 @@ function limitManualFactPeriods() {
   filterEls.opzFacts.day.max = inputDateValue(branchToday());
   filterEls.yandexPay.day.max = inputDateValue(branchToday());
   filterEls.yandexPayMonthly.month.max = monthValue(branchToday());
-}
-
-function overviewPresetRange(preset) {
-  const end = branchToday();
-  const start = new Date(end);
-  if (preset === 'week') {
-    const day = start.getDay() || 7;
-    start.setDate(start.getDate() - day + 1);
-  } else if (preset === 'month') {
-    start.setDate(1);
-  } else if (preset === 'quarter') {
-    start.setMonth(Math.floor(start.getMonth() / 3) * 3, 1);
-  } else if (preset === 'year') {
-    start.setMonth(0, 1);
-  }
-  return { start, end };
 }
 
 // Which preset the Overview window came from; the backend picks its baseline from it.
@@ -972,11 +919,6 @@ function clearOverviewPeriodChoice() {
 
 function currentMonthValue() {
   return monthValue(branchToday());
-}
-
-function previousMonthValue(month) {
-  const [year, monthNumber] = String(month || currentMonthValue()).split('-').map(Number);
-  return monthValue(new Date(year, monthNumber - 2, 1));
 }
 
 // `levelFilter` is the summary's `level_filter`: under it only a report that can filter by role gets a link, and
@@ -1460,207 +1402,6 @@ function applyPlanMetricVisibility(nextHiddenCodes) {
   updatePlanColumnPickerState();
 }
 
-const PLAN_ROW_TYPES = [
-  ['plan', 'dash.plan'],
-  ['fact', 'dash.fact'],
-  ['remaining', 'dash.remaining'],
-  ['completion_pct', 'dash.completionPct'],
-];
-
-// `cells` (code -> cell) lets a staff table leave a column empty for a row that does not
-// carry it; without it every column reads the group's own metric of that code.
-function renderPlanGroupRows(group, metrics, cells = null, { showBranch = false } = {}) {
-  const cellsByCode = cells || new Map((group.metrics || []).map((cell) => [cell.code, cell]));
-  return PLAN_ROW_TYPES
-    .map(([field, labelKey], index) => `
-      <tr data-plan-row="${field}">
-        ${
-          index === 0
-            ? `<th class="branch-cell" rowspan="${PLAN_ROW_TYPES.length}">${escapeHtml(group.title)}${
-              showBranch && group.company_title
-                ? `<span class="branch-cell-sub">${escapeHtml(group.company_title)}</span>`
-                : ''
-            }</th>`
-            : ''
-        }
-        <td class="row-label">${t(labelKey)}</td>
-        ${metrics
-          .map((metric) => {
-            const cell = cellsByCode.get(metric.code);
-            if (cells && !cell) {
-              return `<td class="number plan-cell-empty" data-metric="${escapeHtml(metric.code)}">—</td>`;
-            }
-            const format = field === 'completion_pct' ? 'percent' : metric.format;
-            const statusClass = field === 'completion_pct'
-              ? ` metric-status ${escapeHtml(cell?.status || 'no-plan')}`
-              : '';
-            return `<td class="number${statusClass}" data-metric="${escapeHtml(metric.code)}">${escapeHtml(formatMetricValue(cell?.[field], format))}</td>`;
-          })
-          .join('')}
-      </tr>
-    `)
-    .join('');
-}
-
-function recordsMarkHtml() {
-  return `<sup class="plan-mark" title="${escapeHtml(t('dash.scopeAdministratorRecordsHint'))}">*</sup>`;
-}
-
-function renderPlanTableShell(metrics, bodyHtml) {
-  return `
-    <div class="table-scroll">
-      <table class="plan-table">
-        <thead>
-          <tr>
-            <th>${t('dash.dimension')}</th>
-            <th>${t('dash.metric')}</th>
-            ${metrics.map((metric) => `<th class="number" data-metric="${escapeHtml(metric.code)}">${escapeHtml(metric.label)}</th>`).join('')}
-          </tr>
-        </thead>
-        <tbody>${bodyHtml}</tbody>
-      </table>
-    </div>
-  `;
-}
-
-function renderPlanTable(groups, metrics) {
-  return renderPlanTableShell(metrics, groups.map((group) => renderPlanGroupRows(group, metrics)).join(''));
-}
-
-function jumpAttrs(key, labelKey) {
-  return `data-jump-target="${key}" data-jump-label="${escapeHtml(t(labelKey))}"`;
-}
-
-function planScopeHintHtml(scope) {
-  const key = PLAN_SCOPE_HINT_KEYS[scope];
-  return key ? `<p class="plan-section-hint">${escapeHtml(t(key))}</p>` : '';
-}
-
-function renderPlanSection(title, groups, metrics, jump = null) {
-  if (!groups.length || !metrics.length) return '';
-  return `
-    <section class="plan-section" ${jump ? jumpAttrs(...jump) : ''}>
-      <div class="plan-section-title">
-        <h3>${escapeHtml(title)}</h3>
-      </div>
-      ${renderPlanTable(groups, metrics)}
-    </section>
-  `;
-}
-
-const PLAN_SCOPE_ORDER = ['personal', 'administrator_records'];
-
-// What the administrator-only scope counts differs from "personal": say it under the title.
-const PLAN_SCOPE_HINT_KEYS = {
-  administrator_records: 'dash.scopeAdministratorRecordsHint',
-};
-
-function planScopeLabel(scope) {
-  const labels = {
-    personal: t('dash.scopePersonal'),
-    administrator_records: t('dash.scopeAdministratorRecords'),
-  };
-  return labels[scope] || labels.personal;
-}
-
-const STAFF_BLOCK_LABEL_KEYS = {
-  barber: 'dash.barbers',
-  administrator: 'dash.administrators',
-  unknown: 'dash.staffUncategorized',
-  network: 'dash.planBoardBranches',
-};
-
-const STAFF_BLOCK_JUMPS = {
-  barber: ['plan-barbers', 'dash.jumpBarbers'],
-  administrator: ['plan-admins', 'dash.jumpAdmins'],
-};
-
-// Barbers and administrators share one table (sub-header rows tell them apart). The administrators' records-credited
-// cells (visits, OPZ, extra services) sit in the same columns; the starred sub-header and the footnote say they are credited differently.
-function renderMergedStaffSection(groups, metricSets, metrics) {
-  const { columns, blocks } = mergedStaffTable({ groups, metrics, metricSets });
-  if (!blocks.length || !columns.length) return '';
-  const showBranch = spansBranches(groups);
-  const staffCount = blocks.reduce((total, block) => total + block.groups.length, 0);
-  const body = blocks
-    .map((block) => {
-      const jump = STAFF_BLOCK_JUMPS[block.category];
-      const label = t(STAFF_BLOCK_LABEL_KEYS[block.category]);
-      const mark = block.hasRecordsCells ? recordsMarkHtml() : '';
-      return `
-        <tr class="plan-subheader">
-          <th colspan="${columns.length + 2}" ${jump ? jumpAttrs(...jump) : ''}>
-            <span class="plan-subheader-label">${escapeHtml(label)}${mark} · ${escapeHtml(t('dash.staffCount', { count: block.groups.length }))}</span>
-          </th>
-        </tr>
-        ${block.groups.map((row) => renderPlanGroupRows(row.group, columns, row.cells, { showBranch })).join('')}
-      `;
-    })
-    .join('');
-  const footnote = blocks.some((block) => block.hasRecordsCells)
-    ? `<p class="plan-footnote">* ${escapeHtml(t('dash.scopeAdministratorRecordsHint'))}</p>`
-    : '';
-  return `
-    <section class="plan-section">
-      <div class="plan-section-title">
-        <h3>${escapeHtml(t('dash.staffTitle'))}</h3>
-        <span class="meta">${escapeHtml(t('dash.staffCount', { count: staffCount }))}</span>
-      </div>
-      ${renderPlanTableShell(columns, body)}
-      ${footnote}
-    </section>
-  `;
-}
-
-function renderSelectedStaffPlanTable(staffPlan) {
-  if (!staffPlan?.metrics?.length) return '';
-  const title = t('dash.staffPlanTitle', {
-    name: staffPlan.title || t('dash.staffFallbackLower'),
-  });
-  const factTitle = t('dash.staffFactTitle', {
-    name: staffPlan.title || t('dash.staffFallbackLower'),
-  });
-  return PLAN_SCOPE_ORDER.map((scope) => {
-    const metrics = staffPlan.metrics.filter(
-      (metric) => (metric.calculation_scope || 'personal') === scope,
-    );
-    if (!metrics.length) return '';
-    return `
-      <section class="plan-section">
-        <div class="plan-section-title">
-          <h3 data-fact-title="${escapeHtml(`${factTitle} · ${planScopeLabel(scope)}`)}">${escapeHtml(`${title} · ${planScopeLabel(scope)}`)}</h3>
-          <span class="meta">${escapeHtml(staffPlan.category_label || '')}</span>
-        </div>
-        ${planScopeHintHtml(scope)}
-        <div class="table-scroll staff-plan-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>KPI</th>
-                <th class="number" data-plan-col="plan">${t('dash.plan')}</th>
-                <th class="number" data-plan-col="fact">${t('dash.fact')}</th>
-                <th class="number" data-plan-col="completion_pct">${t('dash.completionPct')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${metrics.map((metric) => `
-                <tr>
-                  <td>${escapeHtml(metric.label)}</td>
-                  <td class="number" data-plan-col="plan">${escapeHtml(formatMetricValue(metric.plan, metric.format))}</td>
-                  <td class="number" data-plan-col="fact">${escapeHtml(formatMetricValue(metric.fact, metric.format))}</td>
-                  <td class="number metric-status ${escapeHtml(metric.status || 'no-plan')}" data-plan-col="completion_pct">
-                    ${escapeHtml(formatMetricValue(metric.completion_pct, 'percent'))}
-                  </td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    `;
-  }).join('');
-}
-
 function chartValue(value) {
   return Number(value || 0);
 }
@@ -1845,45 +1586,6 @@ function renderPlanInsights(planFact) {
   drawPlanCharts(staffPlanScaleGroups, goodsKpis);
 }
 
-function renderPlanDiagnostics(diagnostics) {
-  if (!diagnostics?.length) return '';
-  return `
-    <div class="plan-diagnostics">
-      ${diagnostics
-        .map((item) => {
-          const scheduleCoverage = isScheduleAttributionDiagnostic(item.code);
-          const details = scheduleCoverage
-            ? [
-                t('dash.diagnosticRequiredPeriod', {
-                  start: item.required_start,
-                  end: item.required_end,
-                }),
-                item.covered_start && item.covered_end
-                  ? t('dash.diagnosticCoveredPeriod', {
-                      start: item.covered_start,
-                      end: item.covered_end,
-                    })
-                  : t('dash.diagnosticNoCoverage'),
-              ]
-            : [
-                t('dash.diagnosticBarbers', { count: formatNumber(item.barber_clients_fact) }),
-                t('dash.diagnosticAdmins', { count: formatNumber(item.administrator_clients_fact) }),
-              ];
-          let message = item.message || t('dash.dataCheck');
-          if (scheduleCoverage) message = t('dash.scheduleCoverageWarning', { branch: item.company_title || '' });
-          else if (item.code === 'admin_barber_clients_mismatch') message = t('dash.adminBarberClientsMismatch');
-          return `
-            <div class="diagnostic warning">
-              <strong>${escapeHtml(message)}</strong>
-              <span>${escapeHtml(details.join(' · '))}</span>
-            </div>
-          `;
-        })
-        .join('')}
-    </div>
-  `;
-}
-
 // The 1st sticky column's width varies by locale/content (e.g. Italian "Dimensione" won't
 // break), so the 2nd column's `left` reads a CSS variable that this keeps in sync with it
 // instead of a hardcoded offset. Both the observer and the initial measurement below share
@@ -2029,61 +1731,6 @@ function setPlanViewMode(mode) {
   if (currentPlanFactPayload) renderCurrentPlanFact();
 }
 
-function formatPlanRule(rule) {
-  return t('dash.planBoardRuleValue', { pct: formatMetricValue(rule, 'percent') });
-}
-
-function renderPlanBoardSection(boardSection, isBranchView) {
-  const title = t(STAFF_BLOCK_LABEL_KEYS[boardSection.key]);
-  const columnTitle = (column) => (column.isTotal && isBranchView ? t('dash.planBoardTotal') : column.title);
-  const columnHeadHtml = (column) => `${escapeHtml(columnTitle(column))}${
-    column.branch ? `<span class="branch-cell-sub">${escapeHtml(column.branch)}</span>` : ''
-  }`;
-  const cellClass = (column, extra = '') => `number${column.isTotal ? ' plan-board-total' : ''}${extra}`;
-  const rows = boardSection.rows
-    .map((row) => `
-      <tr>
-        <th class="board-metric" scope="row">${escapeHtml(row.metric.label)}</th>
-        ${boardSection.showRule
-          ? `<td class="plan-board-rule">${row.rule === null ? '' : escapeHtml(formatPlanRule(row.rule))}</td>`
-          : ''}
-        ${row.values
-          .map((value, index) => {
-            const column = boardSection.columns[index];
-            if (value === null) return `<td class="${cellClass(column, ' plan-cell-empty')}">—</td>`;
-            const mark = row.weighted[index]
-              ? `<sup class="plan-mark" title="${escapeHtml(t('dash.planBoardWeightedNote'))}">*</sup>`
-              : '';
-            return `<td class="${cellClass(column)}">${escapeHtml(formatMetricValue(value, row.metric.format))}${mark}</td>`;
-          })
-          .join('')}
-      </tr>
-    `)
-    .join('');
-  return `
-    <section class="plan-section" data-jump-target="plan-board-${boardSection.key}" data-jump-label="${escapeHtml(title)}">
-      <div class="plan-section-title">
-        <h3>${escapeHtml(title)}</h3>
-      </div>
-      <div class="table-scroll">
-        <table class="plan-table plan-board">
-          <thead>
-            <tr>
-              <th>${t('dash.planBoardMetric')}</th>
-              ${boardSection.showRule ? `<th>${t('dash.planBoardRule')}</th>` : ''}
-              ${boardSection.columns
-                .map((column) => `<th class="${cellClass(column)}">${columnHeadHtml(column)}</th>`)
-                .join('')}
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-      ${boardSection.hasWeighted ? `<p class="plan-footnote">${escapeHtml(t('dash.planBoardWeightedNote'))}</p>` : ''}
-    </section>
-  `;
-}
-
 function renderPlanBoard(planFact) {
   const { sections } = planBoard(planFact);
   if (!sections.length) return `<div class="empty">${t('dash.noPlanForPeriod')}</div>`;
@@ -2174,13 +1821,6 @@ function renderPlanFact(planFact) {
   els.planMeta.textContent = t('dash.planMeta', { scope: scopeText, count: groups.length, period: planPeriodText });
   syncPlanTableStickyOffsets();
   syncPlanSnapshotButton();
-}
-
-// Chosen people with no plan and no visits in the period have no row; name them instead of dropping them silently.
-function renderStaffWithoutRowsNote(people) {
-  if (!people?.length) return '';
-  const names = people.map((person) => person.name || `#${person.staff_id}`).join(', ');
-  return `<p class="plan-footnote">${escapeHtml(t('dash.staffWithoutRows', { names }))}</p>`;
 }
 
 function renderPlanSettingInput(scope, row, field, value = row[field]) {
@@ -3211,13 +2851,6 @@ async function loadBranches() {
   }
 }
 
-function filterPeriod(filter) {
-  if (filter.start && filter.end) return { start: filter.start.value, end: filter.end.value };
-  if (filter.day) return { start: filter.day.value, end: filter.day.value };
-  const range = monthRange(filter.month?.value);
-  return range || { start: '', end: '' };
-}
-
 // A single select (the services catalogue) lists «all» as its empty option; a multiple one shows it as
 // the placeholder when nothing is chosen.
 function allOption(select, label) {
@@ -3418,20 +3051,6 @@ async function loadSyncStatus() {
   }
 }
 
-function viewFromLocation() {
-  let view = 'overview';
-  if (window.location.pathname.replace(/\/+$/, '') === '/reports' || window.location.pathname.startsWith('/reports/')) view = 'reports';
-  else if (window.location.hash === '#plan-fact') view = 'plan';
-  else if (window.location.hash === '#plan-settings') view = 'planSettings';
-  else if (window.location.hash === '#services') view = 'serviceManagement';
-  else if (window.location.hash === '#review-facts') view = 'reviewFacts';
-  else if (window.location.hash === '#opz-facts') view = 'opzFacts';
-  else if (window.location.hash === '#yandex-pay') view = YANDEX_PAY_TAB;
-  else if (window.location.hash === '#yandex-pay-daily') view = 'yandexPayFacts';
-  else if (window.location.hash === '#yandex-pay-monthly') view = 'yandexPayMonthly';
-  return accessibleView(view);
-}
-
 // .tabs scrolls horizontally on narrow screens; scrollIntoView would also move the
 // page vertically, so nudge scrollLeft directly instead.
 function scrollActiveTabIntoView(link) {
@@ -3450,7 +3069,7 @@ function scrollActiveTabIntoView(link) {
 const WIDE_VIEWS = new Set(['plan', 'planSettings', 'reports']);
 
 function setActiveView(view) {
-  view = accessibleView(view);
+  view = accessibleView(view, accessCtx());
   const previousView = activeView;
   if (view !== previousView) cancelPeriodReloads();
   Object.entries(viewRequestScopes).forEach(([requestView, scope]) => {
@@ -3718,7 +3337,7 @@ async function startSession() {
     setSelectedPortalAccountId('');
     applyDashboardPermissions();
   }
-  setActiveView(viewFromLocation());
+  setActiveView(viewFromLocation(window.location, accessCtx()));
   const existingPosition = Number(history.state?.[HISTORY_POSITION_KEY]);
   historyPosition = Number.isFinite(existingPosition) ? existingPosition : 0;
   replaceDashboardHistory({ view: activeView });
@@ -3921,24 +3540,27 @@ let lastPointerTarget = null;
 document.addEventListener('pointerdown', (event) => { lastPointerTarget = event.target; }, true);
 
 // ←/→ click the matching step button, so the keyboard and the mouse share one path.
+const NO_STEP_BLOCKERS = {
+  inEditable: false,
+  inMonthPicker: false,
+  modalOpen: false,
+  columnMenuOpen: false,
+  inScroller: false,
+};
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-  if (event.defaultPrevented || event.isComposing || event.repeat) return;
-  if (event.target instanceof Element
-    && event.target.closest('input, textarea, select, [contenteditable], .custom-select')) return;
-  if (insideMonthPicker(event.target)) return;
-  if (document.querySelector('dialog[open], .idle-modal:not([hidden]), .reauth-modal:not([hidden])')) return;
-  if (!els.planColumnMenu.hidden) return;
+  // Where the key landed costs DOM reads: measure it only for a key that could step at all.
+  if (!periodStepForKey(event, NO_STEP_BLOCKERS)) return;
   if (lastPointerTarget && !lastPointerTarget.isConnected) lastPointerTarget = null;
-  if (insideHorizontalScroller(event.target) || insideHorizontalScroller(lastPointerTarget)) return;
-  const scope = {
-    overview: '#overview-view',
-    plan: '#plan-view',
-    reports: '#reports-viewer.visible',
-  }[activeView];
-  if (!scope) return;
-  const step = event.key === 'ArrowLeft' ? -1 : 1;
+  const step = periodStepForKey(event, {
+    inEditable: event.target instanceof Element
+      && Boolean(event.target.closest('input, textarea, select, [contenteditable], .custom-select')),
+    inMonthPicker: insideMonthPicker(event.target),
+    modalOpen: Boolean(document.querySelector('dialog[open], .idle-modal:not([hidden]), .reauth-modal:not([hidden])')),
+    columnMenuOpen: !els.planColumnMenu.hidden,
+    inScroller: insideHorizontalScroller(event.target) || insideHorizontalScroller(lastPointerTarget),
+  });
+  const scope = PERIOD_STEP_SCOPES[activeView];
+  if (!step || !scope) return;
   const button = document.querySelector(`${scope} [data-period-step="${step}"]`);
   if (!button || button.disabled || button.closest('[hidden]')) return;
   event.preventDefault();
@@ -4088,9 +3710,9 @@ els.viewLinks.forEach((link) => {
     const requested = link.dataset.viewLink;
     if (!requested || !shouldHandleSameTabNavigation(event)) return;
     // The tab opens one of its editors: the URL and history name that editor, not the tab.
-    const view = requested === YANDEX_PAY_TAB ? defaultYandexPayView() : requested;
+    const view = requested === YANDEX_PAY_TAB ? defaultYandexPayView(accessCtx()) : requested;
     event.preventDefault();
-    if (!canAccessView(view)) {
+    if (!canAccessView(view, accessCtx())) {
       await runDashboardNavigation(async () => {
         replaceDashboardHistory({ view: 'overview' }, dashboardPath('overview'));
         setActiveView('overview');
@@ -4174,7 +3796,7 @@ window.addEventListener('popstate', async (event) => {
 
   if (decision.type === 'guardUnknown') {
     const targetUrl = window.location.href;
-    const nextView = viewFromLocation();
+    const nextView = viewFromLocation(window.location, accessCtx());
     replaceDashboardHistory({ view: activeView }, currentHistoryUrl);
     handlingHistoryNavigation = true;
     try {
@@ -4192,7 +3814,7 @@ window.addEventListener('popstate', async (event) => {
 
   if (decision.position !== null) historyPosition = decision.position;
   currentHistoryUrl = window.location.href;
-  const nextView = viewFromLocation();
+  const nextView = viewFromLocation(window.location, accessCtx());
   if (nextView === activeView && nextView !== 'reports') return;
   setActiveView(nextView);
   await ensureStaffForView(nextView);
@@ -4202,7 +3824,7 @@ window.addEventListener('hashchange', async (event) => {
   const taggedPosition = Number(history.state?.[HISTORY_POSITION_KEY]);
   if (Number.isFinite(taggedPosition)) return;
 
-  const nextView = viewFromLocation();
+  const nextView = viewFromLocation(window.location, accessCtx());
   const targetPosition = historyPosition + 1;
   history.replaceState({
     ...(history.state || {}),

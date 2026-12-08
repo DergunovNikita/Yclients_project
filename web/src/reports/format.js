@@ -1,4 +1,4 @@
-import { reportFilterVisibility } from '../dashboardRequestState.js';
+import { reportFilterVisibility } from './filters.js';
 import { intlLocale, t } from '../i18n.js';
 
 export function formatMoney(value) {

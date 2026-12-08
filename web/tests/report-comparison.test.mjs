@@ -18,7 +18,7 @@ const {
   reportDataParams,
   reportFiltersFromParams,
   reportSearchParams,
-} = await import('../src/dashboardRequestState.js');
+} = await import('../src/reports/filters.js');
 
 const money = { key: 'revenue', label: 'Выручка', format: 'money' };
 const share = { key: 'share', label: 'Доля', format: 'percent' };

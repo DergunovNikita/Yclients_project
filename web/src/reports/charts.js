@@ -21,15 +21,16 @@ import {
   axisValueFormat,
   chartEmptyState,
   chartRenderType,
+  chartTooltipValue,
   mutedColor,
   shouldRenderChartDataLabels,
+  shouldRenderReportDataLabel,
   tooltipSeriesLabel,
   withComparisonDatasets,
 } from './chartSpec.js';
 import { chartColor, onChartThemeChange, seriesColor } from '../chartTheme.js';
 import { setChartEmptyState } from '../chartEmpty.js';
 import { t } from '../i18n.js';
-import { chartTooltipValue, shouldRenderReportDataLabel } from '../dashboardRequestState.js';
 // Side-effect only: registers the global responsive tick/legend plugin (Chart.js dedupes
 // the module, so main.js importing it too does not register it twice) — see that file for
 // why it has to be a plugin rather than options set here.
