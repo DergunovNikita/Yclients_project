@@ -42,7 +42,7 @@ test('a financials_hidden field renders as an em dash, never a misleading zero',
 
   // dashboard_routes.py's _hide_summary_financials pops the whole `revenue` key out of the
   // summary payload for a role without the `revenue` money code — the documented manager
-  // default (AGENTS.md, "Недоступный блок убирается, а не показывается с ошибкой"). main.js
+  // default (docs/roles-and-access.md, "Недоступный блок убирается, а не показывается с ошибкой"). main.js
   // then reads e.g. revenue.service_revenue off the resulting `{}`, i.e. undefined. Rendering
   // that as "0 ₽" told that manager the branch made no money, which is false — the number is
   // simply not shown to them. reports/format.js already used "—" for this on the Reports page;

@@ -155,7 +155,7 @@ def test_purge_old_runs_disabled_when_retention_days_not_positive():
 
 def test_purge_old_runs_nulls_the_dangling_sync_job_reference():
     """SyncJobService.finish_job stamps job.run_id once and nothing ever clears it, so every
-    auto-enqueued run (the routine incremental/refresh/full cadence, see AGENTS.md) keeps a
+    auto-enqueued run (the routine incremental/refresh/full cadence, see docs/sync-and-infra.md) keeps a
     sync_jobs row pointing at it forever. sync_jobs.run_id has no ON DELETE, so without nulling
     it first, retention would either violate that FK (real PostgreSQL) or leave a dangling id.
     The job row itself -- status, timings, step_results -- must survive untouched.
@@ -746,7 +746,7 @@ def test_run_sync_job_closes_connections_when_release_lock_raises_after_create_r
 def test_run_sync_job_closes_connections_when_release_lock_raises_at_normal_finish(monkeypatch, tmp_path):
     """Same gap as above, at the far more common site: the final finally block that runs
     after every sync, success or failure. lock_conn sits idle -- unused -- for the run's
-    whole duration, which for `full` mode is hours (see AGENTS.md), so a network
+    whole duration, which for `full` mode is hours (see docs/sync-and-infra.md), so a network
     middlebox dropping an idle connection before release_lock() runs is a realistic way
     to hit this, not just a contrived one.
     """

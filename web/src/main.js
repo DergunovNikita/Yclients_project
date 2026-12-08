@@ -125,7 +125,7 @@ import { insideMonthPicker, mountMonthPicker } from './monthPicker.js';
 import './monthPicker.css';
 import { branchesForPeriod } from './reportingWindow.js';
 // Shared with Reports: a financials_hidden field (e.g. revenue.service_revenue for the manager
-// default, see AGENTS.md) renders as "—" instead of a misleading "0 ₽", and formatDate pins a
+// default, see docs/roles-and-access.md) renders as "—" instead of a misleading "0 ₽", and formatDate pins a
 // date-only string to local midnight so it does not render a day early west of UTC.
 import {
   formatDate,

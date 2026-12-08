@@ -6049,7 +6049,7 @@ async def test_new_vs_returning_report_uses_the_same_baseline_as_the_overview_ca
 
 @pytest.mark.asyncio
 async def test_overview_and_clients_report_bucket_visits_the_same_way(async_session, client):
-    """AGENTS.md makes this a both-paths rule: two implementations, one answer."""
+    """docs/reporting.md makes this a both-paths rule: two implementations, one answer."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
