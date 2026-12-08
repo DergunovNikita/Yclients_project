@@ -5,7 +5,7 @@ globalThis.localStorage = { getItem: () => 'ru' };
 
 const { createManualEditors } = await import('../src/manualEditors.js');
 const { selectedValues } = await import('../src/multiSelect.js');
-const { createUnsavedChangesGuard } = await import('../src/unsavedChanges.js');
+const { createUnsavedChangesGuard, editorIsDirty, editorIsSaving } = await import('../src/unsavedChanges.js');
 const {
   DAILY_BEFORE_START, DAILY_ROWS, DAILY_ROWS_NO_MONEY, MONTHLY_FUTURE, MONTHLY_ROWS, OPZ_ROWS, REVIEW_ROWS, makeEnv,
 } = await import('./helpers/manual-editor-env.mjs');
@@ -15,8 +15,8 @@ function createImpl(env, hostOverrides = {}) {
   let activeView = 'overview';
   let editors;
   const guard = createUnsavedChangesGuard({
-    isDirty: () => Boolean(editors.byView[activeView]?.dirty),
-    isBlocked: () => Boolean(editors.byView[activeView]?.saving),
+    isDirty: () => editorIsDirty(editors.byView, activeView),
+    isBlocked: () => editorIsSaving(editors.byView, activeView),
     confirmLeave: env.host.confirmLeave,
     onDiscard: () => editors.byView[activeView]?.discard(),
   });
@@ -127,6 +127,20 @@ async function open(spec, hostOverrides) {
   await spec.filter(ctx.env).load.dispatch('click');
   return ctx;
 }
+
+test('byView is keyed by the dashboard view names and every editor has the registry shape', () => {
+  // main.js spreads `byView` into the editor registry that feeds the save dock, the leave guard and beforeunload:
+  // a renamed key or a missing member would leave one editor out of all three without any error.
+  const { impl } = page(REVIEW);
+
+  assert.deepEqual(Object.keys(impl.editors.byView).sort(), ['opzFacts', 'reviewFacts', 'yandexPayFacts', 'yandexPayMonthly']);
+  for (const editor of Object.values(impl.editors.byView)) {
+    assert.equal(typeof editor.dirty, 'boolean');
+    assert.equal(typeof editor.saving, 'boolean');
+    assert.equal(typeof editor.discard, 'function');
+    assert.equal(typeof editor.save, 'function');
+  }
+});
 
 const REVIEW_LOADED = ['5', '', '7'];
 

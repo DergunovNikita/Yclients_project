@@ -7,7 +7,7 @@ const { t } = await import('../src/i18n.js');
 const drafts = await import('../src/editorDrafts.js');
 const { applyPlanSettingsCells, planSettingsTypedCells } = await import('../src/planSettings.js');
 const { createManualEditors } = await import('../src/manualEditors.js');
-const { createUnsavedChangesGuard } = await import('../src/unsavedChanges.js');
+const { createUnsavedChangesGuard, editorIsDirty } = await import('../src/unsavedChanges.js');
 const { DAILY_ROWS, MONTHLY_ROWS, OPZ_ROWS, REVIEW_ROWS, makeEnv } = await import('./helpers/manual-editor-env.mjs');
 const { MemoryStorage } = await import('./helpers/memory-storage.mjs');
 
@@ -291,7 +291,7 @@ function openPage(storage, hostOverrides = {}) {
   let activeView = 'overview';
   let editors;
   const guard = createUnsavedChangesGuard({
-    isDirty: () => Boolean(editors.byView[activeView]?.dirty),
+    isDirty: () => editorIsDirty(editors.byView, activeView),
     isBlocked: () => false,
     confirmLeave: env.host.confirmLeave,
     onDiscard: () => editors.byView[activeView]?.discard(),

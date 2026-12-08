@@ -537,7 +537,7 @@ const manualEditors = createManualEditors({
   },
 });
 
-// Every editor the page guards, as `{ dirty, saving, discard(), save() }` keyed by view; a new editor is one entry here.
+// Every editor the page guards, as `{ dirty, saving, discard(), save() }` keyed by view; a new one is one entry here.
 // The two Services panels lock each other, so at most one holds edits: save() picks the groups panel when it is dirty.
 const editorsByView = {
   planSettings: {

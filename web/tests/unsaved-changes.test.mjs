@@ -232,8 +232,8 @@ test('one edit re-checks the draft once: change for toggles, input for typed cel
   assert.equal(editEventChecksDraft({ type: 'change', target: {} }), false);
 });
 
-test('the services tab shows the save dock for either of its editors', () => {
-  // The registry reports the two Services panels as one editor: dirty or saving if either is.
+test('the services editor drives the dock like any other, and only on its own view', () => {
+  // How main.js folds the two Services panels into one `{ dirty, saving }` is covered by the browser check only.
   const dock = (state, extra = {}) => editorSaveDockState({
     activeView: 'serviceManagement',
     editors: editorsOf({ serviceManagement: state }),
@@ -284,6 +284,8 @@ test('navigation asks about the active editor only, closing the tab asks about e
   assert.equal(anyEditorUnsaved(editors), true);
   assert.equal(anyEditorUnsaved({ ...editors, planSettings: { dirty: false }, reviewFacts: { saving: false } }), false);
   assert.equal(anyEditorUnsaved({ yandexPayFacts: { dirty: true } }), true);
+  // Clean editors in front must not hide the one that holds work.
+  assert.equal(anyEditorUnsaved({ ...editorsOf(), yandexPayMonthly: { dirty: true, saving: false } }), true);
   assert.equal(anyEditorUnsaved({ yandexPayFacts: { saving: true } }), true);
   assert.equal(anyEditorUnsaved({}), false);
 });
