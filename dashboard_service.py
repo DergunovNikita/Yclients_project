@@ -2518,6 +2518,85 @@ def _visit_order_key(visit: Any) -> tuple[date, datetime, int]:
     )
 
 
+def _local_midnight_utc(day: date, timezone: ZoneInfo) -> datetime:
+    """The naive UTC instant `day` starts at in `timezone`: how `Appointment.create_date` is stored."""
+    return datetime.combine(day, time.min, tzinfo=timezone).astimezone(UTC).replace(tzinfo=None)
+
+
+def _match_opz_events(
+    candidates: list[Any],
+    visits: list[Any],
+    timezone: ZoneInfo,
+    start: date,
+) -> list[OpzEvent]:
+    """The bookings among `candidates` that are rebooking events, one per anchor visit, as of `start`.
+
+    `candidates` must arrive in booking order (`create_date`, `id`): the first booking of an anchor
+    wins, and this function does not sort. `first_visit` is left unset (`False`) for the caller.
+    """
+    visits_by_client: dict[tuple[int, int], list[Any]] = {}
+    for visit in visits:
+        visits_by_client.setdefault((visit.company_id, visit.client_id), []).append(visit)
+    # Each client's visits, ordered once by the very key the search below wants its maximum
+    # on, with the dates alongside for the bisect. Scanning and re-maximising the list per
+    # booking cost 1.6M comparisons over the full history; the order makes the answer the
+    # entry just before the first visit later than the booking day.
+    visit_index: dict[tuple[int, int], tuple[list[date], list[Any]]] = {}
+    for client_key, client_visits in visits_by_client.items():
+        client_visits.sort(key=_visit_order_key)
+        visit_index[client_key] = (
+            [coerce_date(visit.date) for visit in client_visits],
+            client_visits,
+        )
+
+    events: list[OpzEvent] = []
+    rebooked_visit_ids: set[int] = set()
+    for candidate in candidates:
+        local_create_moment = _local_event_moment(candidate.create_date, timezone)
+        if local_create_moment is None:
+            continue
+        create_day = local_create_moment.date()
+        visit_dates, ordered_visits = visit_index.get(
+            (candidate.company_id, candidate.client_id),
+            ([], []),
+        )
+        position = bisect_right(visit_dates, create_day)
+        if not position:
+            continue
+        last_visit = ordered_visits[position - 1]
+        last_visit_date = visit_dates[position - 1]
+        if candidate.date <= last_visit_date:
+            continue
+        if create_day not in {last_visit_date, last_visit_date + timedelta(days=1)}:
+            continue
+        if last_visit.id in rebooked_visit_ids:
+            continue
+        # Before the period check: a booking of the eve of the period already took its anchor, so the
+        # next booking of that anchor, inside the period, is not a second event of the same visit.
+        rebooked_visit_ids.add(last_visit.id)
+        if create_day < start:
+            continue
+        events.append(
+            OpzEvent(
+                event_id=int(candidate.id),
+                company_id=int(candidate.company_id),
+                client_id=int(candidate.client_id),
+                create_date=candidate.create_date,
+                event_date=create_day,
+                appointment_date=coerce_date(candidate.date),
+                last_visit_date=last_visit_date,
+                barber_staff_id=int(last_visit.staff_id) if last_visit.staff_id is not None else None,
+                created_user_id=(
+                    int(candidate.created_user_id)
+                    if candidate.created_user_id is not None
+                    else None
+                ),
+                first_visit=False,  # the caller knows the events' clients
+            )
+        )
+    return events
+
+
 async def _opz_events(
     db: AsyncSession,
     start: date,
@@ -2553,16 +2632,8 @@ async def _opz_events(
     # without it a visit on the eve of the period would count once in each of two adjacent periods.
     # Not at the very start of the calendar, where the day before (and its zone shift) would overflow.
     reach_start = start - timedelta(days=1) if start > date.min + timedelta(days=3) else start
-    create_start = (
-        datetime.combine(reach_start, time.min, tzinfo=timezone)
-        .astimezone(UTC)
-        .replace(tzinfo=None)
-    )
-    create_end = (
-        datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone)
-        .astimezone(UTC)
-        .replace(tzinfo=None)
-    )
+    create_start = _local_midnight_utc(reach_start, timezone)
+    create_end = _local_midnight_utc(end + timedelta(days=1), timezone)
     candidate_filters = [
         Appointment.company_id == company_id,
         Appointment.client_id.is_not(None),
@@ -2577,7 +2648,8 @@ async def _opz_events(
     # the same client shortly before them, and without one there is no anchor. The probe must
     # stay a superset of the exact rule: it asks for a visit dated before the booking's own
     # `date`, which the exact rule demands of the anchor too, and leaves out the reporting
-    # window and factual_at, which the visits read applies in full.
+    # window and factual_at, which the visits read applies in full. The order is part of the rule too:
+    # `_match_opz_events` does not sort, and the first booking of an anchor is the event.
     prior_visit = aliased(Appointment)
     has_prior_visit = exists(
         select(1).where(
@@ -2655,64 +2727,7 @@ async def _opz_events(
         .where(*visit_filters)
     )
     visits = (await db.execute(visits_stmt)).all()
-    visits_by_client: dict[tuple[int, int], list[Any]] = {}
-    for visit in visits:
-        visits_by_client.setdefault((visit.company_id, visit.client_id), []).append(visit)
-    # Each client's visits, ordered once by the very key the search below wants its maximum
-    # on, with the dates alongside for the bisect. Scanning and re-maximising the list per
-    # booking cost 1.6M comparisons over the full history; the order makes the answer the
-    # entry just before the first visit later than the booking day.
-    visit_index: dict[tuple[int, int], tuple[list[date], list[Any]]] = {}
-    for client_key, client_visits in visits_by_client.items():
-        client_visits.sort(key=_visit_order_key)
-        visit_index[client_key] = (
-            [coerce_date(visit.date) for visit in client_visits],
-            client_visits,
-        )
-
-    events: list[OpzEvent] = []
-    rebooked_visit_ids: set[int] = set()
-    for candidate in candidates:
-        local_create_moment = _local_event_moment(candidate.create_date, timezone)
-        if local_create_moment is None:
-            continue
-        create_day = local_create_moment.date()
-        visit_dates, ordered_visits = visit_index.get(
-            (candidate.company_id, candidate.client_id),
-            ([], []),
-        )
-        position = bisect_right(visit_dates, create_day)
-        if not position:
-            continue
-        last_visit = ordered_visits[position - 1]
-        last_visit_date = visit_dates[position - 1]
-        if candidate.date <= last_visit_date:
-            continue
-        if create_day not in {last_visit_date, last_visit_date + timedelta(days=1)}:
-            continue
-        if last_visit.id in rebooked_visit_ids:
-            continue
-        rebooked_visit_ids.add(last_visit.id)
-        if create_day < start:
-            continue
-        events.append(
-            OpzEvent(
-                event_id=int(candidate.id),
-                company_id=int(candidate.company_id),
-                client_id=int(candidate.client_id),
-                create_date=candidate.create_date,
-                event_date=create_day,
-                appointment_date=coerce_date(candidate.date),
-                last_visit_date=last_visit_date,
-                barber_staff_id=int(last_visit.staff_id) if last_visit.staff_id is not None else None,
-                created_user_id=(
-                    int(candidate.created_user_id)
-                    if candidate.created_user_id is not None
-                    else None
-                ),
-                first_visit=False,  # set below, once the events' clients are known
-            )
-        )
+    events = _match_opz_events(candidates, visits, timezone, start)
 
     if events:
         # Only the events' own clients: most candidates never qualify.
@@ -7492,6 +7507,9 @@ async def fetch_manual_opz_facts(
 
 MANUAL_FACT_CONFLICT_DETAIL = 'Value was changed by someone else; reload and try again'
 
+# `(company_id, staff_id)` -> `(value, previous_value)` of one editor row.
+_ManualRows = dict[tuple[int, int], tuple[float | None, float | None]]
+
 
 class ManualFactConflict(Exception):
     """The stored value differs from the one the editor was showing when the user edited it."""
@@ -7533,6 +7551,109 @@ def _parse_manual_value(raw: Any, metric_code: str, staff_id: int) -> float | No
     return _round_half_up_int(value)
 
 
+def _parse_manual_items(
+    items: list[dict[str, Any]],
+    scoped_company_id: Optional[int],
+    staff_id: Optional[StaffSelection],
+    metric_code: str,
+) -> tuple[_ManualRows, set[tuple[int, int]]]:
+    """Posted rows keyed by `(company_id, staff_id)` as `(value, previous_value)`.
+
+    The second result holds the keys of rows that carry no `previous_value` field at all
+    (an editor that predates it), which is not the same as an explicit null.
+
+    Raises:
+        ValueError: a row without ids, outside the selected branch or staff, repeated, or with a bad number.
+    """
+    normalized_items: _ManualRows = {}
+    unversioned: set[tuple[int, int]] = set()
+    for item in items:
+        try:
+            item_company_id = int(item.get('company_id'))
+            item_staff_id = int(item.get('staff_id'))
+        except (TypeError, ValueError):
+            raise ValueError('company_id and staff_id are required for every row') from None
+        if scoped_company_id is not None and item_company_id != scoped_company_id:
+            raise ValueError(f'staff {item_staff_id} does not belong to selected company {scoped_company_id}')
+        if staff_id is not None and not staff_in(staff_id, item_staff_id):
+            raise ValueError(f'staff {item_staff_id} is not among the selected staff')
+        if (item_company_id, item_staff_id) in normalized_items:
+            raise ValueError(f'duplicate row for staff {item_staff_id} in company {item_company_id}')
+        normalized_items[(item_company_id, item_staff_id)] = (
+            _parse_manual_value(item.get('value'), metric_code, item_staff_id),
+            _parse_manual_value(item.get('previous_value'), metric_code, item_staff_id),
+        )
+        if 'previous_value' not in item:
+            unversioned.add((item_company_id, item_staff_id))
+    return normalized_items, unversioned
+
+
+def _select_changed_rows(
+    normalized_items: _ManualRows,
+    unversioned: set[tuple[int, int]],
+    stored: dict[tuple[int, int], list[ManualFactMetric]],
+) -> _ManualRows:
+    """The rows of a save that are real edits, as `(value, previous_value)`; the rest write nothing.
+
+    The editor posts every row it renders, not just the edited one. A row is an edit only when
+    its value differs from `previous_value` — what the last GET showed — and never because it
+    differs from what is stored now: that difference is someone else's save, and writing the
+    stale value back would silently undo it and re-sign the row to whoever pressed Save.
+    Comparison is on the rounded sum the editor shows. A legacy row whose raw value merely
+    rounds to the submitted one therefore keeps its raw value — resaving is not a
+    normalisation pass, and every value written since `0040` is already a whole month integer.
+
+    Raises:
+        ManualFactConflict: an edited row no longer holds what the editor showed for it. Nothing is
+            returned then: one stale row refuses the whole batch.
+    """
+    changed_items: _ManualRows = {}
+    for key, (value, previous) in normalized_items.items():
+        if value == previous:
+            # An editor that predates `previous_value` clears a cell with null, which here would
+            # read as "untouched" and drop the clear without a word.
+            if key in unversioned and _stored_manual_value(stored, key) is not None:
+                raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
+            continue
+        current = _stored_manual_value(stored, key)
+        # The same client posts the rows it did not touch with their stored value; that is no edit.
+        if key in unversioned and value == current:
+            continue
+        if current != previous:
+            raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
+        changed_items[key] = (value, previous)
+    return changed_items
+
+
+async def _assert_changed_rows_open(
+    db: AsyncSession,
+    target: date,
+    metric_code: str,
+    changed_items: _ManualRows,
+) -> None:
+    """Refuse an edit to a row that is closed for entry on `target` by its branch's window or a monthly value.
+
+    Raises:
+        ManualFactRowNotOpen: the branch left the tenant before `target`, or the row's month holds a legacy value.
+    """
+    # Same upper cut as the editor's own listing (`branches_not_yet_left`): days after a branch
+    # left the tenant are not ours to enter, and a value written there could never be shown again.
+    windows = await fetch_reporting_windows(db, sorted({company for company, _ in changed_items}))
+    for company, staff in sorted(changed_items):
+        window = windows.get(company)
+        if window is not None and window.left_before(target):
+            raise ManualFactRowNotOpen(f'company {company} left the tenant before {target.isoformat()}, staff {staff}')
+    # A whole-month value from before daily entry still covers this month: a day value next to it
+    # would be counted on top. The editor shows such a row as closed; an untouched one is ignored above.
+    changed_company_ids = sorted({company for company, _ in changed_items})
+    _, legacy_values = await _manual_month_values(db, target, changed_company_ids, metric_code)
+    for company, staff in sorted(changed_items):
+        if (company, staff) in legacy_values:
+            raise ManualFactRowNotOpen(
+                f'staff {staff} in company {company} holds a whole-month value for {target:%Y-%m}'
+            )
+
+
 async def _write_manual_facts(
     db: AsyncSession,
     day: str,
@@ -7563,28 +7684,9 @@ async def _write_manual_facts(
     """
     target = _parse_manual_day(day)
     month_start, _ = _month_window(target, target)
-    scoped_company_id = int(company_id) if company_id is not None else None
-    normalized_items: dict[tuple[int, int], tuple[float | None, float | None]] = {}
-    unversioned: set[tuple[int, int]] = set()
-    for item in items:
-        try:
-            item_company_id = int(item.get('company_id'))
-            item_staff_id = int(item.get('staff_id'))
-        except (TypeError, ValueError):
-            raise ValueError('company_id and staff_id are required for every row') from None
-        if scoped_company_id is not None and item_company_id != scoped_company_id:
-            raise ValueError(f'staff {item_staff_id} does not belong to selected company {scoped_company_id}')
-        if staff_id is not None and not staff_in(staff_id, item_staff_id):
-            raise ValueError(f'staff {item_staff_id} is not among the selected staff')
-        if (item_company_id, item_staff_id) in normalized_items:
-            raise ValueError(f'duplicate row for staff {item_staff_id} in company {item_company_id}')
-        normalized_items[(item_company_id, item_staff_id)] = (
-            _parse_manual_value(item.get('value'), metric_code, item_staff_id),
-            _parse_manual_value(item.get('previous_value'), metric_code, item_staff_id),
-        )
-        if 'previous_value' not in item:
-            unversioned.add((item_company_id, item_staff_id))
-
+    normalized_items, unversioned = _parse_manual_items(
+        items, int(company_id) if company_id is not None else None, staff_id, metric_code
+    )
     if not normalized_items:
         return
 
@@ -7630,47 +7732,11 @@ async def _write_manual_facts(
                 f'staff {foreign_staff_id} in company {foreign_company_id} is not editable by this user'
             )
 
-    # The editor posts every row it renders, not just the edited one. A row is an edit only when
-    # its value differs from `previous_value` — what the last GET showed — and never because it
-    # differs from what is stored now: that difference is someone else's save, and writing the
-    # stale value back would silently undo it and re-sign the row to whoever pressed Save.
-    # Comparison is on the rounded sum the editor shows. A legacy row whose raw value merely
-    # rounds to the submitted one therefore keeps its raw value — resaving is not a
-    # normalisation pass, and every value written since `0040` is already a whole month integer.
-    changed_items: dict[tuple[int, int], tuple[float | None, float | None]] = {}
-    for key, (value, previous) in normalized_items.items():
-        if value == previous:
-            # An editor that predates `previous_value` clears a cell with null, which here would
-            # read as "untouched" and drop the clear without a word.
-            if key in unversioned and _stored_manual_value(stored, key) is not None:
-                raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
-            continue
-        current = _stored_manual_value(stored, key)
-        # The same client posts the rows it did not touch with their stored value; that is no edit.
-        if key in unversioned and value == current:
-            continue
-        if current != previous:
-            raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
-        changed_items[key] = (value, previous)
+    changed_items = _select_changed_rows(normalized_items, unversioned, stored)
     if not changed_items:
         return
 
-    # Same upper cut as the editor's own listing (`branches_not_yet_left`): days after a branch
-    # left the tenant are not ours to enter, and a value written there could never be shown again.
-    windows = await fetch_reporting_windows(db, sorted({company for company, _ in changed_items}))
-    for company, staff in sorted(changed_items):
-        window = windows.get(company)
-        if window is not None and window.left_before(target):
-            raise ManualFactRowNotOpen(f'company {company} left the tenant before {target.isoformat()}, staff {staff}')
-    # A whole-month value from before daily entry still covers this month: a day value next to it
-    # would be counted on top. The editor shows such a row as closed; an untouched one is ignored above.
-    changed_company_ids = sorted({company for company, _ in changed_items})
-    _, legacy_values = await _manual_month_values(db, target, changed_company_ids, metric_code)
-    for company, staff in sorted(changed_items):
-        if (company, staff) in legacy_values:
-            raise ManualFactRowNotOpen(
-                f'staff {staff} in company {company} holds a whole-month value for {month_start:%Y-%m}'
-            )
+    await _assert_changed_rows_open(db, target, metric_code, changed_items)
 
     # Rewritten as delete + insert, not update, so the new value replaces whatever the day holds.
     # Each deleted row is guarded by the exact value
