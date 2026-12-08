@@ -1,9 +1,8 @@
 """Pure assembly of the Plan/fact response: metric cells, ratings boards, the KPI tile and rounding.
 
 Takes metric dictionaries that were already calculated and returns dictionaries: no database, no `async`, no import
-of `dashboard_service` (which imports this module, together with its plan and manual-fact editors that share the
-rounding). The row keys and table ids of the ratings boards are a contract: `reports_team` renders them and
-`dashboard_routes._hide_staff_leaderboard_financials` strips money by those names.
+of `dashboard_service`, which imports this module. The row keys and table ids of the ratings boards are a contract:
+`reports_team` renders them and `dashboard_redaction.hide_staff_leaderboard_financials` strips money by those names.
 """
 
 from __future__ import annotations

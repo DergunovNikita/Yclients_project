@@ -67,6 +67,22 @@ def test_metric_cell_carries_plan_fact_remainder_and_a_completion_status():
     assert cell(16.5, 0.0)['plan'] == 17.0
 
 
+def test_metric_cell_measures_the_shown_numbers_but_colours_the_exact_percent():
+    """The remainder and the percent follow what the table shows (rounded plan and fact); the light does not."""
+    number = ({'code': 'clients', 'format': 'number'},)
+    money = ({'code': 'revenue', 'format': 'money'},)
+
+    shown = metric_cells({'clients': 10.4}, {'clients': 9.6}, number)[0]
+    # 10 against 10 on screen: nothing remains and the plan is met, however close the raw numbers are.
+    assert (shown['plan'], shown['fact'], shown['remaining'], shown['completion_pct'], shown['status']) == (
+        10.0, 10.0, 0.0, 100.0, 'ok',
+    )
+
+    almost = metric_cells({'revenue': 1000.0}, {'revenue': 799.99}, money)[0]
+    # The percent reads 80.0, but 79.999 has not reached the threshold: the light must not be rounded up with it.
+    assert (almost['completion_pct'], almost['status']) == (80.0, 'bad')
+
+
 def test_staff_row_is_shown_for_a_plan_or_work_and_administrators_unless_switched_off():
     """A barber without plan and work is nobody, a zero-client plan switches the row off, administrators stay."""
     cases = [
@@ -87,7 +103,8 @@ def test_staff_row_is_shown_for_a_plan_or_work_and_administrators_unless_switche
 
 def test_goods_kpi_tile_adds_up_the_group_plans_that_exist_and_all_the_facts():
     """A group nobody planned has no plan (a «no plan» tile), not a zero plan that is already met."""
-    catalog = MetricCatalog([('wax_qty', 'Воск', True), ('kpi_2', 'Камуфляж', True)])
+    # The second group is not counted as an extra service: the tile still lists every active group.
+    catalog = MetricCatalog([('wax_qty', 'Воск', True), ('kpi_2', 'Камуфляж', False)])
 
     def person(wax_plan, wax_fact, camo_fact):
         return {'metrics': [
@@ -146,13 +163,13 @@ def test_client_fact_diagnostic_flags_visits_that_barbers_and_administrators_do_
 
     barbers = [staff('barber', 6.0), staff('barber', 4.0)]
 
-    mismatch = client_fact_diagnostics(5, barbers + [staff('administrator', 12.4)])
+    mismatch = client_fact_diagnostics(5, barbers + [staff('administrator', 12.5)])
 
     assert len(mismatch) == 1
     assert (mismatch[0]['code'], mismatch[0]['severity'], mismatch[0]['company_id']) == (
         'admin_barber_clients_mismatch', 'warning', 5,
     )
-    assert (mismatch[0]['barber_clients_fact'], mismatch[0]['administrator_clients_fact']) == (10.0, 12.0)
+    assert (mismatch[0]['barber_clients_fact'], mismatch[0]['administrator_clients_fact']) == (10.0, 13.0)
     # A rounding hair is not a mismatch; with one side missing there is nothing to compare.
     assert client_fact_diagnostics(5, barbers + [staff('administrator', 10.005)]) == []
     assert client_fact_diagnostics(5, barbers) == []

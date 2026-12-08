@@ -4918,6 +4918,15 @@ def test_staff_leaderboards_payload_keeps_its_key_order_and_tie_breaks():
     assert half['opz_barber_rankings']['qty'][0]['qty'] == 3.0
     assert [(row['value'], row['visits']) for row in half['avg_check_barber']] == [(150.5, 3.0)]
 
+    # Percents keep two decimals and money keeps its kopecks: rounding either to a whole number is a visible lie.
+    fine = staff_leaderboards_payload([
+        group(1, 'Fine', revenue=1000.456, opz_qty=1.0, opz_pct=33.333),
+        group(20, 'Fine admin', category='administrator', opz_qty=1.0, opz_pct=33.333),
+    ])
+    assert fine['revenue_barber'][0]['value'] == 1000.46
+    assert fine['opz_barber_rankings']['pct'][0]['pct'] == 33.33
+    assert fine['opz_admin_rankings']['pct'][0]['pct'] == 33.33
+
     # Average-check boards: no visits, no place on the board; the plan board ranks by completion, not by the fact.
     def check_group(staff_id, title, *, plan, fact, clients):
         return {

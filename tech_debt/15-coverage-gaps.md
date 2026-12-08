@@ -45,7 +45,7 @@ AGENTS.md, но которые тесты не исполняют: смена р
      `'nan'`, `'inf'`, `'abc'` → `ValueError`; `-1` → `ValueError` (не процент); `1e9` проходит, `1e9 + 1` → `ValueError`; с `percent=True`:
      <1 или >100 → `ValueError`, иначе значение делится на 100.
    - `_parse_manual_value` (~8439): `None` и `''` → `None`; nan/inf/не число → `ValueError`; отрицательное → `ValueError`;
-     > 1e9 → `ValueError`; иначе `_round_half_up_int`.
+     > 1e9 → `ValueError`; иначе `round_half_up_int`.
    - **Находка:** `True` проходит `_parse_setting_number` как `1.0` (`float(True)`), потому что поля тела плана — `Any`
      (`PlanSettingsBranchPayload` / `PlanSettingsStaffPayload` в `dashboard_routes.py`); `bool` отбивается только внутри `group_pcts`
      (~7519). У ручных фактов `bool` отбивает Pydantic (строгий `float`, 422). **Не фиксировать `True` в тесте до решения.**
