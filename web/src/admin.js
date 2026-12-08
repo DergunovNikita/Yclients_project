@@ -1096,8 +1096,7 @@ function updateMetricVisibilityEditor() {
   });
   const dock = editorSaveDockState({
     activeView: 'metricVisibility',
-    metricVisibilityDirty: dirty,
-    metricVisibilitySaving,
+    editors: { metricVisibility: { dirty, saving: metricVisibilitySaving } },
     isDemo: currentUserIsDemo,
   });
   floatingSave.hidden = !dock.visible;

@@ -159,9 +159,12 @@ import { isMultiBranchAdministrator, personalBranchSelection } from './personalS
 import { initReports } from './reports/index.js';
 import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
 import {
+  anyEditorUnsaved,
   askUnsavedLeave,
   createUnsavedChangesGuard,
   editEventChecksDraft,
+  editorIsDirty,
+  editorIsSaving,
   editorSaveDockState,
   historyNavigationDecision,
   shouldHandleSameTabNavigation,
@@ -486,30 +489,9 @@ const showUnsavedChangesDialog = () => askUnsavedLeave(els.unsavedChangesDialog,
   fallbackMessage: t('dash.unsavedChangesMessage'),
 });
 
-function hasProtectedDirtyChanges() {
-  return (
-    (activeView === 'planSettings' && planSettingsDirty)
-    || (activeView === 'serviceManagement' && (serviceManagementDirty || kpiGroupsDirty))
-    || Boolean(manualEditors.byView[activeView]?.dirty)
-  );
-}
-
-function protectedSavePending() {
-  return (
-    (activeView === 'planSettings' && planSettingsSaving)
-    || (activeView === 'serviceManagement' && (serviceManagementMutationPending || kpiGroupsBusy))
-    || Boolean(manualEditors.byView[activeView]?.saving)
-  );
-}
-
-function discardProtectedChanges() {
-  if (activeView === 'planSettings') resetPlanSettingsToSaved();
-  if (activeView === 'serviceManagement') {
-    resetServiceManagementToSaved();
-    resetKpiGroupsToSaved();
-  }
-  manualEditors.byView[activeView]?.discard();
-}
+function hasProtectedDirtyChanges() { return editorIsDirty(editorsByView, activeView); }
+function protectedSavePending() { return editorIsSaving(editorsByView, activeView); }
+function discardProtectedChanges() { editorsByView[activeView]?.discard(); }
 
 const protectedChangesGuard = createUnsavedChangesGuard({
   isDirty: hasProtectedDirtyChanges,
@@ -555,21 +537,33 @@ const manualEditors = createManualEditors({
   },
 });
 
+// Every editor the page guards, as `{ dirty, saving, discard(), save() }` keyed by view; a new editor is one entry here.
+// The two Services panels lock each other, so at most one holds edits: save() picks the groups panel when it is dirty.
+const editorsByView = {
+  planSettings: {
+    get dirty() { return planSettingsDirty; },
+    get saving() { return planSettingsSaving; },
+    get loading() { return planSettingsLoading; },
+    discard: resetPlanSettingsToSaved,
+    save: savePlanSettings,
+  },
+  serviceManagement: {
+    get dirty() { return serviceManagementDirty || kpiGroupsDirty; },
+    get saving() { return serviceManagementMutationPending || kpiGroupsBusy; },
+    get loading() { return serviceManagementLoading; },
+    discard() {
+      resetServiceManagementToSaved();
+      resetKpiGroupsToSaved();
+    },
+    save() { return kpiGroupsDirty ? saveKpiGroups() : saveServiceManagement(); },
+  },
+  ...manualEditors.byView,
+};
+
 function updateFloatingEditorSave() {
   const state = editorSaveDockState({
     activeView,
-    planSettingsDirty,
-    planSettingsSaving,
-    reviewFactDirty: manualEditors.review.dirty,
-    reviewFactSaving: manualEditors.review.saving,
-    opzFactDirty: manualEditors.opz.dirty,
-    opzFactSaving: manualEditors.opz.saving,
-    yandexPayDirty: manualEditors.yandex.dirty,
-    yandexPaySaving: manualEditors.yandex.saving,
-    yandexPayMonthlyDirty: manualEditors.monthly.dirty,
-    yandexPayMonthlySaving: manualEditors.monthly.saving,
-    serviceManagementDirty: serviceManagementDirty || kpiGroupsDirty,
-    serviceManagementSaving: serviceManagementMutationPending || kpiGroupsBusy,
+    editors: editorsByView,
     isDemo: document.body.classList.contains('demo-mode'),
   });
   els.floatingEditorSave.hidden = !state.visible;
@@ -577,9 +571,7 @@ function updateFloatingEditorSave() {
   if (!state.visible) return;
   els.floatingEditorSaveStatus.textContent = t('dash.unsavedChanges');
   // Rows of one month with the picker already on another: saving then would write the wrong month.
-  els.floatingEditorSaveButton.disabled = state.saving
-    || (activeView === 'planSettings' && planSettingsLoading)
-    || (activeView === 'serviceManagement' && serviceManagementLoading);
+  els.floatingEditorSaveButton.disabled = state.saving || Boolean(editorsByView[activeView]?.loading);
   els.floatingEditorSaveButton.textContent = state.saving ? t('common.saving') : t('dash.saveChanges');
 }
 
@@ -630,15 +622,7 @@ function restoreHistoryPosition(delta) {
 
 // Whatever the editors hold that is not on the server yet. The session layer asks before it wipes the
 // page for a dead session, and the beforeunload guard asks before the tab closes.
-function hasUnsavedEditorWork() {
-  return planSettingsDirty
-    || planSettingsSaving
-    || Object.values(manualEditors.byView).some((editor) => editor.dirty || editor.saving)
-    || serviceManagementDirty
-    || serviceManagementMutationPending
-    || kpiGroupsDirty
-    || kpiGroupsBusy;
-}
+function hasUnsavedEditorWork() { return anyEditorUnsaved(editorsByView); }
 registerUnsavedWork(hasUnsavedEditorWork);
 
 // The page is being torn down on purpose (logout, session ended, another user): the browser's
@@ -3996,14 +3980,7 @@ document.addEventListener('keydown', (event) => {
     setPlanColumnPickerOpen(false, { restoreFocus: true });
   }
 });
-els.floatingEditorSaveButton.addEventListener('click', () => {
-  if (activeView === 'planSettings') savePlanSettings();
-  else if (activeView === 'serviceManagement') {
-    // The two editors lock each other, so at most one holds edits.
-    if (kpiGroupsDirty) saveKpiGroups();
-    else saveServiceManagement();
-  } else manualEditors.byView[activeView]?.save();
-});
+els.floatingEditorSaveButton.addEventListener('click', () => editorsByView[activeView]?.save());
 els.planSettingsLoad.addEventListener('click', () => reloadPlanSettingsMonth());
 els.planSettingsMonth.addEventListener('change', () => reloadPlanSettingsMonth());
 els.planSettingsCopy.addEventListener('click', () => copyPreviousPlanSettings());

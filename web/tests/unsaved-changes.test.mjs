@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  anyEditorUnsaved,
   createUnsavedChangesGuard,
   editEventChecksDraft,
+  editorIsDirty,
+  editorIsSaving,
   editorSaveDockState,
   historyNavigationDecision,
   shouldHandleSameTabNavigation,
@@ -77,116 +80,76 @@ test('pending saves and duplicate decisions block navigation', async () => {
   assert.equal(navigations, 1);
 });
 
-test('floating save dock follows the active editor dirty and saving state', () => {
-  const base = {
-    activeView: 'planSettings',
-    planSettingsDirty: false,
-    planSettingsSaving: false,
-    reviewFactDirty: false,
-    reviewFactSaving: false,
-  };
+const idle = () => ({ dirty: false, saving: false });
+const editorsOf = (overrides = {}) => ({
+  planSettings: idle(),
+  serviceManagement: idle(),
+  reviewFacts: idle(),
+  opzFacts: idle(),
+  yandexPayFacts: idle(),
+  yandexPayMonthly: idle(),
+  ...overrides,
+});
 
-  assert.deepEqual(editorSaveDockState(base), {
-    visible: false,
-    saving: false,
-  });
-  assert.deepEqual(editorSaveDockState({ ...base, planSettingsDirty: true }), {
-    visible: true,
-    saving: false,
-  });
-  assert.deepEqual(editorSaveDockState({ ...base, planSettingsSaving: true }), {
-    visible: true,
-    saving: true,
-  });
-  assert.deepEqual(editorSaveDockState({
-    ...base,
-    activeView: 'reviewFacts',
-    reviewFactDirty: true,
-  }), {
-    visible: true,
-    saving: false,
-  });
-  assert.deepEqual(editorSaveDockState({
-    ...base,
-    activeView: 'opzFacts',
-    opzFactDirty: true,
-  }), {
-    visible: true,
-    saving: false,
-  });
-  assert.deepEqual(editorSaveDockState({
-    ...base,
-    activeView: 'opzFacts',
-    opzFactSaving: true,
-  }), {
-    visible: true,
-    saving: true,
-  });
+test('floating save dock follows the active editor dirty and saving state', () => {
+  const dock = (activeView, overrides) => editorSaveDockState({ activeView, editors: editorsOf(overrides) });
+
+  assert.deepEqual(dock('planSettings'), { visible: false, saving: false });
+  assert.deepEqual(
+    dock('planSettings', { planSettings: { dirty: true, saving: false } }),
+    { visible: true, saving: false },
+  );
+  assert.deepEqual(
+    dock('planSettings', { planSettings: { dirty: false, saving: true } }),
+    { visible: true, saving: true },
+  );
+  assert.deepEqual(
+    dock('reviewFacts', { reviewFacts: { dirty: true, saving: false } }),
+    { visible: true, saving: false },
+  );
+  assert.deepEqual(
+    dock('opzFacts', { opzFacts: { dirty: true, saving: false } }),
+    { visible: true, saving: false },
+  );
+  assert.deepEqual(
+    dock('opzFacts', { opzFacts: { dirty: false, saving: true } }),
+    { visible: true, saving: true },
+  );
 });
 
 test('floating save dock follows the Yandex Pay editors', () => {
-  const base = {
-    activeView: 'overview',
-    planSettingsDirty: false,
-    planSettingsSaving: false,
-    reviewFactDirty: false,
-    reviewFactSaving: false,
-    opzFactDirty: false,
-    opzFactSaving: false,
-    yandexPayDirty: false,
-    yandexPaySaving: false,
-  };
-  assert.deepEqual(editorSaveDockState({
-    ...base,
-    activeView: 'yandexPayFacts',
-    yandexPayDirty: true,
-  }), {
-    visible: true,
-    saving: false,
+  const dock = (activeView, overrides, extra = {}) => editorSaveDockState({
+    activeView,
+    editors: editorsOf(overrides),
+    ...extra,
   });
-  assert.deepEqual(editorSaveDockState({
-    ...base,
-    activeView: 'yandexPayFacts',
-    yandexPaySaving: true,
-  }), {
-    visible: true,
-    saving: true,
-  });
+  const dirty = { dirty: true, saving: false };
+
+  assert.deepEqual(dock('yandexPayFacts', { yandexPayFacts: dirty }), { visible: true, saving: false });
+  assert.deepEqual(
+    dock('yandexPayFacts', { yandexPayFacts: { dirty: false, saving: true } }),
+    { visible: true, saving: true },
+  );
   // Another editor's draft does not light up this tab's dock, and vice versa.
-  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayFacts', opzFactDirty: true }).visible, false);
-  assert.equal(editorSaveDockState({ ...base, activeView: 'opzFacts', yandexPayDirty: true }).visible, false);
-  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayFacts', yandexPayMonthlyDirty: true }).visible, false);
-  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayMonthly', yandexPayMonthlyDirty: true }).visible, true);
-  assert.equal(editorSaveDockState({ ...base, activeView: 'yandexPayMonthly', yandexPayDirty: true }).visible, false);
-  assert.equal(editorSaveDockState({
-    ...base,
-    activeView: 'yandexPayFacts',
-    yandexPayDirty: true,
-    isDemo: true,
-  }).visible, false);
+  assert.equal(dock('yandexPayFacts', { opzFacts: dirty }).visible, false);
+  assert.equal(dock('opzFacts', { yandexPayFacts: dirty }).visible, false);
+  assert.equal(dock('yandexPayFacts', { yandexPayMonthly: dirty }).visible, false);
+  assert.equal(dock('yandexPayMonthly', { yandexPayMonthly: dirty }).visible, true);
+  assert.equal(dock('yandexPayMonthly', { yandexPayFacts: dirty }).visible, false);
+  assert.equal(dock('yandexPayFacts', { yandexPayFacts: dirty }, { isDemo: true }).visible, false);
 });
 
 test('floating save dock stays hidden outside editors and in demo mode', () => {
-  const dirtyPlan = {
-    activeView: 'overview',
-    planSettingsDirty: true,
-    planSettingsSaving: false,
-    reviewFactDirty: false,
-    reviewFactSaving: false,
-  };
+  const dirtyPlan = editorsOf({ planSettings: { dirty: true, saving: false } });
 
-  assert.deepEqual(editorSaveDockState(dirtyPlan), {
-    visible: false,
-    saving: false,
-  });
-  assert.deepEqual(editorSaveDockState({
-    ...dirtyPlan,
-    activeView: 'planSettings',
-    isDemo: true,
-  }), {
-    visible: false,
-    saving: false,
-  });
+  assert.deepEqual(
+    editorSaveDockState({ activeView: 'overview', editors: dirtyPlan }),
+    { visible: false, saving: false },
+  );
+  assert.deepEqual(
+    editorSaveDockState({ activeView: 'planSettings', editors: dirtyPlan, isDemo: true }),
+    { visible: false, saving: false },
+  );
 });
 
 test('repeated history traversals restore the guarded position instead of navigating', () => {
@@ -270,38 +233,57 @@ test('one edit re-checks the draft once: change for toggles, input for typed cel
 });
 
 test('the services tab shows the save dock for either of its editors', () => {
-  const base = {
+  // The registry reports the two Services panels as one editor: dirty or saving if either is.
+  const dock = (state, extra = {}) => editorSaveDockState({
     activeView: 'serviceManagement',
-    planSettingsDirty: false,
-    planSettingsSaving: false,
-    reviewFactDirty: false,
-    reviewFactSaving: false,
-    opzFactDirty: false,
-    opzFactSaving: false,
-  };
-  assert.deepEqual(editorSaveDockState(base), { visible: false, saving: false });
-  assert.deepEqual(editorSaveDockState({ ...base, serviceManagementDirty: true }), { visible: true, saving: false });
+    editors: editorsOf({ serviceManagement: state }),
+    ...extra,
+  });
+  assert.deepEqual(dock({ dirty: false, saving: false }), { visible: false, saving: false });
+  assert.deepEqual(dock({ dirty: true, saving: false }), { visible: true, saving: false });
+  assert.deepEqual(dock({ dirty: false, saving: true }), { visible: true, saving: true });
   assert.deepEqual(
-    editorSaveDockState({ ...base, serviceManagementSaving: true }),
-    { visible: true, saving: true },
-  );
-  assert.deepEqual(
-    editorSaveDockState({ ...base, activeView: 'overview', serviceManagementDirty: true }),
+    editorSaveDockState({
+      activeView: 'overview',
+      editors: editorsOf({ serviceManagement: { dirty: true, saving: false } }),
+    }),
     { visible: false, saving: false },
   );
-  assert.deepEqual(
-    editorSaveDockState({ ...base, serviceManagementDirty: true, isDemo: true }),
-    { visible: false, saving: false },
-  );
+  assert.deepEqual(dock({ dirty: true, saving: false }, { isDemo: true }), { visible: false, saving: false });
 });
 
-test('the metric visibility editor of the Team page shows the dock while dirty or saving, never in demo', async () => {
-  const { editorSaveDockState } = await import('../src/unsavedChanges.js');
-  assert.deepEqual(editorSaveDockState({ activeView: 'metricVisibility', metricVisibilityDirty: true }), { visible: true, saving: false });
-  assert.deepEqual(editorSaveDockState({ activeView: 'metricVisibility', metricVisibilitySaving: true }), { visible: true, saving: true });
-  assert.deepEqual(editorSaveDockState({ activeView: 'metricVisibility' }), { visible: false, saving: false });
-  assert.deepEqual(
-    editorSaveDockState({ activeView: 'metricVisibility', metricVisibilityDirty: true, isDemo: true }),
-    { visible: false, saving: false },
-  );
+test('the metric visibility editor of the Team page shows the dock while dirty or saving, never in demo', () => {
+  const dock = (state, extra = {}) => editorSaveDockState({
+    activeView: 'metricVisibility',
+    editors: { metricVisibility: state },
+    ...extra,
+  });
+  assert.deepEqual(dock({ dirty: true, saving: false }), { visible: true, saving: false });
+  assert.deepEqual(dock({ dirty: false, saving: true }), { visible: true, saving: true });
+  assert.deepEqual(dock({ dirty: false, saving: false }), { visible: false, saving: false });
+  assert.deepEqual(dock({ dirty: true, saving: false }, { isDemo: true }), { visible: false, saving: false });
+});
+
+test('navigation asks about the active editor only, closing the tab asks about every editor', () => {
+  const editors = {
+    planSettings: { dirty: true, saving: false },
+    reviewFacts: { dirty: false, saving: true },
+    yandexPayFacts: { dirty: false, saving: false },
+  };
+
+  // Another editor's unsaved work must not hold the user on a clean view.
+  assert.equal(editorIsDirty(editors, 'planSettings'), true);
+  assert.equal(editorIsDirty(editors, 'reviewFacts'), false);
+  assert.equal(editorIsSaving(editors, 'reviewFacts'), true);
+  assert.equal(editorIsSaving(editors, 'planSettings'), false);
+  // A view without an editor has nothing to lose, whatever the other editors hold.
+  assert.equal(editorIsDirty(editors, 'overview'), false);
+  assert.equal(editorIsSaving(editors, 'overview'), false);
+
+  // The tab close guard sees work on a view the user is not looking at.
+  assert.equal(anyEditorUnsaved(editors), true);
+  assert.equal(anyEditorUnsaved({ ...editors, planSettings: { dirty: false }, reviewFacts: { saving: false } }), false);
+  assert.equal(anyEditorUnsaved({ yandexPayFacts: { dirty: true } }), true);
+  assert.equal(anyEditorUnsaved({ yandexPayFacts: { saving: true } }), true);
+  assert.equal(anyEditorUnsaved({}), false);
 });

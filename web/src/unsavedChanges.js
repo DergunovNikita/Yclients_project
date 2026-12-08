@@ -28,54 +28,13 @@ export function createUnsavedChangesGuard({
   return { run };
 }
 
-export function editorSaveDockState({
-  activeView,
-  planSettingsDirty,
-  planSettingsSaving,
-  reviewFactDirty,
-  reviewFactSaving,
-  opzFactDirty,
-  opzFactSaving,
-  yandexPayDirty = false,
-  yandexPaySaving = false,
-  yandexPayMonthlyDirty = false,
-  yandexPayMonthlySaving = false,
-  serviceManagementDirty = false,
-  serviceManagementSaving = false,
-  metricVisibilityDirty = false,
-  metricVisibilitySaving = false,
-  isDemo = false,
-}) {
-  const editors = {
-    planSettings: {
-      dirty: planSettingsDirty,
-      saving: planSettingsSaving,
-    },
-    reviewFacts: {
-      dirty: reviewFactDirty,
-      saving: reviewFactSaving,
-    },
-    opzFacts: {
-      dirty: opzFactDirty,
-      saving: opzFactSaving,
-    },
-    yandexPayFacts: {
-      dirty: yandexPayDirty,
-      saving: yandexPaySaving,
-    },
-    yandexPayMonthly: {
-      dirty: yandexPayMonthlyDirty,
-      saving: yandexPayMonthlySaving,
-    },
-    serviceManagement: {
-      dirty: serviceManagementDirty,
-      saving: serviceManagementSaving,
-    },
-    metricVisibility: {
-      dirty: metricVisibilityDirty,
-      saving: metricVisibilitySaving,
-    },
-  };
+// Editors are `{ dirty, saving, ... }` objects keyed by view. The active view's state guards navigation; any
+// editor's state, active or not, guards closing the tab.
+export const editorIsDirty = (editors, view) => Boolean(editors[view]?.dirty);
+export const editorIsSaving = (editors, view) => Boolean(editors[view]?.saving);
+export const anyEditorUnsaved = (editors) => Object.values(editors).some((editor) => editor.dirty || editor.saving);
+
+export function editorSaveDockState({ activeView, editors, isDemo = false }) {
   const editor = editors[activeView];
   if (!editor || isDemo) return { visible: false, saving: false };
   return {
