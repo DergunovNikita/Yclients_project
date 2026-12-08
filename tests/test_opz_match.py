@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from dashboard_service import _match_opz_events
+from dashboard_service import _local_midnight_utc, _match_opz_events
 
 MOSCOW = ZoneInfo('Europe/Moscow')
 UTC = ZoneInfo('UTC')
@@ -204,3 +204,25 @@ def test_a_booking_without_a_creation_moment_is_skipped():
     dated = _booking(102, datetime(2025, 3, 10, 12), date(2025, 3, 25))
 
     assert _ids(_match_opz_events([undated, dated], visits, MOSCOW, START)) == [102]
+
+
+def test_a_visit_without_a_master_and_a_booking_without_an_author_stay_empty_in_the_event():
+    """Visits and bookings with no master / no creator exist; the event carries None, not a crash or a 0."""
+    visits = [_visit(1, date(2025, 3, 10), staff_id=None)]
+    booking = _booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25), user_id=None)
+
+    (event,) = _match_opz_events([booking], visits, MOSCOW, START)
+
+    assert (event.barber_staff_id, event.created_user_id) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ('timezone', 'expected'),
+    [
+        pytest.param(MOSCOW, datetime(2025, 3, 9, 21), id='moscow_midnight_is_21_utc_the_day_before'),
+        pytest.param(UTC, datetime(2025, 3, 10), id='utc'),
+    ],
+)
+def test_the_local_midnight_is_stored_as_naive_utc(timezone, expected):
+    """`create_date` is stored as naive UTC, so the branch day starts at its local midnight expressed in UTC."""
+    assert _local_midnight_utc(date(2025, 3, 10), timezone) == expected

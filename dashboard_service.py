@@ -7737,7 +7737,8 @@ async def _assert_changed_rows_open(
         if window is not None and window.left_before(target):
             raise ManualFactRowNotOpen(f'company {company} left the tenant before {target.isoformat()}, staff {staff}')
     # A whole-month value from before daily entry still covers this month: a day value next to it
-    # would be counted on top. The editor shows such a row as closed; an untouched one is ignored above.
+    # would be counted on top. The editor shows such a row as closed;
+    # an untouched one is ignored by `_select_changed_rows`.
     changed_company_ids = sorted({company for company, _ in changed_items})
     _, legacy_values = await _manual_month_values(db, target, changed_company_ids, metric_code)
     for company, staff in sorted(changed_items):
