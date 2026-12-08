@@ -260,20 +260,23 @@ els.addCredForm.addEventListener('submit', async (event) => {
   clearAlert(els.addCredError);
   clearAlert(els.addCredSuccess);
   try {
-    await authFetch('/auth/admin/yclients-credentials', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: document.getElementById('cred-title').value.trim(),
-        partner_token: document.getElementById('cred-token').value.trim(),
-        login: document.getElementById('cred-login').value.trim(),
-        password: document.getElementById('cred-password').value,
-      }),
+    // A second submit while the first is in flight would create a duplicate credential.
+    await withBusyButton(event.submitter ?? els.addCredForm.querySelector('[type="submit"]'), async () => {
+      await authFetch('/auth/admin/yclients-credentials', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: document.getElementById('cred-title').value.trim(),
+          partner_token: document.getElementById('cred-token').value.trim(),
+          login: document.getElementById('cred-login').value.trim(),
+          password: document.getElementById('cred-password').value,
+        }),
+      });
+      els.addCredSuccess.textContent = t('settings.credCreated2');
+      els.addCredSuccess.hidden = false;
+      els.addCredForm.reset();
+      document.getElementById('cred-title').value = 'YClients integration';
+      await loadCredentials();
     });
-    els.addCredSuccess.textContent = t('settings.credCreated2');
-    els.addCredSuccess.hidden = false;
-    els.addCredForm.reset();
-    document.getElementById('cred-title').value = 'YClients integration';
-    await loadCredentials();
   } catch (error) {
     showError(els.addCredError, error.message);
   }

@@ -984,6 +984,24 @@ test('a guarded page that loses its session asks for the password instead of wip
   dispose();
 });
 
+test('a guarded page with nothing left unsaved leaves at once when its session dies', async () => {
+  const auth = await signedInAuth();
+  const { modal } = installFakeReauthModal();
+  let unsaved = true;
+  const dispose = auth.guardUnsavedPage(() => unsaved);
+  unsaved = false;
+  globalThis.fetch = deadSessionFetch();
+
+  const probe = auth.revalidateSessionIdentity({ force: true });
+  await settle();
+  await settle();
+  assert.equal(modal.hidden, true, 'no password prompt for a page that holds nothing');
+  await probe;
+
+  assert.equal(document.body.cleared, true);
+  dispose();
+});
+
 test('a disposed guard stops protecting the page: no prompt on closing, and a dead session leaves at once', async () => {
   const auth = await signedInAuth();
   const { modal } = installFakeReauthModal();
@@ -991,9 +1009,13 @@ test('a disposed guard stops protecting the page: no prompt on closing, and a de
   globalThis.fetch = deadSessionFetch();
 
   assert.equal(closeTab().defaultPrevented, false);
-  await auth.revalidateSessionIdentity({ force: true });
-
+  const probe = auth.revalidateSessionIdentity({ force: true });
+  await settle();
+  await settle();
+  // A guard that was not really removed would hold the page behind the password dialog and never settle.
   assert.equal(modal.hidden, true);
+  await probe;
+
   assert.equal(document.body.cleared, true);
 });
 
