@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -21,9 +21,12 @@ from sync_control import SyncControlService
 from sync_jobs import SyncJobService
 from kpi_helpers import extra_service
 from models import (
+    AccountCatalog,
     Appointment,
     Client,
     Company,
+    GoodCatalog,
+    GoodCategoryCatalog,
     Group,
     ManualFactMetric,
     PlanBranchSetting,
@@ -35,6 +38,7 @@ from models import (
     PortalUser,
     PortalUserBranch,
     ServiceCatalog,
+    ServiceCategoryCatalog,
     Staff,
     StaffSchedule,
     SyncJob,
@@ -1185,6 +1189,10 @@ def test_deleting_a_branch_takes_its_dependent_rows_with_it_as_in_production(pg_
             Staff(id=1, name='Barber', position='Барбер', company_id=2),
             PortalBranch(portal_account_id=1, company_id=1),
             ServiceCatalog(company_id=1, service_id=1, title='Cut', updated_at=now),
+            ServiceCategoryCatalog(company_id=1, category_id=1, title='Hair', updated_at=now),
+            AccountCatalog(company_id=1, account_id=1, title='Cash', updated_at=now),
+            GoodCategoryCatalog(company_id=1, category_id=1, title='Care', updated_at=now),
+            GoodCatalog(company_id=1, good_id=1, title='Wax', updated_at=now),
         ])
         session.flush()
         for company_id in (1, 2):
@@ -1202,7 +1210,10 @@ def test_deleting_a_branch_takes_its_dependent_rows_with_it_as_in_production(pg_
 
         for table in ('plan_branch_settings', 'plan_staff_inputs', 'manual_fact_metrics'):
             assert _count(session, table) == 1, table
-        for table in ('system.portal_branches', 'service_catalog'):
+        for table in (
+            'system.portal_branches', 'service_catalog', 'service_category_catalog', 'account_catalog',
+            'good_category_catalog', 'good_catalog',
+        ):
             assert _count(session, table) == 0, table
     finally:
         session.close()
@@ -1264,8 +1275,8 @@ def test_deleting_a_tenant_takes_its_branch_links_with_it(pg_session_factory):
         session.close()
 
 
-def test_a_branch_cannot_be_linked_twice_to_the_same_tenant_or_a_user_given_twice(pg_session_factory):
-    """The two unique constraints production carries (`uq_portal_branch_account_company`, `uq_portal_user_branch`)."""
+def test_a_user_cannot_be_given_the_same_branch_twice(pg_session_factory):
+    """`uq_portal_user_branch`, the unique constraint production carries on the user-branch link."""
     session = pg_session_factory()
     try:
         now = datetime(2025, 1, 1)
@@ -1277,14 +1288,24 @@ def test_a_branch_cannot_be_linked_twice_to_the_same_tenant_or_a_user_given_twic
             id=1, portal_account_id=1, email='owner@example.com', password_hash='x', role='owner',
             is_active=True, created_at=now,
         ))
-        session.add(PortalBranch(portal_account_id=1, company_id=1))
         session.add(PortalUserBranch(user_id=1, company_id=1))
         session.commit()
 
-        for duplicate in (PortalBranch(portal_account_id=1, company_id=1), PortalUserBranch(user_id=1, company_id=1)):
-            session.add(duplicate)
-            with pytest.raises(IntegrityError):
-                session.commit()
-            session.rollback()
+        session.add(PortalUserBranch(user_id=1, company_id=1))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+    finally:
+        session.close()
+
+
+def test_the_branch_link_keeps_the_unique_constraint_production_has(pg_session_factory):
+    """`uq_portal_branch_account_company` is shadowed by the unique index on `company_id` (a duplicate pair fails on
+    that one first), so only its presence can be checked."""
+    session = pg_session_factory()
+    try:
+        constraints = inspect(session.get_bind()).get_unique_constraints('portal_branches', schema='system')
+
+        assert 'uq_portal_branch_account_company' in {constraint['name'] for constraint in constraints}
     finally:
         session.close()

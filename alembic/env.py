@@ -11,10 +11,11 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# `include_schemas` makes autogenerate see the `system` schema; without it every system table reads as missing.
-# Defaults are not compared: production keeps database-side defaults on a few timestamp and flag columns that the
-# models set from Python, and `autogenerate` would propose dropping or adding them every time.
 target_metadata = Base.metadata
+# `include_schemas`: without it every `system` table reads as missing. Server defaults are not compared: production
+# keeps database-side defaults on a few timestamp and flag columns that the models set from Python, and autogenerate
+# would propose dropping or adding them every time. Keep in step with scripts/check_schema_drift.py.
+COMPARE_OPTIONS = {'compare_type': True, 'include_schemas': True, 'compare_server_default': False}
 
 
 def run_migrations_offline() -> None:
@@ -23,9 +24,7 @@ def run_migrations_offline() -> None:
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
-        compare_type=True,
-        include_schemas=True,
-        compare_server_default=False,
+        **COMPARE_OPTIONS,
     )
 
     with context.begin_transaction():
@@ -44,9 +43,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            compare_type=True,
-            include_schemas=True,
-            compare_server_default=False,
+            **COMPARE_OPTIONS,
         )
 
         with context.begin_transaction():

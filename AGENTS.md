@@ -55,8 +55,8 @@ sync.sh             — разовый прогон через `docker compose r
 seed_fake_data.py   — генератор синтетики; scripts/seed_demo.py — демо-стенд
 scripts/            — служебные: `set_reporting_window` (окно отчётности филиала, см. «Окно отчётности филиала»), `seed_demo`,
                       `merge_mirror_manual_facts` (см. «admin и barber»), `backfill_staff_schedules`, `provision_staff_accounts`,
-                      `local-db-refresh.sh`, `check_schema_drift.py` (сверка моделей с мигрированной схемой), `preflight.sh`, `security-check.sh`, `check.sh` (полный локальный прогон: ruff, pytest,
-                      `npm test`, сборка), `dev-env.sh` (окружение `.venv`), `nginx-allowlist.mjs` (`deploy/nginx/routes.mjs` →
+                      `local-db-refresh.sh`, `check_schema_drift.py` (сверка моделей с мигрированной схемой), `preflight.sh`,
+                      `security-check.sh`, `check.sh` (полный локальный прогон: ruff, pytest, `npm test`, сборка), `dev-env.sh` (окружение `.venv`), `nginx-allowlist.mjs` (`deploy/nginx/routes.mjs` →
                       `deploy/nginx/api-allowlist.conf`), `enqueue-sync.py` (задача через `/sync/trigger`), `sync-log-summary.py`
                       (сводка `sync_*.log`), `report_payload_snapshot.py` (золотой diff ответов отчётов до/после правки),
                       `send_test_email.py` (тестовое письмо)
@@ -216,10 +216,12 @@ cd web && npm run dev
 - **Модели и боевая схема сверяются скриптом**: тестовая PG-база и `bootstrap_db` строятся из метаданных, прод — из миграций, и
   больше их ничто не связывает. После `python migrate.py` на локальной копии прода — `SCHEMA_DRIFT_DATABASE_URL=<локальная база> python
   scripts/check_schema_drift.py` (его же зовёт `preflight.sh`, когда переменная задана; PG-тест `tests/test_schema_drift.py` читает её же).
-  Сверяются колонки и типы, FK с `ondelete`, уникальные ограничения, индексы и их имена; значения `server_default` — нет. Расхождение —
+  Сверяются колонки и типы, FK с `ondelete`, уникальные ограничения, индексы и их имена; не сверяются значения `server_default`,
+  CHECK-ограничения (`ck_portal_users_platform_admin_no_tenant` есть только в боевой схеме) и имена безымянных UNIQUE. Расхождение —
   правка **моделей** (прод уже в целевом состоянии), а не миграция; допустимое отличие записывается в `ALLOWED` с причиной. Индексы
-  `system`-таблиц без префикса схемы задаёт `naming_convention` у `Base` (`ix_<таблица>_<колонка>`); три первые таблицы (`sync_state`,
-  `sync_runs`, `sync_jobs`) в базе называют индексы `ix_system_…` и объявлены в моделях явно.
+  `system`-таблиц без префикса схемы задаёт `naming_convention` у `Base` (`ix_<таблица>_<колонка>`); индексы, которые `create_all`
+  завёл колонкам `sync_state`, `sync_runs` и `sync_jobs` (`mode`, `status`, `requested_at`, `started_at`, `finished_at`, `run_id`…), в
+  базе называются `ix_system_…` и объявлены в моделях явно; остальные индексы этих таблиц (`portal_account_id`, `credential_id`) — по соглашению.
 - Запуск: `docker compose run --rm migrate` или `python migrate.py`
 - Миграции идут с `lock_timeout=30 с` (`database.migration_connect_args` → `alembic/env.py`): DDL, не получивший
   блокировку за 30 с, падает и откатывается, таймер деплоя повторит через 5 минут — вместо очереди за долгим запросом

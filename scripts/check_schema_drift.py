@@ -6,8 +6,9 @@ catalog, but production is not the place to run it):
 
     SCHEMA_DRIFT_DATABASE_URL=postgresql+psycopg2://user@127.0.0.1:5433/yclients_db python scripts/check_schema_drift.py
 
-Exit code 1 when anything differs beyond ALLOWED. Server defaults are not compared: the database carries defaults on
-a few timestamp and flag columns that the models set in Python instead.
+Exit code 1 when anything differs beyond ALLOWED. Not compared: server defaults (the database carries defaults on a
+few timestamp and flag columns that the models set in Python), CHECK constraints and the names of unnamed UNIQUE
+constraints.
 """
 from __future__ import annotations
 
@@ -39,7 +40,16 @@ def _flatten(diffs) -> list[tuple]:
 
 
 def describe(diff: tuple) -> str:
-    return str(diff)[:300]
+    """`add_fk: table(columns) name=… -> referred ondelete=…`; anything that is not a constraint or index as is."""
+    op, item = diff[0], diff[1]
+    table = getattr(item, 'table', None)
+    if table is None:
+        return str(diff)[:300]
+    columns = ', '.join(column.name for column in item.columns)
+    text = f'{op}: {table.fullname}({columns}) name={item.name}'
+    if op.endswith('_fk'):
+        text += f' -> {item.referred_table.fullname} ondelete={item.ondelete}'
+    return text
 
 
 def unexpected_differences(diffs, allowed: tuple[str, ...] = ALLOWED) -> list[str]:

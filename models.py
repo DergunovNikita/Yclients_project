@@ -20,8 +20,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base
 
-# The indexes in `system` were created without the schema in their name (`ix_portal_users_email`); metadata would
-# otherwise call them `ix_system_portal_users_email`. Only `ix`: constraint names must stay what the database has.
+# The indexes in `system` were created without the schema in their name (`ix_portal_users_role`); metadata would
+# otherwise call them `ix_system_portal_users_role`. Only `ix`: constraint names must stay what the database has.
 Base = declarative_base(metadata=MetaData(naming_convention={'ix': 'ix_%(table_name)s_%(column_0_name)s'}))
 SYSTEM_SCHEMA = 'system'
 
