@@ -1,4 +1,10 @@
-"""hardening baseline"""
+"""hardening baseline
+
+`upgrade()` builds the tables from the *current* models (`_ensure_system_schema` and `_rebuild_public_schema` read
+`models.Base`), so replaying the chain on an empty database does not reproduce the historical schema and is not
+supported. An empty database comes from `scripts/bootstrap_db.py` (schema from the metadata, stamped at head). Do not
+squash the chain and do not repair this revision.
+"""
 
 import re
 
