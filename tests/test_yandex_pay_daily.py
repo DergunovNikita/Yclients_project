@@ -4,15 +4,12 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-import api
 import auth_deps
 import dashboard_service
 import payment_methods
 import reports_finance
-from api import app
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
 from dashboard_service import ACCOUNT_TYPE_BUCKETS, DateRange, fetch_revenue_by_account_type
@@ -226,14 +223,9 @@ def _auth(role):
 
 
 @pytest_asyncio.fixture
-async def client(seeded):
-    async def override_db():
-        yield seeded
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as http:
-        yield http
-    app.dependency_overrides.clear()
+async def client(seeded, client):
+    """The shared client, with this module's data in place before the first request."""
+    return client
 
 
 async def _get(client, role='owner', day=DAY, expect=200, **params):

@@ -4,27 +4,12 @@ import dataclasses
 from datetime import datetime
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
-import api
 import dashboard_reports
-from api import app
 from models import PortalAccount, PortalMetricVisibility
 
 NOW = datetime(2026, 10, 1)
-
-
-@pytest_asyncio.fixture
-async def client(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as http:
-        yield http
-    app.dependency_overrides.clear()
 
 
 async def _accounts(session) -> int:

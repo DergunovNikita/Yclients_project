@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -168,6 +169,28 @@ async def async_session() -> AsyncGenerator[AsyncSession, None]:
     async with session_factory() as session:
         yield session
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def drop_dependency_overrides():
+    """A test that dies before its own cleanup would leave its overrides on the shared app for every later test."""
+    import api
+
+    yield
+    api.app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
+async def client(async_session):
+    """API client whose database dependency is this test's `async_session`; overrides are dropped after the test."""
+    import api
+
+    async def override_db():
+        yield async_session
+
+    api.app.dependency_overrides[api.get_async_db] = override_db
+    async with AsyncClient(transport=ASGITransport(app=api.app), base_url='http://test') as http:
+        yield http
 
 
 def new_session_row(user_id: int, *, session_id: int | None = None) -> PortalRefreshToken:
