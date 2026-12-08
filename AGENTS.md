@@ -1502,7 +1502,9 @@ PostgreSQL), взятый **до** чтения снимка; столкнове
   Записи — с `forbid_demo`, под `pg_advisory_xact_lock(7302, тенант)` (`_lock_tenants`; `FOR UPDATE` у тенанта без групп не блокирует
   ничего, и две записи прошли бы проверку названия вместе), аудит `kpi_group.created` / `kpi_group.updated` (старое и новое значение)
   до `commit`. `sort_order` — 32-битное целое, не `bool`. Маршрут внесён в `deploy/nginx/routes.mjs`.
-- **Английские тексты ошибок — контракт с фронтом** (`web/src/kpiGroups.js`: `kpiGroupErrorKey`, `kpiGroupsStateStale`, `planSettingsGroupGone`): любой 409 и 404 `KPI group not found` — перечитать с сообщением о конфликте; 400 `an active group with this title already exists` — локализованный дубль; 400 `unknown or inactive KPI group for this branch` и 404 — перечитать каталог и группы; 400 `unknown KPI group {id} for company {id}` при сохранении плана — перечитать месяц. Правка этих строк требует правки `web/`.
+- **Английские тексты ошибок — контракт с фронтом** (`web/src/kpiGroups.js`: `kpiGroupErrorKey`, `kpiGroupsStateStale`, `planSettingsGroupGone`): любой 409 и 404 `KPI group not found` — перечитать с сообщением о конфликте; 400 `an active group with this title already exists` — локализованный дубль; 400 `unknown or inactive KPI group for this branch` и 404 — перечитать каталог и группы; 400 `unknown KPI group {id} for company {id}` при сохранении плана — перечитать месяц. Строки — константы `kpi_groups.py` (`KPI_GROUPS_CONFLICT_DETAIL`, `KPI_GROUP_TITLE_TAKEN_DETAIL`, `KPI_GROUP_UNAVAILABLE_DETAIL`,
+  `KPI_GROUP_NOT_FOUND_DETAIL`, `PLAN_KPI_GROUP_GONE_DETAIL`), литералов в коде нет; `tests/test_kpi_error_contract.py` сверяет их с `web/src/kpiGroups.js`.
+  Правка этих строк требует правки `web/`.
 
 **Маркеры счетов, статей расхода и товарных названий** (`NON_CASH_ACCOUNT_MARKERS`, `PERSONAL_ACCOUNT_EXPENSE_MARKERS`,
 `NON_COSMETICS_GOODS_MARKERS`) сравниваются без учёта регистра через `_TitleContains`: в PostgreSQL `ILIKE` плюс два `LIKE` (чтобы не сузить

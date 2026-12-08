@@ -75,8 +75,8 @@ from dashboard_reports import (
     resolve_report_id,
 )
 from database import get_async_db
+from kpi_groups import KPI_GROUP_NOT_FOUND_DETAIL, KPI_GROUPS_CONFLICT_DETAIL
 from kpi_group_admin import (
-    KPI_GROUPS_CONFLICT_DETAIL,
     KpiGroupNotFound,
     KpiGroupsConflict,
     create_group,
@@ -851,7 +851,7 @@ async def dashboard_kpi_groups_save(
                 changes=[item.model_dump(exclude_unset=True) for item in payload.changes],
             )
         except KpiGroupNotFound as exc:
-            raise HTTPException(status_code=404, detail='KPI group not found') from exc
+            raise HTTPException(status_code=404, detail=KPI_GROUP_NOT_FOUND_DETAIL) from exc
         except KpiGroupsConflict as exc:
             logger.warning('kpi groups save refused, concurrent write: user=%s', ctx.user_id)
             raise HTTPException(status_code=409, detail=KPI_GROUPS_CONFLICT_DETAIL) from exc

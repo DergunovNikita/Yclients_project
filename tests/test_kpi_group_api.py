@@ -278,7 +278,7 @@ async def test_a_foreign_archived_or_unknown_group_is_refused_and_nothing_is_wri
     ])
 
     assert response.status_code == 400
-    assert response.json()['detail'] == 'unknown or inactive KPI group for this branch'
+    assert response.json()['detail'] == kpi_groups.KPI_GROUP_UNAVAILABLE_DETAIL
     members = {(row.company_id, row.service_id) for row in (await seeded.execute(select(KpiGroupService))).scalars()}
     assert (1, 13) not in members
     assert await _audit(seeded, 'kpi_group_services.updated') == []
@@ -352,6 +352,18 @@ async def test_an_empty_too_long_or_duplicate_title_is_a_400(client, seeded, tit
 
     assert response.status_code == 400
     assert len((await seeded.execute(select(KpiGroup))).scalars().all()) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_title_held_by_an_active_group_is_refused_with_the_text_the_page_recognises(client):
+    created = await client.post(GROUPS, headers=_auth('owner'), json={'title': 'wax'})
+    reactivated = await client.patch(GROUPS, headers=_auth('owner'), json={'changes': [
+        {'id': 3, 'title': 'Spa', 'is_active': True},
+    ]})
+
+    assert created.status_code == reactivated.status_code == 400
+    assert created.json()['detail'] == kpi_groups.KPI_GROUP_TITLE_TAKEN_DETAIL
+    assert reactivated.json()['detail'] == kpi_groups.KPI_GROUP_TITLE_TAKEN_DETAIL
 
 
 @pytest.mark.asyncio
@@ -438,6 +450,7 @@ async def test_a_group_of_another_tenant_is_a_404_and_nothing_else_in_the_batch_
     ]})
 
     assert response.status_code == 404
+    assert response.json()['detail'] == kpi_groups.KPI_GROUP_NOT_FOUND_DETAIL
     assert {group.id: group.title for group in (await seeded.execute(select(KpiGroup))).scalars()}[4] == 'Foreign group'
     assert await _audit(seeded, 'kpi_group.updated') == []
 

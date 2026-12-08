@@ -89,6 +89,7 @@ from plan_config import (
 from kpi_groups import (
     ACTIVE_GROUP_LINK,
     IS_EXTRA_GROUP,
+    PLAN_KPI_GROUP_GONE_DETAIL,
     GroupInfo,
     TenantGroup,
     active_groups,
@@ -7608,7 +7609,7 @@ async def save_plan_settings(
             if pct is None:
                 continue  # an empty cell asks for nothing, even of a group archived since the editor loaded
             if group is None or not group.is_active or group.portal_account_id != tenant_by_company[row['company_id']]:
-                raise ValueError(f'unknown KPI group {group_id} for company {row["company_id"]}')
+                raise ValueError(PLAN_KPI_GROUP_GONE_DETAIL.format(group_id=group_id, company_id=row['company_id']))
     # Same upper cut as the editor's own listing (`branches_not_yet_left`): a plan for months after the
     # branch left the tenant could never be shown again.
     windows = await fetch_reporting_windows(db, branch_ids)

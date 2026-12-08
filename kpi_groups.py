@@ -16,6 +16,14 @@ from models import Appointment, Company, FinancialTransaction, KpiGroup, KpiGrou
 
 CATALOG_CACHE_KEY = 'kpi_group_catalog'
 
+# Answers the SPA recognises by text (`web/src/kpiGroups.js`: `kpiGroupErrorKey`, `kpiGroupsStateStale`,
+# `planSettingsGroupGone`). Changing one means changing the page; `tests/test_kpi_error_contract.py` keeps them in step.
+KPI_GROUPS_CONFLICT_DETAIL = 'KPI groups were changed by someone else; reload and try again'
+KPI_GROUP_TITLE_TAKEN_DETAIL = 'an active group with this title already exists'
+KPI_GROUP_UNAVAILABLE_DETAIL = 'unknown or inactive KPI group for this branch'
+KPI_GROUP_NOT_FOUND_DETAIL = 'KPI group not found'
+PLAN_KPI_GROUP_GONE_DETAIL = 'unknown KPI group {group_id} for company {company_id}'
+
 # Outer-join this (LEFT JOIN (membership JOIN active group) ON pair), or join it to keep grouped lines only.
 # Tenant match (group of the branch's tenant) is kept on the write side, not here: a per-row subquery cost 25-50% on
 # heavy reports. Writes enforce it, and `reassign_branch_from_admin_only_tenant` clears a moved branch's rows.

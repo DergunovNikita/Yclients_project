@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 import dashboard_service
+import kpi_groups
 from dashboard_service import fetch_plan_fact, fetch_plan_settings, save_plan_settings
 from kpi_helpers import group_member, group_plan_pct, kpi_group
 from models import (
@@ -300,6 +301,7 @@ async def test_the_save_endpoint_rejects_retired_percent_fields_and_foreign_grou
 
     assert retired.status_code == 422
     assert foreign.status_code == 400
+    assert foreign.json()['detail'] == kpi_groups.PLAN_KPI_GROUP_GONE_DETAIL.format(group_id=4, company_id=1)
     assert fine.status_code == 200 and fine.json()['data']['branches'][0]['group_pcts']['2'] == 10.0
 
 

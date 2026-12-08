@@ -24,12 +24,17 @@ from dashboard_service import (
     factual_now,
     fetch_reporting_windows,
 )
-from kpi_groups import clear_group_cache
+from kpi_groups import (
+    KPI_GROUP_NOT_FOUND_DETAIL,
+    KPI_GROUP_TITLE_TAKEN_DETAIL,
+    KPI_GROUP_UNAVAILABLE_DETAIL,
+    KPI_GROUPS_CONFLICT_DETAIL,
+    clear_group_cache,
+)
 from models import Company, KpiGroup, KpiGroupService, ServiceCatalog
 from portal_audit import log_portal_audit
 
 TITLE_MAX_LENGTH = 60
-KPI_GROUPS_CONFLICT_DETAIL = 'KPI groups were changed by someone else; reload and try again'
 # First key of the two-int advisory lock form, next to `PLAN_SETTINGS_LOCK_NAMESPACE` (7301); the second is the tenant.
 KPI_GROUPS_LOCK_NAMESPACE = 7302
 
@@ -101,7 +106,7 @@ async def _tenant_groups(db: AsyncSession, portal_account_id: int) -> list[KpiGr
 def _assert_title_free(title: str, others: list[KpiGroup]) -> None:
     needle = title.lower()
     if any(group.is_active and group.title.lower() == needle for group in others):
-        raise ValueError('an active group with this title already exists')
+        raise ValueError(KPI_GROUP_TITLE_TAKEN_DETAIL)
 
 
 async def list_groups(db: AsyncSession, portal_account_id: int) -> list[dict[str, Any]]:
@@ -189,7 +194,7 @@ async def update_groups(
         await _lock_tenants(db, {portal_account_id})
         groups = {int(group.id): group for group in await _tenant_groups(db, portal_account_id)}
         if not set(ids) <= set(groups):
-            raise KpiGroupNotFound('unknown KPI group')
+            raise KpiGroupNotFound(KPI_GROUP_NOT_FOUND_DETAIL)
 
         cleaners = {
             'title': _clean_title,
@@ -217,7 +222,7 @@ async def update_groups(
                 other_id != group_id and final_active[other_id] and final_title[other_id].lower() == needle
                 for other_id in groups
             ):
-                raise ValueError('an active group with this title already exists')
+                raise ValueError(KPI_GROUP_TITLE_TAKEN_DETAIL)
 
         now = utcnow()
         for group_id, edit in edits.items():
@@ -469,7 +474,7 @@ async def save_service_management(
                 continue
             group = groups.get(int(group_id))
             if group is None or not group.is_active or group.portal_account_id != tenants.get(company_id):
-                raise ValueError('unknown or inactive KPI group for this branch')
+                raise ValueError(KPI_GROUP_UNAVAILABLE_DETAIL)
 
         memberships = {
             (int(row.company_id), int(row.service_id)): row
