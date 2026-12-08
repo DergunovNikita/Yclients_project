@@ -39,7 +39,7 @@
     <div class="alert error" id="error" hidden></div>
     <div class="alert success" id="success" hidden></div>
 
-    <section class="admin-card admin-card--tenant" id="tenant-switcher-section" data-jump-target="tenant" data-jump-label="Сеть" data-i18n-attr="data-jump-label:admin.jumpTenant" hidden>
+    <section class="admin-card" id="tenant-switcher-section" data-jump-target="tenant" data-jump-label="Сеть" data-i18n-attr="data-jump-label:admin.jumpTenant" hidden>
       <div class="admin-card__header">
         <div>
           <h2 data-i18n="admin.businessNetwork">Бизнес-сеть</h2>
@@ -127,7 +127,7 @@
         <label><span data-i18n="admin.credLogin">YClients login</span><input type="text" id="yclients-credential-login" name="yclients_login" autocomplete="off" /></label>
         <label><span data-i18n="admin.credPassword">YClients password</span><input type="password" id="yclients-credential-password" name="yclients_password" autocomplete="new-password" /></label>
         <label><span data-i18n="admin.branches">Филиалы</span><select id="yclients-credential-branches" multiple></select></label>
-        <label class="admin-checkbox"><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Активен</span></label>
+        <label><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Активен</span></label>
         <button type="button" class="btn btn--ghost" id="test-yclients-credential-draft" data-i18n="admin.test">Проверить</button>
         <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" hidden data-i18n="common.cancel">Отмена</button>
         <button type="submit" class="btn btn--primary" id="save-yclients-credential" data-i18n="admin.save">Сохранить</button>

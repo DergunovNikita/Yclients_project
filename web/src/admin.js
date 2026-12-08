@@ -1131,7 +1131,7 @@ function renderMetricVisibility() {
       const cells = metrics
         .map(
           (metric) =>
-            `<td><label class="admin-checkbox"><input type="checkbox" data-mv-role="${escapeHtml(role)}" ` +
+            `<td><label><input type="checkbox" data-mv-role="${escapeHtml(role)}" ` +
             `data-mv-code="${escapeHtml(metric.code)}"${visible.has(metric.code) ? ' checked' : ''} /></label></td>`
         )
         .join('');

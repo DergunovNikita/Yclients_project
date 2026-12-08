@@ -47,7 +47,7 @@ function renderCalculationScope(scope) {
     ? t('reports.personalScopeBranch', { branch: scope.company_title })
     : '';
   return `
-    <div class="reports-note reports-note--info reports-calculation-scope">
+    <div class="reports-note reports-note--info">
       <strong>${escapeHtml(t('reports.personalScopeTitle', { name: staffName }))}</strong>
       <span>${escapeHtml(t('reports.personalScopeDescription'))}${branch ? ` ${escapeHtml(branch)}` : ''}</span>
     </div>
@@ -210,7 +210,7 @@ function renderComparison(data) {
         delta_pct: null,
       }));
   return `
-    <section class="reports-panel reports-panel--wide reports-compare" data-jump-target="report-comparison" data-jump-label="${escapeHtml(t('reports.comparison'))}">
+    <section class="reports-panel reports-panel--wide" data-jump-target="report-comparison" data-jump-label="${escapeHtml(t('reports.comparison'))}">
       <div class="reports-panel__head">
         <h3>${t('reports.comparison')}</h3>
       </div>
