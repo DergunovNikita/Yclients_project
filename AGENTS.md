@@ -75,8 +75,8 @@ auth_rate_limit.py  — in-memory лимитеры входа, регистра�
                       `demo_login_allowed`, `AUTH_RATE_LIMIT_ROUTES`)
 auth_deps.py        — FastAPI-зависимости: require_auth, роли, forbid_demo (демо read-only)
 auth_hierarchy.py   — `ROLE_LEVEL`: ранги ролей, кто кого заводит и меняет (`assignable_roles`, `can_manage_user`); константы ролей
-                      (`PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`, `CREDENTIAL_ADMIN_ROLES`) — литералов `'platform_admin'` /
-                      `'owner'` в коде нет
+                      (`PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`, `CREDENTIAL_ADMIN_ROLES`) — литералы `'platform_admin'` /
+                      `'owner'` только в определениях (`models.PORTAL_ROLES`, `ROLE_LEVEL`) и миграциях
 open_paths.py       — `OPEN_PATHS`: единственный список маршрутов без аутентификации
 create_portal_admin.py — бутстрап `platform_admin` при деплое (create-only, см. «Architecture Patterns»)
 auth_service.py     — хэш паролей, JWT, email-токены, отправка почты

@@ -334,6 +334,27 @@ def test_seed_demo_catalog_ids_do_not_collide_with_later_real_sync_ids():
         assert demo_services_after == demo_services_before
 
 
+def test_the_demo_user_is_an_owner_of_the_demo_tenant_whether_created_or_reused():
+    """The demo login must keep the tenant-owner role on both paths, or the demo shows another role's view.
+
+    Catches the owner role constant of `ensure_demo_user` pointing at another role, for a new user and for a demo user
+    left over from an earlier run with a different role.
+    """
+    with sqlite_session_with_system() as db:
+        account = seed_demo.get_or_create_demo_account(db)
+        db.flush()
+
+        created = seed_demo.ensure_demo_user(db, account.id)
+        db.flush()
+        assert (created.role, created.is_demo, created.portal_account_id) == ('owner', True, account.id)
+
+        created.role = 'barber'
+        reused = seed_demo.ensure_demo_user(db, account.id)
+        db.flush()
+        assert reused.id == created.id
+        assert (reused.role, reused.is_demo, reused.portal_account_id) == ('owner', True, account.id)
+
+
 def test_seed_demo_refuses_to_reuse_non_demo_user_email():
     with sqlite_session_with_system() as db:
         db.add(PortalAccount(id=1, label='Real tenant', is_demo=False, created_at=utcnow()))

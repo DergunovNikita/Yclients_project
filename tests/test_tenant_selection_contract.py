@@ -1,7 +1,8 @@
 """How a route picks the tenant it acts on, and what it answers when it cannot.
 
 Four places do it — the admin user routes, the YClients credential routes, the dashboard settings routes
-(`X-Portal-Account-Id` of a platform admin or an API key) and `require_tenant_context` — and they answer with
+(`X-Portal-Account-Id` of a platform admin; the API-key case is pinned in `test_dashboard_routes_refactor.py`)
+and `require_tenant_context` — and they answer with
 different statuses and texts on purpose: the SPA prints `detail` verbatim and an operator reads it, and the
 credential routes keep "not yours" (404 / 403) apart from "who are you acting for" (400). A refactor that routes all
 of them through one helper must leave every answer below as it is.

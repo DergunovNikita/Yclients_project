@@ -337,7 +337,7 @@
     found`; роль без тенанта — 403 `Tenant account is required`, чужой тенант в заголовке — 403 (актор сам его назвал); чужой **кредит** — 404
     `YClients credentials not found` (чтобы id не перебирали), и поиск идёт раньше проверки заголовка;
   - настройки тенанта на дашборде (`_require_visibility_portal_account_id`): 400 `X-Portal-Account-Id is required` / `unknown X-Portal-Account-Id`;
-  - `require_tenant_context` (синк, виджет статуса): существования не проверяет — 400 `Tenant scope is required` (ключ API), 400 заголовок, 403
+  - `require_tenant_context` (синк, виджет статуса, данные отчёта `report_usage`): существования не проверяет — 400 `Tenant scope is required` (ключ API), 400 заголовок, 403
     `Tenant account is required`.
   Общее одно — `require_known_portal_account(db, id, status_code=…, detail=…)` (`auth_scope.py`): «такой тенант есть», статус и текст задаёт
   вызывающий; тексты не сводятся к одному. Контракт держит `tests/test_tenant_selection_contract.py`.
@@ -347,7 +347,7 @@
   читалось бы «чужой тенант». Порядок держит `test_a_target_user_is_checked_in_the_same_order_on_every_route`.
 - **Литералы ролей `platform_admin` / `owner` в коде не пишутся**: `PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`,
   `CREDENTIAL_ADMIN_ROLES` из `auth_hierarchy` (литерал живёт только в определениях — `models.PORTAL_ROLES`, `ROLE_LEVEL` — и в миграциях; `models`
-  `auth_hierarchy` импортировать не должен: цикл). `CREDENTIAL_ADMIN_ROLES` — и те, кто задаёт настройки тенанта на дашборде (видимость, порядок
+  не должен импортировать `auth_hierarchy`: цикл). `CREDENTIAL_ADMIN_ROLES` — и те, кто задаёт настройки тенанта на дашборде (видимость, порядок
   филиалов, KPI-группы). «Роль без личной строки `staff`» (`POST /auth/admin/users` не заводит `admin` / `barber`) — `models.PORTAL_MIRROR_POSITIONS`,
   а не `BRANCH_SCOPE_ROLES`: тот решает скоуп данных, и будущая роль вне него молча перестала бы создаваться.
 - **Открытые пути — один набор** `OPEN_PATHS` (`open_paths.py`), точные совпадения; его читают `auth_deps.require_auth` и `api.require_api_key`.

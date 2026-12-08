@@ -465,6 +465,8 @@ async def admin_create_user(
     portal_account_id = actor.portal_account_id
     if actor.role == PLATFORM_ADMIN_ROLE:
         if body.role == PLATFORM_ADMIN_ROLE:
+            # Unreachable while `assert_can_assign_role` refuses a target of rank 0;
+            # kept so that a loosened gate cannot hand a platform admin a tenant.
             portal_account_id = None
         elif body.portal_account_id is not None:
             await require_known_portal_account(
