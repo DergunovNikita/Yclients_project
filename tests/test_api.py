@@ -367,8 +367,11 @@ async def test_the_raw_table_api_is_gone(path, client):
     assert response.status_code == 404
 
 
-@pytest.mark.parametrize('bare, mirrored', [('/auth', '/dashboard/auth'), ('/onboarding', '/dashboard/onboarding')])
-def test_every_portal_route_is_served_under_both_prefixes(bare, mirrored):
+@pytest.mark.parametrize('bare, mirrored, pinned', [
+    ('/auth', '/dashboard/auth', [('POST', '/login'), ('GET', '/admin/users')]),
+    ('/onboarding', '/dashboard/onboarding', [('GET', '/state')]),
+])
+def test_every_portal_route_is_served_under_both_prefixes(bare, mirrored, pinned):
     """The site's nginx reaches these routers only as `/dashboard/...`, direct mode only as the bare prefix.
 
     A router included under one prefix alone answers in dev and 404s on the site (or the other way round), and no
@@ -383,4 +386,6 @@ def test_every_portal_route_is_served_under_both_prefixes(bare, mirrored):
         }
 
     assert served(bare), 'the check found no routes under the bare prefix'
+    # A symmetric loss (a router mounted under neither prefix) would otherwise pass: pin a route of each router.
+    assert set(pinned) <= served(bare)
     assert served(bare) == served(mirrored)

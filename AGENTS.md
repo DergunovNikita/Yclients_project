@@ -70,7 +70,7 @@ scripts/            — служебные: `set_reporting_window` (окно о�
 auth_routes.py      — эндпоинты аутентификации: регистрация, вход, refresh, `/me`, пароль и email-токены, сессии; общие `_user_payload` /
                       `_unique_conflict` / `NewPassword` импортирует и админский модуль
 auth_admin_routes.py — админка пользователей и учёток (`/admin/*`, `/portal-accounts`, привязка к YClients, провижининг, рассылка доступов);
-                      включает `credential_router`; **монтирует `api.py`** (`/auth` и `/dashboard/auth`) рядом с `auth_routes` — тот админский модуль не импортирует
+                      включает `credential_router`; **монтирует `api.py`** (`/auth` и `/dashboard/auth`) рядом с `auth_routes`; `auth_routes` админский модуль не импортирует — цикла нет
 auth_rate_limit.py  — in-memory лимитеры входа, регистрации, сброса и смены пароля и демо-входа (`enforce_auth_rate_limit`,
                       `demo_login_allowed`, `AUTH_RATE_LIMIT_ROUTES`)
 auth_deps.py        — FastAPI-зависимости: require_auth, роли, forbid_demo (демо read-only)
@@ -337,7 +337,7 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
 
 ### Добавление нового endpoint
 1. Портальные/дашборд-эндпоинты — в `auth_routes.py` (сессии) / `auth_admin_routes.py` (админка) / `dashboard_routes.py` / `onboarding_routes.py`
-   с зависимостями доступа (`get_dashboard_access`, роли); модель в `models.py` и тест рядом, `api.py` не трогаем (новый роутер — другое дело: его монтирует `api.py`). На мутации навешивать `forbid_demo` (демо read-only).
+   с зависимостями доступа (`get_dashboard_access`, роли); модель в `models.py` и тест рядом, `api.py` не трогаем (новый роутер — другое дело: его монтирует `api.py` под обоими префиксами, `/auth` и `/dashboard/auth` (или `/onboarding` и `/dashboard/onboarding`), иначе на сайте он отвечает 404 — симметрию держит `test_every_portal_route_is_served_under_both_prefixes`). На мутации навешивать `forbid_demo` (демо read-only).
    Все скалярные id в query/path/header/телах — `Int32Id` из `api_types.py` (весь диапазон int32, иначе 422: номер вне него упал бы на
    int32-колонке 500-кой; знак не проверяется — id демо-тенанта отрицательные); списки в телах — не длиннее `MAX_BODY_ITEMS`.
    Настройки тенанта (`/dashboard/metric-visibility`, `/dashboard/branch-order` — через `_require_visibility_portal_account_id`): у ключа API и
