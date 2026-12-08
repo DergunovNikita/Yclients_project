@@ -57,6 +57,16 @@ else
   fail "pytest fast subset failed"
 fi
 
+# 3b) models vs. the schema of a migrated local copy of production (only when a database is named)
+if [[ -n "${SCHEMA_DRIFT_DATABASE_URL:-}" ]]; then
+  info "scripts/check_schema_drift.py"
+  if python scripts/check_schema_drift.py; then
+    ok "schema drift"
+  else
+    fail "the models differ from the migrated schema"
+  fi
+fi
+
 # 4) auth frontend runtime tests, if local Node/npm are available
 if [[ -x "$LOCAL_BIN/node" && -x "$LOCAL_BIN/npm" ]]; then
   info "npm run test:auth"
