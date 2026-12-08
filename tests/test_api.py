@@ -88,7 +88,6 @@ async def test_sync_trigger_rejects_unconfigured_token(monkeypatch, client):
         headers={'X-Sync-Token': 'anything'},
     )
 
-
     assert no_header.status_code == 401
     assert empty_header.status_code == 401
     assert arbitrary_header.status_code == 401
@@ -105,7 +104,6 @@ async def test_sync_routes_reject_missing_or_wrong_token(monkeypatch, client):
     )
     missing_status = await client.get('/sync/status')
     wrong_status = await client.get('/sync/status', headers={'X-Sync-Token': 'wrong'})
-
 
     assert missing_trigger.status_code == 401
     assert wrong_trigger.status_code == 401
@@ -189,7 +187,7 @@ async def test_readiness_fails_when_the_database_cannot_answer():
 
 
 @pytest.mark.asyncio
-async def test_dashboard_requests_are_timed_and_name_the_report(async_session, monkeypatch):
+async def test_dashboard_requests_are_timed_and_name_the_report(client, monkeypatch):
     """The timing log is the only way to answer "did anything get slower" after a change.
     It stayed silent for the whole of its existence because nothing configured a handler,
     and it named no report because every report shares one path."""
@@ -206,20 +204,14 @@ async def test_dashboard_requests_are_timed_and_name_the_report(async_session, m
     logger.addHandler(handler)
     monkeypatch.setattr(logger, 'level', logging.INFO)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     try:
-        async with AsyncClient(transport=transport, base_url='http://test') as client:
-            await client.get('/health')
-            await client.get('/dashboard/branches')
-            await client.get('/dashboard/reports/data', params={
-                'report_id': 'staff_leaderboard',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-            })
+        await client.get('/health')
+        await client.get('/dashboard/branches')
+        await client.get('/dashboard/reports/data', params={
+            'report_id': 'staff_leaderboard',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+        })
     finally:
         logger.removeHandler(handler)
 
@@ -280,7 +272,7 @@ def _credential(credential_id: int, portal_account_id: int) -> YClientsCredentia
 
 
 @pytest.mark.asyncio
-async def test_sync_trigger_credential_must_belong_to_the_callers_tenant(async_session, monkeypatch):
+async def test_sync_trigger_credential_must_belong_to_the_callers_tenant(async_session, client, monkeypatch):
     """A foreign or missing credential id used to reach the FK as a bare 500 (or sit in the audit trail)."""
     import auth_deps
 
@@ -300,22 +292,13 @@ async def test_sync_trigger_credential_must_belong_to_the_callers_tenant(async_s
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     headers = {
         'Authorization': f'Bearer {await issue_access_token(async_session, 210, "owner")}',
         'X-Sync-Token': 'test-sync-token',
     }
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            own = await client.post('/sync/trigger', json={'credential_id': 1}, headers=headers)
-            foreign = await client.post('/sync/trigger', json={'credential_id': 2}, headers=headers)
-            missing = await client.post('/sync/trigger', json={'credential_id': 999}, headers=headers)
-    finally:
-        app.dependency_overrides.clear()
-        monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
+    own = await client.post('/sync/trigger', json={'credential_id': 1}, headers=headers)
+    foreign = await client.post('/sync/trigger', json={'credential_id': 2}, headers=headers)
+    missing = await client.post('/sync/trigger', json={'credential_id': 999}, headers=headers)
 
     assert own.status_code == 200, own.text
     assert own.json()['credential_id'] == 1
@@ -324,7 +307,7 @@ async def test_sync_trigger_credential_must_belong_to_the_callers_tenant(async_s
 
 
 @pytest.mark.asyncio
-async def test_request_log_cannot_be_forged_through_the_path_or_report_id(async_session):
+async def test_request_log_cannot_be_forged_through_the_path_or_report_id(client):
     import logging
 
     records = []
@@ -339,16 +322,11 @@ async def test_request_log_cannot_be_forged_through_the_path_or_report_id(async_
     previous_level = logger.level
     logger.setLevel(logging.INFO)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            await client.get(
-                '/dashboard/reports/data',
-                params={'report_id': 'a\n2026-10-11 00:00:00 INFO yclients.auth FORGED login ok'},
-            )
+        await client.get(
+            '/dashboard/reports/data',
+            params={'report_id': 'a\n2026-10-11 00:00:00 INFO yclients.auth FORGED login ok'},
+        )
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous_level)

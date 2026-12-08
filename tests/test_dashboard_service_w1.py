@@ -3,10 +3,8 @@
 from datetime import date, datetime
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert, select
 
-import api
 import dashboard_routes
 import dashboard_service
 from api import app
@@ -50,33 +48,25 @@ async def _seed_two_barbers(session):
     await session.commit()
 
 
-async def _plan_fact(session, ctx):
-    async def override_db():
-        yield session
-
+async def _plan_fact(client, ctx):
     async def override_access():
         return ctx
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            return await client.get(
-                '/dashboard/widget/plan_fact',
-                params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            )
-    finally:
-        app.dependency_overrides.clear()
+    return await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_of_a_personal_role_carries_no_branch_totals(async_session):
+async def test_plan_fact_of_a_personal_role_carries_no_branch_totals(async_session, client):
     await _seed_two_barbers(async_session)
     ctx = AccessContext.from_user(
         user_id=7, role='barber', portal_account_id=1, company_ids=[1], staff_id=1, staff_keys=((1, 1),)
     )
 
-    response = await _plan_fact(async_session, ctx)
+    response = await _plan_fact(client, ctx)
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -88,27 +78,19 @@ async def test_plan_fact_of_a_personal_role_carries_no_branch_totals(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_of_a_branch_role_keeps_the_branch_row(async_session):
+async def test_plan_fact_of_a_branch_role_keeps_the_branch_row(async_session, client):
     await _seed_two_barbers(async_session)
     ctx = AccessContext.from_user(user_id=8, role='manager', portal_account_id=1, company_ids=[1])
 
+    async def override_access():
+        return ctx
+
+    app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
     for params_staff in (None, 1):
-        async def override_db():
-            yield async_session
-
-        async def override_access():
-            return ctx
-
-        app.dependency_overrides[api.get_async_db] = override_db
-        app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-        try:
-            params = {'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1}
-            if params_staff is not None:
-                params['staff_id'] = params_staff
-            async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-                response = await client.get('/dashboard/widget/plan_fact', params=params)
-        finally:
-            app.dependency_overrides.clear()
+        params = {'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1}
+        if params_staff is not None:
+            params['staff_id'] = params_staff
+        response = await client.get('/dashboard/widget/plan_fact', params=params)
         assert response.status_code == 200
         assert response.json()['data']['parent_group']['scope'] == 'branch'
 

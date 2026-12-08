@@ -4,10 +4,7 @@ from datetime import date, datetime, time
 
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
 
-import api
-from api import app
 from kpi_helpers import group_member, kpi_group
 from models import (
     Appointment,
@@ -78,13 +75,8 @@ async def january_data(async_session):
 
 
 @pytest_asyncio.fixture
-async def http(async_session, january_data):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-        yield client
+async def http(client, january_data):
+    return client
 
 
 async def _plan_fact(http, period, **params):

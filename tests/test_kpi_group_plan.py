@@ -273,7 +273,6 @@ async def test_empty_cells_of_gone_groups_do_not_block_the_save(async_session):
 @pytest.mark.asyncio
 async def test_the_save_endpoint_rejects_retired_percent_fields_and_foreign_groups(async_session, client):
 
-
     await _seed(async_session)
 
     retired = await client.post(

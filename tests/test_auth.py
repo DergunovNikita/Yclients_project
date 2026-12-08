@@ -143,7 +143,6 @@ async def test_refresh_keeps_cookie_session_without_returning_access_token(auth_
         select(PortalRefreshToken).where(PortalRefreshToken.user_id == 1)
     )).all())
 
-
     assert missing_csrf.status_code == 403
     assert bearer_without_csrf.status_code == 403
     assert refresh.status_code == 200
@@ -245,7 +244,6 @@ async def test_sessions_list_removes_inactive_and_oldest_excess_sessions(auth_db
         headers={'Authorization': f'Bearer {create_access_token(1, "owner", 0, 100)}'},
     )
 
-
     assert response.status_code == 200
     assert [item['id'] for item in response.json()['data']] == [100, 101, 102]
     remaining_ids = list((await auth_db.scalars(
@@ -277,7 +275,6 @@ async def test_logout_requires_csrf_for_cookie_session(auth_db, monkeypatch, cli
 
     csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
     logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
-
 
     assert missing_csrf.status_code == 403
     assert bearer_without_csrf.status_code == 403
@@ -404,7 +401,6 @@ async def test_cookie_mutation_requires_csrf_but_bearer_does_not(auth_db, monkey
             json={'current_password': 'Admin12345!', 'new_password': 'Bearer12345!'},
         )
 
-
     assert missing_csrf.status_code == 403
     assert bearer_with_cookies_without_csrf.status_code == 403
     assert with_csrf.status_code == 200
@@ -430,7 +426,6 @@ async def test_platform_admin_me_without_selected_tenant(auth_db, monkeypatch, c
 
     token = await issue_access_token(auth_db, 50, 'platform_admin')
     me = await client.get('/auth/me', headers={'Authorization': f'Bearer {token}'})
-
 
     assert me.status_code == 200
     assert me.json()['data']['role'] == 'platform_admin'
@@ -460,7 +455,6 @@ async def test_platform_admin_lists_portal_accounts(auth_db, monkeypatch, client
         headers={'Authorization': f'Bearer {token}'},
     )
     alias = await client.get('/auth/admin/portal-accounts', headers={'Authorization': f'Bearer {token}'})
-
 
     assert alias.status_code == 404
     assert response.status_code == 200
@@ -534,7 +528,6 @@ async def test_platform_admin_yclients_payload_test_requires_and_audits_selected
         headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '1'},
         json=payload,
     )
-
 
     assert missing_tenant.status_code == 400
     assert unknown_tenant.status_code == 404
@@ -622,7 +615,6 @@ async def test_platform_admin_update_clears_platform_admin_tenant(auth_db, monke
         json={'full_name': 'Clean Platform'},
     )
 
-
     assert updated.status_code == 200
     await auth_db.refresh(dirty_admin)
     assert dirty_admin.portal_account_id is None
@@ -690,7 +682,6 @@ async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(au
         '/auth/admin/yclients-credentials',
         headers={**headers, 'X-Portal-Account-Id': '999'},
     )
-
 
     assert all_credentials.status_code == 400
     assert all_credentials.json()['detail'] == 'portal_account_id is required'
@@ -773,7 +764,6 @@ async def test_platform_admin_move_yclients_credentials_requires_company_ids(aut
         json={'portal_account_id': 999, 'company_ids': [], 'is_active': True},
     )
 
-
     assert response.status_code == 400
     assert 'company_ids' in response.json()['detail']
     assert unknown_tenant.status_code == 404
@@ -829,7 +819,6 @@ async def test_platform_admin_move_yclients_credentials_updates_company_bindings
         json={'portal_account_id': 2, 'company_ids': [3], 'is_active': True},
     )
 
-
     assert response.status_code == 200
     credential = await auth_db.get(YClientsCredential, 4)
     assert credential.portal_account_id == 2
@@ -866,7 +855,6 @@ async def test_platform_admin_create_yclients_credentials_rejects_unknown_tenant
             'company_ids': [],
         },
     )
-
 
     assert response.status_code == 404
     assert response.json()['detail'] == 'Portal account not found'
@@ -920,7 +908,6 @@ async def test_platform_admin_user_management_is_scoped_to_selected_tenant(auth_
         '/auth/admin/initial-passwords',
         headers={**headers, 'X-Portal-Account-Id': '2'},
     )
-
 
     assert no_tenant.status_code == 400
     assert no_tenant.json()['detail'] == 'X-Portal-Account-Id is required'
@@ -986,7 +973,6 @@ async def test_platform_admin_creates_tenant_users_in_selected_existing_tenant(a
             'company_ids': [1],
         },
     )
-
 
     assert owner.status_code == 200
     assert owner.json()['data']['role'] == 'owner'
@@ -1076,7 +1062,6 @@ async def test_onboarding_branches_queue_full_sync(auth_db, monkeypatch, client)
         json={'credential_id': credential_id, 'company_ids': [1, 2]},
     )
 
-
     assert branches.status_code == 200
     data = branches.json()['data']
     assert data['source_type'] == 'yclients'
@@ -1134,7 +1119,6 @@ async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_
         json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
     )
 
-
     assert response.status_code == 409
 
 
@@ -1184,7 +1168,6 @@ async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypa
         headers={'Authorization': f'Bearer {token}'},
         json={'credential_id': credential_id, 'company_ids': [3]},
     )
-
 
     assert branches.status_code == 200
     branch = (
@@ -1264,7 +1247,6 @@ async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_crede
         json={'credential_id': credential_id, 'company_ids': [3]},
     )
 
-
     assert branches.status_code == 200
     branch = (
         await auth_db.execute(select(PortalBranch).where(PortalBranch.company_id == 3))
@@ -1278,7 +1260,7 @@ async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_crede
 
 
 @pytest.mark.asyncio
-async def test_register_requires_email_verification_before_login(auth_db, monkeypatch):
+async def test_register_requires_email_verification_before_login(auth_db, client, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setattr('auth_routes.AUTH_PUBLIC_REGISTRATION_ENABLED', True)
     monkeypatch.setattr('auth_routes.AUTH_EMAIL_VERIFY_REQUIRED', True)
@@ -1289,31 +1271,25 @@ async def test_register_requires_email_verification_before_login(auth_db, monkey
 
     monkeypatch.setattr('auth_service.send_auth_email', _capture_email)
 
-    async def override_db():
-        yield auth_db
+    created = await client.post(
+        '/auth/register',
+        json={'email': 'newuser@example.com', 'password': 'NewUser123!', 'full_name': 'New'},
+    )
+    assert created.status_code == 200
+    assert created.json()['message_key'] == 'register.verifySuccess'
+    login = await client.post('/auth/login', json={'email': 'newuser@example.com', 'password': 'NewUser123!'})
+    assert login.status_code == 403
+    assert login.json()['detail'] == 'Email verification required'
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/register',
-            json={'email': 'newuser@example.com', 'password': 'NewUser123!', 'full_name': 'New'},
-        )
-        assert created.status_code == 200
-        assert created.json()['message_key'] == 'register.verifySuccess'
-        login = await client.post('/auth/login', json={'email': 'newuser@example.com', 'password': 'NewUser123!'})
-        assert login.status_code == 403
-        assert login.json()['detail'] == 'Email verification required'
-
-        assert len(sent) == 1
-        raw_token = sent[0][2].split('token=', 1)[1].split()[0]
-        verified = await client.post('/auth/verify-email', json={'token': raw_token})
-        assert verified.status_code == 200
-        login_after_verify = await client.post(
-            '/auth/login',
-            json={'email': 'newuser@example.com', 'password': 'NewUser123!'},
-        )
-        assert login_after_verify.status_code == 200
+    assert len(sent) == 1
+    raw_token = sent[0][2].split('token=', 1)[1].split()[0]
+    verified = await client.post('/auth/verify-email', json={'token': raw_token})
+    assert verified.status_code == 200
+    login_after_verify = await client.post(
+        '/auth/login',
+        json={'email': 'newuser@example.com', 'password': 'NewUser123!'},
+    )
+    assert login_after_verify.status_code == 200
 
     created_user = (
         await auth_db.execute(select(PortalUser).where(PortalUser.email == 'newuser@example.com'))
@@ -1343,7 +1319,6 @@ async def test_register_email_failure_rolls_back_unverified_account(auth_db, mon
         '/auth/register',
         json={'email': 'mailfail@example.com', 'password': 'MailFail123!', 'full_name': 'Mail Fail'},
     )
-
 
     assert failed.status_code == 503
     assert failed.json()['detail'] == 'Email delivery failed'
@@ -1405,7 +1380,6 @@ async def test_login_rate_limit_is_scoped_by_email_and_ip(auth_db, monkeypatch):
     different_email = await post_login('203.0.113.10', 'other@example.com')
     different_ip = await post_login('203.0.113.11', 'admin@example.com')
 
-
     assert first.status_code == 401
     assert second.status_code == 401
     assert limited.status_code == 429
@@ -1442,7 +1416,6 @@ async def test_login_rate_limit_ignores_spoofed_forwarded_for_by_default(auth_db
             headers={'X-Forwarded-For': '203.0.113.12'},
         )
 
-
     assert first.status_code == 401
     assert second.status_code == 401
     assert limited.status_code == 429
@@ -1468,7 +1441,6 @@ async def test_login_rate_limit_has_route_ip_aggregate_bucket(auth_db, monkeypat
     async with AsyncClient(transport=other_transport, base_url='http://test') as client:
         other_ip = await client.post('/auth/login', json={'email': 'three@example.com', 'password': 'wrong'})
 
-
     assert first.status_code == 401
     assert second.status_code == 401
     assert limited.status_code == 429
@@ -1483,7 +1455,6 @@ async def test_forgot_password_rate_limit_preserves_email_cooldown_flow(auth_db,
 
     first = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
     second = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
-
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -1523,7 +1494,6 @@ async def test_reset_password_rate_limit_does_not_consume_valid_token(auth_db, m
             '/auth/reset-password',
             json={'token': raw_token, 'password': 'Changed12345!'},
         )
-
 
     assert invalid.status_code == 400
     assert limited.status_code == 429
@@ -1569,7 +1539,6 @@ async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monk
         headers={'Authorization': f'Bearer {token}'},
         json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
     )
-
 
     assert state.status_code == 200
     assert state.json()['data']['step'] == 'pending_credentials'
@@ -2063,7 +2032,6 @@ async def test_owner_manages_yclients_credentials(auth_db, monkeypatch, client):
         assert secret not in checked_after_update.text
         assert secret not in listed.text
 
-
     audits = (
         await auth_db.execute(
             select(PortalAuditEvent)
@@ -2161,7 +2129,6 @@ async def test_saved_yclients_credentials_test_failures_are_sanitized(auth_db, m
         headers={'Authorization': f'Bearer {token}'},
     )
 
-
     assert failed.status_code == 400
     assert failed.json()['detail'] == 'Data source authentication failed'
     assert corrupt.status_code == 500
@@ -2256,7 +2223,6 @@ async def test_cross_tenant_update_and_delete_match_not_found_response(auth_db, 
     )
     missing_delete = await client.delete('/auth/admin/users/999998', headers=headers)
     cross_tenant_delete = await client.delete('/auth/admin/users/70', headers=headers)
-
 
     assert missing_patch.status_code == 404
     assert cross_tenant_patch.status_code == 404
@@ -2436,7 +2402,6 @@ async def test_initial_passwords_endpoint_lists_pending_invites_without_password
     assert branch_row['staff_id'] == 9004
     assert branch_row['company_ids'] == [1]
     assert branch_row['password_reset_sent_at'] is None
-
 
     # Bulk provisioning asks nobody, so the label has to come from the CRM position — it is
     # what the user list shows and the only thing per-role money visibility can key on.
@@ -2733,7 +2698,6 @@ async def test_mass_provision_requires_real_staff_email(auth_db, monkeypatch, cl
         headers={'Authorization': f'Bearer {token}'},
     )
 
-
     assert response.status_code == 200
     data = response.json()['data']
     assert data['created_count'] == 1
@@ -2832,7 +2796,6 @@ async def test_distribute_credentials_reports_invite_failures_after_rollback(aut
         json={'user_ids': [12, 13]},
     )
 
-
     # The rollback expires the loaded rows; the second recipient must still be processed, not 500 the batch.
     assert response.status_code == 200
     data = response.json()['data']
@@ -2880,7 +2843,6 @@ async def test_distribute_credentials_does_not_leak_cross_tenant_email(auth_db, 
         headers={'Authorization': f'Bearer {token}'},
         json={'user_ids': [71]},
     )
-
 
     assert response.status_code == 200
     # No trace of the tenant-B user's email anywhere in the payload, not just outside `errors`.
@@ -3451,7 +3413,6 @@ async def test_unonboarded_owner_sees_no_users_from_other_tenants(auth_db, monke
     users = await client.get('/auth/admin/users', headers=headers)
     passwords = await client.get('/auth/admin/initial-passwords', headers=headers)
 
-
     assert users.status_code == 200
     assert users.json()['data'] == []
     assert passwords.status_code == 200
@@ -3518,7 +3479,6 @@ async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db
         headers={'Authorization': f'Bearer {tenant_b_token}'},
     )
 
-
     assert from_tenant_a.status_code == 200
     # Tenant A's admin opening their own page must not write tenant B's Staff mirror row.
     assert repaired_by_a == 0
@@ -3555,7 +3515,6 @@ async def test_delete_session_is_scoped_to_the_owning_user(auth_db, monkeypatch,
         select(func.count()).select_from(PortalRefreshToken).where(PortalRefreshToken.id == 501)
     )
     own_delete = await client.delete('/auth/sessions/501', headers={'Authorization': f'Bearer {owner_token}'})
-
 
     assert attack.status_code == 404
     assert still_present == 1
