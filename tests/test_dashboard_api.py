@@ -6612,7 +6612,7 @@ async def test_summary_excludes_placeholder_admin_appointments_from_revenue_and_
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
         Staff(id=1, name='Master', position='Барбер', company_id=1),
-        Staff(id=2, name='Администратор Ривьера', position='Администратор', company_id=1),
+        Staff(id=2, name='Администратор Branch A', position='Администратор', company_id=1),
         Client(id=1, name='Client 1', company_id=1),
         Client(id=2, name='Client 2', company_id=1),
     ])
@@ -7322,7 +7322,7 @@ async def test_dashboard_staff_filter_excludes_waitlist_and_fired_staff(async_se
     async_session.add(Staff(id=20, name='Fired', position='Барбер', company_id=1, fired=1))
     async_session.add(Staff(id=30, name='Лист ожидания', position='Системный', company_id=1, fired=0))
     async_session.add(Staff(id=40, name='Admin', position='Администратор', company_id=2, fired=0))
-    async_session.add(Staff(id=50, name='Администратор Ривьера', position='Администратор', company_id=2, fired=0))
+    async_session.add(Staff(id=50, name='Администратор Branch A', position='Администратор', company_id=2, fired=0))
     await async_session.commit()
 
     async def override_db():

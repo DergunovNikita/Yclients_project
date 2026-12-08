@@ -1365,14 +1365,14 @@ def test_sync_financial_transactions_coerces_blank_numeric_fields():
         db.add(Company(id=1, title='Salon', group_id=1))
         db.commit()
 
-        # Shape taken verbatim from the row that broke branch 85779 in production.
+        # Shape taken from a production row.
         api = FakeFinancialTransactionsAPI([{
-            'id': 63998288,
+            'id': 9001,
             'date': '2018-11-25 19:27:44',
             'amount': -43881,
             'document_id': '',
             'expense': {'id': '', 'title': ''},
-            'account': {'id': 134378},
+            'account': {'id': 9002},
             'record_id': '',
             'visit_id': '',
             'sold_item_id': '',
@@ -1381,10 +1381,10 @@ def test_sync_financial_transactions_coerces_blank_numeric_fields():
             api, db, '1', start_date='2018-01-01', end_date='2018-12-31', db_company_id=1
         ) is True
 
-        transaction = db.get(FinancialTransaction, 63998288)
+        transaction = db.get(FinancialTransaction, 9001)
         for field in ('expense_id', 'document_id', 'record_id', 'visit_id', 'sold_item_id'):
             assert getattr(transaction, field) is None, field
-        assert transaction.account_id == 134378
+        assert transaction.account_id == 9002
 
 
 def test_purge_source_window_keeps_goods_transactions_outside_requested_window():

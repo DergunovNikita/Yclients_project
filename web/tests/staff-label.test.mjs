@@ -11,46 +11,46 @@ const translate = (key) => ({
 
 test('a labelled row shows the role and keeps the bare name for titles', () => {
   assert.deepEqual(
-    staffOption({ name: 'Эльмира', category: 'administrator' }, { translate }),
-    { name: 'Эльмира', text: 'Эльмира — администратор' },
+    staffOption({ name: 'Admin A', category: 'administrator' }, { translate }),
+    { name: 'Admin A', text: 'Admin A — администратор' },
   );
-  assert.equal(staffOption({ name: 'Ян', category: 'mixed' }, { translate }).text, 'Ян — барбер/админ');
+  assert.equal(staffOption({ name: 'Barber B', category: 'mixed' }, { translate }).text, 'Barber B — барбер/админ');
 });
 
 test('the branch suffix follows the label and stays in the title name', () => {
   assert.deepEqual(
-    staffOption({ name: 'Ян', category: 'barber' }, { branchTitle: 'Арбат', translate }),
-    { name: 'Ян · Арбат', text: 'Ян — барбер · Арбат' },
+    staffOption({ name: 'Barber B', category: 'barber' }, { branchTitle: 'Branch A', translate }),
+    { name: 'Barber B · Branch A', text: 'Barber B — барбер · Branch A' },
   );
 });
 
 test('a barber level replaces the generic role word', () => {
   const level = { key: 'премиумбарбер', title: 'ПРЕМИУМ-барбер' };
   assert.deepEqual(
-    staffOption({ name: 'Рауф', category: 'barber', level }, { branchTitle: 'Арбат', translate }),
-    { name: 'Рауф · Арбат', text: 'Рауф — ПРЕМИУМ-барбер · Арбат' },
+    staffOption({ name: 'Barber A', category: 'barber', level }, { branchTitle: 'Branch A', translate }),
+    { name: 'Barber A · Branch A', text: 'Barber A — ПРЕМИУМ-барбер · Branch A' },
   );
   assert.equal(
-    staffOption({ name: 'Рауф', category: 'mixed', level }, { branchTitle: 'Арбат', translate }).text,
-    'Рауф — ПРЕМИУМ-барбер / администратор · Арбат',
+    staffOption({ name: 'Barber A', category: 'mixed', level }, { branchTitle: 'Branch A', translate }).text,
+    'Barber A — ПРЕМИУМ-барбер / администратор · Branch A',
   );
   assert.equal(
-    staffOption({ name: 'Рауф', category: 'barber', level: null }, { translate }).text,
-    'Рауф — барбер',
+    staffOption({ name: 'Barber A', category: 'barber', level: null }, { translate }).text,
+    'Barber A — барбер',
   );
 });
 
 test('a row without a category (portal owner) is shown as before', () => {
-  assert.deepEqual(staffOption({ name: 'Анна', category: null }, { branchTitle: 'Арбат', translate }), {
-    name: 'Анна · Арбат',
-    text: 'Анна · Арбат',
+  assert.deepEqual(staffOption({ name: 'Owner A', category: null }, { branchTitle: 'Branch A', translate }), {
+    name: 'Owner A · Branch A',
+    text: 'Owner A · Branch A',
   });
   assert.equal(staffRoleLabel(undefined, translate), '');
 });
 
 test('a branch without a title is named by its id', () => {
   const tr = (key, params) => `${key}:${params.id}`;
-  assert.equal(branchRowTitle({ company_title: 'Ривьера', company_id: 7 }, tr), 'Ривьера');
+  assert.equal(branchRowTitle({ company_title: 'Branch B', company_id: 7 }, tr), 'Branch B');
   assert.equal(branchRowTitle({ company_title: '', company_id: 7 }, tr), 'dash.branchFallbackWithId:7');
 });
 

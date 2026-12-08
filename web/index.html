@@ -1087,9 +1087,10 @@
     }
 
     /* "Разрез" is one fixed narrow column in every plan table (network, branch, staff, administrators), so it lines
-       up from table to table and leaves the room to the metrics. The width breaks "Oldboy Москва / (ТРЦ Ривьера)"
-       and "Oldboy / Яхромская". The names render uppercase (th), so the text box (128 - 8px padding) has to be wider
-       than "OLDBOY МОСКВА" and "КОВАЛЕВСКОЙ, 6" (~114px) and narrower than "OLDBOY ЯХРОМСКАЯ" (~137px).
+       up from table to table and leaves the room to the metrics. The width breaks a two-word branch name with a bracketed
+       mall name and a one-word branch name with a long street. The names render uppercase (th), so the text box
+       (128 - 8px padding) has to be wider than the longest unbreakable word of the first kind and a short street
+       with a house number (~114px) and narrower than a long one-word name (~137px).
        Phones keep their own pinned width below. */
     @media (min-width: 561px) {
       .branch-cell,

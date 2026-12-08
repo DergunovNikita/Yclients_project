@@ -122,8 +122,8 @@ FIRST = {
         {'id': 21, 'title': 'Gel'},
     ],
     'staff': [
-        {'id': 30, 'name': 'Rauf', 'email': 'rauf@example.com', 'specialization': 'barber',
-         'position': {'id': 141895, 'title': 'ТОП-барбер'}, 'rating': 4.5, 'votes_count': 12, 'bookable': False,
+        {'id': 30, 'name': 'Barber A', 'email': 'barber-a@example.com', 'specialization': 'barber',
+         'position': {'id': 1001, 'title': 'ТОП-барбер'}, 'rating': 4.5, 'votes_count': 12, 'bookable': False,
          'user_id': 99, 'is_fired': False},
         {'id': 31, 'name': 'Ana', 'position': 'Администратор', 'fired': 0},
     ],
@@ -170,7 +170,7 @@ SECOND = {
         {'id': 21, 'title': 'Gel', 'barcode': '1', 'last_change_date': '2025-01-06T10:00:00+0300'},
     ],
     'staff': [
-        {'id': 30, 'name': 'Rauf R', 'email': 'not-an-email', 'position': {'title': 'Барбер'}, 'fired': 1},
+        {'id': 30, 'name': 'Barber A renamed', 'email': 'not-an-email', 'position': {'title': 'Барбер'}, 'fired': 1},
         {'id': 31, 'name': 'Ana', 'position': 'Администратор', 'rating': 3.0, 'bookable': True, 'user_id': 1},
         {'id': 32, 'name': 'New', 'is_fired': True},
     ],
@@ -335,10 +335,10 @@ def test_create_writes_every_column_the_payload_carries():
         'category_id': 7, 'last_change_date': datetime(2025, 1, 5, 7, 0),
     }
     assert first['staff'][30] == {
-        'name': 'Rauf', 'email': 'rauf@example.com', 'specialization': 'barber', 'position': 'ТОП-барбер',
-        'position_id': 141895, 'rating': 4.5, 'votes_count': 12, 'bookable': False, 'fired': 0, 'user_id': 99,
+        'name': 'Barber A', 'email': 'barber-a@example.com', 'specialization': 'barber', 'position': 'ТОП-барбер',
+        'position_id': 1001, 'rating': 4.5, 'votes_count': 12, 'bookable': False, 'fired': 0, 'user_id': 99,
     }
-    assert first['staff_position'] == {30: (141895, 'ТОП-барбер'), 31: (None, 'Администратор')}
+    assert first['staff_position'] == {30: (1001, 'ТОП-барбер'), 31: (None, 'Администратор')}
     assert first['client'][40] == {
         'name': 'Ivan', 'phone': '+7', 'email': 'i@example.com', 'birth_date': date(1990, 5, 17),
         'visits_count': 4, 'last_visit_date': date(2025, 1, 8), 'discount': 5.0,
@@ -397,13 +397,13 @@ def test_update_overwrites_every_column_including_the_ones_the_payload_dropped()
     assert second['good'][21]['barcode'] == '1'
     assert second['good'][21]['last_change_date'] == datetime(2025, 1, 6, 7, 0)
     assert second['staff'][30] == {
-        'name': 'Rauf R', 'email': None, 'specialization': None, 'position': 'Барбер', 'position_id': None,
+        'name': 'Barber A renamed', 'email': None, 'specialization': None, 'position': 'Барбер', 'position_id': None,
         'rating': None, 'votes_count': None, 'bookable': True, 'fired': 1, 'user_id': None,
     }
     assert second['staff'][31]['rating'] == 3.0 and second['staff'][31]['user_id'] == 1
     assert second['staff'][32]['fired'] == 1
     # The month's snapshot is written once; a fired employee is not re-snapshotted.
-    assert second['staff_position'] == {30: (141895, 'ТОП-барбер'), 31: (None, 'Администратор')}
+    assert second['staff_position'] == {30: (1001, 'ТОП-барбер'), 31: (None, 'Администратор')}
     assert second['client'][40] == {
         'name': 'Ivan renamed', 'phone': None, 'email': None, 'birth_date': None, 'visits_count': 5,
         'last_visit_date': date(2025, 1, 20), 'discount': 0.0,

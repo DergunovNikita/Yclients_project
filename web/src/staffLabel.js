@@ -1,4 +1,4 @@
-// The staff selectors tell a stand from a chair: «Эльмира — администратор». The label is only
+// The staff selectors tell a stand from a chair: «<Имя> — администратор». The label is only
 // display text — whatever needs the bare name (a section title) reads `option.dataset.name`.
 const ROLE_KEYS = {
   administrator: 'dash.staffRoleAdministrator',

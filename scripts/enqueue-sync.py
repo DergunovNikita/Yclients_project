@@ -8,7 +8,7 @@ Examples:
   scripts/enqueue-sync.py --tenant 1 --mode incremental
   scripts/enqueue-sync.py --global --mode full --initiator cli
   scripts/enqueue-sync.py --status
-  scripts/enqueue-sync.py --tenant 1 --companies 148406,85779 --dry-run
+  scripts/enqueue-sync.py --tenant 1 --companies 1001,1002 --dry-run
 """
 
 from __future__ import annotations

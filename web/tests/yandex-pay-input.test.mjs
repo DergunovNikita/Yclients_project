@@ -68,7 +68,7 @@ const ROWS = [
     default_data_through: '2026-10-07', max_data_through: '2026-10-08', counted: true,
   },
   {
-    company_id: 3, company_title: 'ВДНХ', value: 70, data_through: '2026-10-08',
+    company_id: 3, company_title: 'Филиал C', value: 70, data_through: '2026-10-08',
     default_data_through: '2026-10-07', max_data_through: '2026-10-08', counted: false,
   },
 ];
