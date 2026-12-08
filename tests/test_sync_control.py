@@ -1217,3 +1217,156 @@ def test_a_failed_progress_write_rolls_back_the_control_session_and_the_run_goes
     assert ran == ['first', 'second']
     assert database.control_db.rollbacks == 1
     assert 'second' in recorded
+
+
+# ---------- job queue state: the outcomes the status widget reads ----------
+
+JOB_TABLES = [SyncJob.__table__, SyncJobEvent.__table__, SyncRun.__table__, SyncState.__table__]
+
+
+def _running_job(session, **overrides) -> SyncJob:
+    job = SyncJob(
+        mode='incremental', initiator='worker', status='running', company_ids=[], progress_pct=40,
+        current_stage='Клиенты', step_results=[], requested_at=datetime(2026, 5, 1, 10, 0),
+        started_at=datetime(2026, 5, 1, 10, 1), **overrides,
+    )
+    session.add(job)
+    session.commit()
+    return job
+
+
+def test_finishing_a_successful_job_completes_it_with_the_step_results():
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session, error_message='left from an earlier attempt')
+        steps = [{'step': 'clients', 'ok': True}]
+
+        SyncJobService().finish_job(session, job, {'status': 'success', 'sync_result': {'step_results': steps}})
+
+        session.expire_all()
+        stored = session.get(SyncJob, job.id)
+        assert stored.status == 'success'
+        assert stored.progress_pct == 100
+        assert stored.finished_at is not None
+        assert stored.error_message is None
+        assert stored.step_results == steps
+
+
+@pytest.mark.parametrize(
+    'result, expected_error',
+    [
+        ({'status': 'failed', 'error': 'boom', 'detail': 'ignored'}, 'boom'),
+        ({'status': 'failed', 'detail': 'the detail'}, 'the detail'),
+        ({'status': 'failed'}, 'failed'),
+    ],
+)
+def test_finishing_a_failed_job_keeps_its_progress_and_reports_the_error(result, expected_error):
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session)
+
+        SyncJobService().finish_job(session, job, result)
+
+        session.expire_all()
+        stored = session.get(SyncJob, job.id)
+        assert stored.status == 'failed'
+        assert stored.progress_pct == 40
+        assert stored.finished_at is not None
+        assert stored.error_message == expected_error
+
+
+def test_releasing_a_job_puts_it_back_in_the_queue_as_if_never_started():
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session, run_id=None, error_message='stale')
+        job.finished_at = datetime(2026, 5, 1, 11, 0)
+        session.commit()
+
+        SyncJobService().release_job_to_queue(session, job)
+
+        session.expire_all()
+        stored = session.get(SyncJob, job.id)
+        assert stored.status == 'queued'
+        assert stored.started_at is None and stored.finished_at is None
+        assert stored.run_id is None and stored.error_message is None
+        assert stored.progress_pct == 0
+
+
+def test_a_recorded_event_survives_serialization_unchanged():
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session)
+        service = SyncJobService()
+
+        event = service.record_event(
+            session, job.id, portal_account_id=7, stage_key='clients', status='ok', elapsed_seconds=1.5,
+            message='done', payload={'rows': 3},
+        )
+
+        session.expire_all()
+        stored = session.get(SyncJobEvent, event.id)
+        serialized = service.serialize_event(stored)
+        assert serialized['job_id'] == job.id
+        assert (serialized['portal_account_id'], serialized['stage_key'], serialized['status']) == (7, 'clients', 'ok')
+        assert serialized['elapsed_seconds'] == 1.5
+        assert (serialized['message'], serialized['payload']) == ('done', {'rows': 3})
+        assert serialized['created_at'] is not None
+
+
+def test_an_event_without_a_payload_serializes_an_empty_one():
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session)
+        service = SyncJobService()
+
+        event = service.record_event(session, job.id)
+
+        assert service.serialize_event(event)['payload'] == {}
+
+
+def test_an_event_for_no_job_is_not_written():
+    with _sqlite_session(JOB_TABLES) as session:
+        assert SyncJobService().record_event(session, None, message='orphan') is None
+
+        assert session.query(SyncJobEvent).count() == 0
+
+
+def test_an_uncommitted_event_disappears_with_the_rollback():
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session)
+
+        SyncJobService().record_event(session, job.id, message='pending', commit=False)
+        session.rollback()
+
+        assert session.query(SyncJobEvent).count() == 0
+
+
+@pytest.mark.parametrize('given, stored', [(150, 100), (-5, 0), (37, 37)])
+def test_progress_is_clamped_to_a_percentage(given, stored):
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session)
+
+        SyncJobService().update_progress(session, job.id, progress_pct=given)
+
+        session.expire_all()
+        assert session.get(SyncJob, job.id).progress_pct == stored
+
+
+def test_progress_fields_are_written_independently():
+    with _sqlite_session(JOB_TABLES) as session:
+        job = _running_job(session)
+        service = SyncJobService()
+
+        service.update_progress(session, job.id, current_stage='Записи')
+        service.update_progress(session, job.id, step_results=[{'step': 'clients'}])
+
+        session.expire_all()
+        stored = session.get(SyncJob, job.id)
+        assert stored.current_stage == 'Записи'
+        assert stored.step_results == [{'step': 'clients'}]
+        assert stored.progress_pct == 40
+
+
+def test_progress_for_no_job_or_an_unknown_job_is_a_quiet_no_op():
+    with _sqlite_session(JOB_TABLES) as session:
+        service = SyncJobService()
+
+        service.update_progress(session, None, progress_pct=10)
+        service.update_progress(session, 999, progress_pct=10)
+
+        assert session.query(SyncJob).count() == 0

@@ -27,17 +27,22 @@ from models import (
 )
 import sync_pipeline
 from sync_pipeline import (
+    _settle_empty_source_window,
     execute_sync,
     full_sync_start_date,
     purge_appointment_window,
     purge_full_refresh_window,
     run_sync_step,
     purge_source_window,
+    sync_accounts,
     sync_financial_transactions,
     sync_comments,
     sync_clients,
+    sync_good_categories,
+    sync_goods,
     sync_goods_transactions,
     sync_records,
+    sync_service_categories,
     sync_services,
     sync_staff,
 )
@@ -2803,3 +2808,116 @@ def test_a_failing_progress_callback_does_not_replace_the_step_result_or_stop_la
     assert calls == ['first', 'second']
     output = capsys.readouterr().out
     assert 'RuntimeError' in output and 'secret' not in output
+
+
+# ---------- failure paths that must not leave half a result ----------
+
+class _CatalogAPI:
+    def get_accounts(self, company_id):
+        return [{'id': 2, 'title': 'New till'}]
+
+    def get_good_categories(self, company_id):
+        return [{'id': 2, 'title': 'New category'}]
+
+    def get_goods(self, company_id):
+        return [{'good_id': 2, 'title': 'New good'}]
+
+    def get_service_categories(self, company_id):
+        return [{'id': 2, 'title': 'New service category'}]
+
+
+CATALOG_STEPS = [
+    pytest.param(sync_accounts, AccountCatalog, AccountCatalog.account_id, id='accounts'),
+    pytest.param(sync_good_categories, GoodCategoryCatalog, GoodCategoryCatalog.category_id, id='good_categories'),
+    pytest.param(sync_goods, GoodCatalog, GoodCatalog.good_id, id='goods'),
+    pytest.param(
+        sync_service_categories, ServiceCategoryCatalog, ServiceCategoryCatalog.category_id, id='service_categories'
+    ),
+]
+
+
+@pytest.mark.parametrize('step, model, key', CATALOG_STEPS)
+def test_a_catalog_step_whose_commit_fails_rolls_back_and_reports_failure(monkeypatch, step, model, key):
+    with sqlite_session_with_system([Group.__table__, Company.__table__, model.__table__]) as db:
+        db.add(Group(id=1, title='G'))
+        db.add(Company(id=1, title='Salon', group_id=1))
+        db.add(model(company_id=1, **{key.key: 1}, title='Existing', updated_at=datetime(2026, 1, 1)))
+        db.commit()
+
+        rollbacks = []
+        real_rollback = db.rollback
+
+        def failing_commit():
+            raise RuntimeError('database went away')
+
+        def counting_rollback():
+            rollbacks.append(True)
+            real_rollback()
+
+        monkeypatch.setattr(db, 'commit', failing_commit)
+        monkeypatch.setattr(db, 'rollback', counting_rollback)
+
+        assert step(_CatalogAPI(), db, '1', db_company_id=1) is False
+
+        assert rollbacks
+        assert [getattr(row, key.key) for row in db.query(model)] == [1]
+
+
+def test_an_empty_source_window_is_marked_covered_and_deletes_nothing():
+    with sqlite_session_with_system(
+        [Group.__table__, Company.__table__, Comment.__table__, SyncSourceState.__table__]
+    ) as db:
+        db.add(Group(id=1, title='G'))
+        db.add(Company(id=1, title='Salon', group_id=1))
+        db.add(Comment(id=1, company_id=1, date=datetime(2025, 1, 5, 12), text='kept'))
+        db.commit()
+
+        assert _settle_empty_source_window(db, '1', 'comments', '2025-01-01', '2025-01-31', 1) is True
+
+        state = db.get(SyncSourceState, {'company_id': 1, 'source': 'comments'})
+        assert (state.period_start, state.period_end) == (date(2025, 1, 1), date(2025, 1, 31))
+        assert db.query(Comment).count() == 1
+
+
+@pytest.mark.parametrize('start, end', [(None, '2025-01-31'), ('2025-01-01', None), ('', '')])
+def test_an_empty_source_window_without_dates_records_nothing(start, end):
+    with sqlite_session_with_system(
+        [Group.__table__, Company.__table__, SyncSourceState.__table__]
+    ) as db:
+        db.add(Group(id=1, title='G'))
+        db.add(Company(id=1, title='Salon', group_id=1))
+        db.commit()
+
+        assert _settle_empty_source_window(db, '1', 'comments', start, end, 1) is True
+
+        assert db.query(SyncSourceState).count() == 0
+
+
+def test_an_empty_source_window_without_a_database_session_is_still_a_success():
+    assert _settle_empty_source_window(None, '1', 'comments', '2025-01-01', '2025-01-31', 1) is True
+
+
+def test_an_empty_source_window_whose_commit_fails_rolls_back_without_recording_coverage(monkeypatch):
+    with sqlite_session_with_system(
+        [Group.__table__, Company.__table__, SyncSourceState.__table__]
+    ) as db:
+        db.add(Group(id=1, title='G'))
+        db.add(Company(id=1, title='Salon', group_id=1))
+        db.commit()
+        rollbacks = []
+        real_rollback = db.rollback
+
+        def failing_commit():
+            raise RuntimeError('database went away')
+
+        def counting_rollback():
+            rollbacks.append(True)
+            real_rollback()
+
+        monkeypatch.setattr(db, 'commit', failing_commit)
+        monkeypatch.setattr(db, 'rollback', counting_rollback)
+
+        assert _settle_empty_source_window(db, '1', 'comments', '2025-01-01', '2025-01-31', 1) is False
+
+        assert rollbacks
+        assert db.query(SyncSourceState).count() == 0
