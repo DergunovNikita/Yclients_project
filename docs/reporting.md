@@ -193,7 +193,8 @@
   `fetch_appointments_breakdown`, режим `local` (причина — `appointments_breakdown.local_reason`: `period_includes_today` / `reporting_window` /
   `upstream_error`; предупреждение «Точные метрики YClients временно недоступны» — только для `upstream_error`) — те же записи, что в таблицах;
   `ready` (агрегаты YClients) — `current_canceled_count` как «Неявки», карточки и таблицы могут разойтись. Заметка «Что считается» называет режим.
-- **Рейтинги: средний чек допуслуг и косметики.** В таблицах `extra_services` (мастера), `cosmo_barber`, `cosmo_admin` есть `avg` = сумма /
+- **Рейтинги: средний чек допуслуг и косметики.** Доски строит `plan_fact_payload.staff_leaderboards_payload` (порядок ключей ответа и
+  сортировка ничьих — `(имя, филиал, id филиала, id сотрудника)` — часть контракта). В таблицах `extra_services` (мастера), `cosmo_barber`, `cosmo_admin` есть `avg` = сумма /
   количество (`None` при нулевом количестве или недоступной сумме допуслуг), колонка «Ср. чек, ₽» после «Суммы», сортировка «По среднему чеку». Это деньги:
   `hide_staff_leaderboard_financials` (`dashboard_redaction.py`) снимает `avg` вместе с `sum`, когда скрыта `revenue`; косметические таблицы уходят вместе с
   `cosmo_sum`; `pct` («Косметика, %» — доля личной выручки) снимается при скрытой `revenue`, даже когда сумма космо видна.

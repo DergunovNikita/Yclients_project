@@ -11,7 +11,8 @@ import dashboard_service
 import sync_pipeline
 from api import app
 from auth_scope import AccessContext
-from dashboard_service import _staff_leaderboards_payload, fetch_plan_fact, level_key
+from dashboard_service import fetch_plan_fact, level_key
+from plan_fact_payload import staff_leaderboards_payload
 from helpers import load_migration, sqlite_session_with_system
 from models import (
     Appointment, Company, FinancialTransaction, Group, ManualFactMetric, PlanMetric, Staff, StaffPositionMonth,
@@ -484,7 +485,7 @@ def _board_group(staff_id, title, *, avg, visits, category='barber', company_id=
 
 
 def test_the_average_check_board_ranks_barbers_and_skips_the_ineligible():
-    boards = _staff_leaderboards_payload([
+    boards = staff_leaderboards_payload([
         _board_group(1, 'Low', avg=1000.0, visits=10.0),
         _board_group(2, 'High', avg=2500.0, visits=4.0),
         _board_group(3, 'No visits', avg=9000.0, visits=0.0),

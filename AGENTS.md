@@ -101,6 +101,9 @@ dashboard_filters.py — листовой модуль предикатов и �
                       `appt_revenue_filters`, `service_paid_filters`, `physical_account_condition`, …), окно отчётности
                       (`reporting_window_clause`, `ReportingWindow`), `DateRange`, `StaffSelection` (`staff_match` / `staff_in`),
                       `factual_now`; БД читает только `fetch_reporting_windows`, `dashboard_service` не импортирует
+plan_fact_payload.py — чистая сборка ответа План/факта (без БД и `dashboard_service`): ячейки метрик (`metric_cells`), рейтинги
+                      (`staff_leaderboards_payload`), плитка «KPI товаров», округление (`round_half_up_int`, `round_metric_value`);
+                      нижний слой: округление плана и ручных фактов берут из него, сам он `dashboard_service` не импортирует
 dashboard_reports.py — реестр отчётов (`REPORT_DEFINITIONS`), диспетчер `fetch_report_data`, сравнение периодов
 report_payload.py   — форма ответа отчёта: `ReportRequest`, `card`/`chart`/`table`/`ranking_table`, `ReportInputError`,
                       константы форматов колонок (`MONEY_FORMAT` … `TEXT_FORMAT`, `DATE_FORMAT`)
@@ -130,7 +133,7 @@ deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршру�
 
 | Правишь | Читай |
 |---|---|
-| `dashboard_filters.py`, `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
+| `dashboard_filters.py`, `plan_fact_payload.py`, `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
 | ОПЗ, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
 | `manual_fact*`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики; на фронте `manualEntryEditor.js`, `manualEditors.js`, `editorDrafts.js` | `docs/manual-facts-and-payments.md` |
 | `auth_*.py`, `portal_*.py`, `open_paths.py`, `onboarding_routes.py`, `data_sources.py`, `yclients_credential*.py`, роли и зеркальные строки `staff` (`models.py`), скоуп `company_ids` / `staff_ids`, скрытие денег и блоков; на фронте `auth.js`, `idleSession.js`, `personalScope.js`, `multiSelect.js` | `docs/roles-and-access.md` |

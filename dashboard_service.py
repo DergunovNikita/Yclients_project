@@ -72,8 +72,20 @@ from plan_config import (
     STAFF_CATEGORY_LABELS,
     MetricCatalog,
     metric_scope_for_category,
-    is_visible_staff_plan,
     normalize_staff_category,
+)
+from plan_fact_payload import (
+    client_fact_diagnostics,
+    derive_metric_values,
+    goods_kpi_execution_payload,
+    is_visible_staff_row,
+    metric_cells,
+    round_half_up_int,
+    round_metric_value,
+    round_optional,
+    selected_staff_plan_payload,
+    staff_leaderboards_payload,
+    sum_metric_components,
 )
 from kpi_groups import (
     ACTIVE_GROUP_LINK,
@@ -1028,86 +1040,6 @@ def _transaction_title_lookup():
         .group_by(Transaction.appointment_id, Transaction.service_id)
         .subquery()
     )
-
-
-def _derive_metric_values(
-    values: dict[str, float],
-    *,
-    include_zero_derived: bool,
-    prefer_explicit: bool = True,
-) -> dict[str, float]:
-    out = {code: float(value) for code, value in values.items() if value is not None}
-
-    clients = out.get('clients', 0.0)
-    avg_check_denominator = out.get('avg_check_denominator', clients)
-    if (not prefer_explicit or 'avg_check_total' not in out) and (
-        include_zero_derived or {'revenue', 'clients'} <= out.keys()
-    ):
-        out['avg_check_total'] = (
-            out.get('revenue', 0.0) / avg_check_denominator
-            if avg_check_denominator
-            else 0.0
-        )
-
-    if (not prefer_explicit or 'opz_pct' not in out) and (
-        include_zero_derived or {'opz_qty', 'clients'} <= out.keys()
-    ):
-        out['opz_pct'] = 100.0 * out.get('opz_qty', 0.0) / clients if clients else 0.0
-
-    if (not prefer_explicit or 'extra_services_pct' not in out) and (
-        include_zero_derived
-        or ('extra_services_qty' in out and 'clients' in out)
-    ):
-        denominator = out.get('extra_services_denominator', clients)
-        out['extra_services_pct'] = (
-            100.0 * out.get('extra_services_qty', 0.0) / denominator
-            if denominator
-            else 0.0
-        )
-
-    return out
-
-
-def _sum_metric_components(component_rows: list[dict[str, float]], catalog: MetricCatalog) -> dict[str, float]:
-    summed: dict[str, float] = {}
-    for values in component_rows:
-        for code in catalog.raw_codes:
-            if code in values:
-                summed[code] = summed.get(code, 0.0) + float(values[code] or 0.0)
-    return _derive_metric_values(summed, include_zero_derived=False, prefer_explicit=False)
-
-
-def _round_optional(value: Optional[float]) -> Optional[float]:
-    if value is None:
-        return None
-    return round(float(value), 2)
-
-
-def _round_half_up_int(value: float) -> float:
-    """School-style rounding: 16.5 → 17, unlike Python's banker's round()."""
-    if value >= 0:
-        return float(math.floor(value + 0.5))
-    return float(-math.floor(-value + 0.5))
-
-
-def _round_metric_value(value: Optional[float], fmt: str) -> Optional[float]:
-    """Round a plan/fact metric value to the precision its display format expects."""
-    if value is None:
-        return None
-    v = float(value)
-    if fmt == 'number':
-        return _round_half_up_int(v)
-    return round(v, 2)
-
-
-def _completion_status(completion_pct: Optional[float]) -> str:
-    if completion_pct is None:
-        return 'no-plan'
-    if completion_pct >= 100:
-        return 'ok'
-    if completion_pct >= 80:
-        return 'warn'
-    return 'bad'
 
 
 async def _revenue_block(
@@ -4148,7 +4080,7 @@ async def _fact_metric_components(
         await _service_group_counts(db, start, end, company_id, factual_at)
     )
     values.update(goods_metrics)
-    return _derive_metric_values(values, include_zero_derived=True, prefer_explicit=False)
+    return derive_metric_values(values, include_zero_derived=True, prefer_explicit=False)
 
 
 async def _staff_fact_components_by_branch(
@@ -4321,7 +4253,7 @@ async def _staff_fact_components_by_branch(
             }
             values.update(service_groups_by_staff.get(staff_id) or _group_facts(groups, []))
         values.update(goods_metrics_by_staff.get(staff_id, {}))
-        facts_by_staff[staff_id] = _derive_metric_values(
+        facts_by_staff[staff_id] = derive_metric_values(
             values,
             include_zero_derived=True,
             prefer_explicit=False,
@@ -4400,7 +4332,7 @@ async def _plan_metric_components_by_company(
     for row in rows:
         out.setdefault(row.company_id, {})[row.metric_code] = float(row.value or 0)
     return {
-        company_id: _derive_metric_values(_with_derived_extras_plan(values, catalog), include_zero_derived=False)
+        company_id: derive_metric_values(_with_derived_extras_plan(values, catalog), include_zero_derived=False)
         for company_id, values in out.items()
     }
 
@@ -4428,7 +4360,7 @@ async def _plan_rules_for_branch(
     for code in catalog.group_codes:
         for group_code, is_active, fraction in group_pcts.values():
             if is_active and group_code == code:
-                rules[code] = _round_optional(fraction * 100.0)
+                rules[code] = round_optional(fraction * 100.0)
     for field, code in PLAN_RULE_METRIC_CODES.items():
         if (value := _setting_display_value(setting, field)) is not None:
             rules[code] = value
@@ -4519,7 +4451,7 @@ async def _plan_metric_components_by_staff(
         if row.staff_category in STAFF_CATEGORIES:
             categories[staff_id] = row.staff_category
     return {
-        staff_id: _derive_metric_values(
+        staff_id: derive_metric_values(
             values if categories.get(staff_id) == 'administrator' else _with_derived_extras_plan(values, catalog),
             include_zero_derived=False,
         )
@@ -4832,370 +4764,6 @@ async def _resolve_plan_period(
             return month_start, month_end
 
     return start, end
-
-
-def _metric_cells(
-    plan_values: dict[str, float],
-    fact_values: dict[str, float],
-    metrics: tuple[dict[str, Any], ...],
-) -> list[dict[str, Any]]:
-    cells = []
-    for metric in metrics:
-        code = metric['code']
-        fmt = metric['format']
-        plan = _round_metric_value(plan_values.get(code), fmt)
-        fact = _round_metric_value(fact_values.get(code, 0.0), fmt)
-        remaining = None if plan is None else _round_metric_value(
-            (plan or 0.0) - (fact or 0.0), fmt
-        )
-        if plan is None:
-            completion_pct = None
-        elif plan == 0:
-            completion_pct = 100.0 if (fact or 0) >= 0 else None
-        else:
-            completion_pct = 100.0 * (fact or 0.0) / plan
-        cells.append({
-            'code': code,
-            'plan': plan,
-            'fact': fact,
-            'remaining': remaining,
-            'completion_pct': _round_metric_value(completion_pct, 'percent'),
-            'status': _completion_status(completion_pct),
-        })
-    return cells
-
-
-def _has_fact_values(fact_values: dict[str, float]) -> bool:
-    return any(float(value or 0.0) != 0.0 for value in fact_values.values())
-
-
-def _is_visible_staff_row(
-    plan_values: dict[str, float],
-    fact_values: dict[str, float],
-    category: str,
-) -> bool:
-    """Show everyone who worked, plus everyone who was planned.
-
-    A month without plans is not a month without employees: hiding staff whose plan is
-    missing turned an unfilled plan into vanished barbers. A plan with zero clients is
-    the explicit «does not work here this month» switch and still hides the row.
-    Administrators stay listed regardless — they are the anchors event attribution
-    distributes across, so an empty period must not drop them from the table.
-    """
-    return is_visible_staff_plan(plan_values) and (
-        bool(plan_values)
-        or _has_fact_values(fact_values)
-        or category == 'administrator'
-    )
-
-
-def _metric_fact_value(group: dict[str, Any], code: str) -> float:
-    for cell in group.get('metrics') or []:
-        if cell.get('code') == code:
-            return float(cell.get('fact') or 0.0)
-    return 0.0
-
-
-def _metric_fact_optional(group: dict[str, Any], code: str) -> float | None:
-    for cell in group.get('metrics') or []:
-        if cell.get('code') != code:
-            continue
-        value = cell.get('fact')
-        return None if value is None else float(value or 0.0)
-    return None
-
-
-def _metric_plan_value(group: dict[str, Any], code: str) -> float | None:
-    for cell in group.get('metrics') or []:
-        if cell.get('code') == code:
-            value = cell.get('plan')
-            return None if value is None else float(value or 0.0)
-    return None
-
-
-STAFF_LEADERBOARD_LIMIT = 5
-
-
-def _staff_leaderboards_payload(
-    groups: list[dict[str, Any]],
-    extra_revenue_by_staff: dict[int, float] | None = None,
-    extra_revenue_available: bool = True,
-    branch_groups: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Top-N staff leaderboards per metric, used by the ratings report."""
-    extra_revenue_by_staff = extra_revenue_by_staff or {}
-    branch_groups = branch_groups or []
-    staff = [group for group in groups if group.get('staff_id') is not None]
-    barbers = [group for group in staff if (group.get('category') or 'unknown') == 'barber']
-    admins = [group for group in staff if (group.get('category') or 'unknown') == 'administrator']
-
-    def share(value: float, total: float) -> Optional[float]:
-        return _round_metric_value(100.0 * value / total, 'percent') if total else None
-
-    def average(total: Optional[float], qty: Optional[float]) -> Optional[float]:
-        if total is None or qty is None or qty <= 0:
-            return None
-        return _round_metric_value(total / qty, 'money')
-
-    def identity(group: dict[str, Any]) -> dict[str, Any]:
-        return {
-            'staff': group.get('title'),
-            'staff_id': group.get('staff_id'),
-            'company_id': group.get('company_id'),
-            'company_title': group.get('company_title'),
-        }
-
-    def top_rows(
-        rows: list[dict[str, Any]],
-        metric: str,
-        *,
-        eligibility=None,
-    ) -> list[dict[str, Any]]:
-        eligible = [
-            row for row in rows
-            if (
-                eligibility(row)
-                if eligibility is not None
-                else row.get(metric) is not None and float(row.get(metric) or 0.0) > 0
-            )
-        ]
-        eligible.sort(key=lambda row: (
-            -float(row.get(metric) or 0.0),
-            str(row.get('staff') or ''),
-            str(row.get('company_title') or ''),
-            int(row.get('company_id') or 0),
-            int(row.get('staff_id') or 0),
-        ))
-        return eligible[:STAFF_LEADERBOARD_LIMIT]
-
-    def extra_rows(
-        source: list[dict[str, Any]],
-        *,
-        include_revenue: bool,
-    ) -> list[dict[str, Any]]:
-        total = sum(_metric_fact_value(group, 'extra_services_qty') for group in source)
-        rows = []
-        for group in source:
-            qty = _metric_fact_optional(group, 'extra_services_qty')
-            row = identity(group)
-            row.update({
-                'qty': _round_metric_value(qty, 'number'),
-                'pct': _round_metric_value(
-                    _metric_fact_optional(group, 'extra_services_pct'),
-                    'percent',
-                ),
-            })
-            if include_revenue:
-                amount = (
-                    _round_metric_value(extra_revenue_by_staff.get(group.get('staff_id'), 0.0), 'money')
-                    if extra_revenue_available else None
-                )
-                row.update({
-                    'sum': amount,
-                    'avg': average(amount, qty),
-                    'share_pct': share(qty or 0.0, total),
-                })
-            rows.append(row)
-        return rows
-
-    def cosmo_rows(source: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        total = sum(_metric_fact_value(group, 'cosmo_sum') for group in source)
-        rows = []
-        for group in source:
-            amount = _metric_fact_value(group, 'cosmo_sum')
-            revenue = _metric_fact_value(group, 'revenue')
-            qty = _metric_fact_value(group, 'cosmo_qty')
-            row = identity(group)
-            row.update({
-                'qty': _round_metric_value(qty, 'number'),
-                'sum': _round_metric_value(amount, 'money'),
-                'avg': average(amount, qty),
-                'pct': share(amount, revenue),
-                'share_pct': share(amount, total),
-            })
-            rows.append(row)
-        return rows
-
-    def opz_rows(source: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        rows = []
-        for group in source:
-            row = identity(group)
-            row.update({
-                'qty': _round_metric_value(_metric_fact_value(group, 'opz_qty'), 'number'),
-                'pct': _round_metric_value(_metric_fact_value(group, 'opz_pct'), 'percent'),
-            })
-            rows.append(row)
-        return rows
-
-    def value_rows(source: list[dict[str, Any]], code: str, fmt: str) -> list[dict[str, Any]]:
-        rows = []
-        for group in source:
-            row = identity(group)
-            row['value'] = _round_metric_value(_metric_fact_value(group, code), fmt)
-            rows.append(row)
-        return rows
-
-    def avg_check_rows(source: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        rows = []
-        for group in source:
-            row = identity(group)
-            row.update({
-                'value': _metric_fact_optional(group, 'avg_check_total'),
-                'visits': _round_metric_value(_metric_fact_value(group, 'clients'), 'number'),
-            })
-            rows.append(row)
-        return top_rows(
-            rows,
-            'value',
-            eligibility=lambda row: float(row.get('visits') or 0.0) > 0 and row.get('value') is not None,
-        )
-
-    def avg_check_plan_rows(source: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        rows = []
-        for group in source:
-            plan = _metric_plan_value(group, 'avg_check_total')
-            if plan is None or plan <= 0:
-                continue
-            fact = _metric_fact_value(group, 'avg_check_total')
-            row = identity(group)
-            row.update({
-                'plan': _round_metric_value(plan, 'money'),
-                'fact': _round_metric_value(fact, 'money'),
-                'pct': _round_metric_value(100.0 * fact / plan, 'percent'),
-            })
-            rows.append(row)
-        return top_rows(rows, 'pct', eligibility=lambda row: float(row.get('plan') or 0.0) > 0)
-
-    extra_barber_rows = extra_rows(barbers, include_revenue=True)
-    extra_admin_rows = extra_rows(admins, include_revenue=False)
-    extra_barber_rankings = {
-        metric: top_rows(extra_barber_rows, metric)
-        for metric in ('qty', 'sum', 'pct', 'avg')
-    }
-    extra_admin_rankings = {
-        metric: top_rows(extra_admin_rows, metric)
-        for metric in ('qty', 'pct')
-    }
-    cosmo_barber_rows = cosmo_rows(barbers)
-    cosmo_admin_rows = cosmo_rows(admins)
-    cosmo_barber_rankings = {
-        metric: top_rows(cosmo_barber_rows, metric) for metric in ('qty', 'sum', 'pct', 'avg')
-    }
-    # No 'pct' for administrators: it is a share of personal revenue, and they have no revenue metric.
-    cosmo_admin_rankings = {
-        metric: top_rows(cosmo_admin_rows, metric) for metric in ('qty', 'sum', 'avg')
-    }
-    opz_barber_rows = opz_rows(barbers)
-    opz_admin_rows = opz_rows(admins)
-    opz_barber_rankings = {metric: top_rows(opz_barber_rows, metric) for metric in ('qty', 'pct')}
-    opz_admin_rankings = {metric: top_rows(opz_admin_rows, metric) for metric in ('qty', 'pct')}
-    revenue_barber = top_rows(value_rows(barbers, 'revenue', 'money'), 'value')
-    reviews_admin = top_rows(value_rows(admins, REVIEWS_QTY_CODE, 'number'), 'value')
-    payload = {
-        'extra_services_barber_rankings': extra_barber_rankings,
-        'extra_services_admin': extra_admin_rankings['qty'],
-        'extra_services_admin_rankings': extra_admin_rankings,
-        'cosmo_barber_rankings': cosmo_barber_rankings,
-        'cosmo_admin_rankings': cosmo_admin_rankings,
-        'opz_barber_rankings': opz_barber_rankings,
-        'opz_admin': opz_admin_rankings['qty'],
-        'opz_admin_rankings': opz_admin_rankings,
-        'reviews_admin': reviews_admin,
-        'revenue_barber': revenue_barber,
-        'avg_check_barber': avg_check_rows(barbers),
-        'avg_check_plan_branch': avg_check_plan_rows(branch_groups),
-        'avg_check_plan_staff': avg_check_plan_rows(barbers),
-    }
-    if not extra_revenue_available:
-        payload['_partial_reasons'] = ['extra_service_revenue']
-    return payload
-
-
-def _goods_kpi_execution_payload(groups: list[dict[str, Any]], catalog: MetricCatalog) -> list[dict[str, Any]]:
-    metric_by_code = {metric['code']: metric for metric in catalog.metrics}
-    out = []
-    for code in catalog.group_codes:
-        metric = metric_by_code[code]
-        plan_values = [
-            plan
-            for plan in (_metric_plan_value(group, code) for group in groups)
-            if plan is not None
-        ]
-        plan_raw = sum(plan_values) if plan_values else None
-        fact_raw = sum(_metric_fact_value(group, code) for group in groups)
-        cell = _metric_cells({code: plan_raw}, {code: fact_raw}, (metric,))[0]
-        out.append({
-            'code': code,
-            'label': metric['label'],
-            'format': metric['format'],
-            **{key: value for key, value in cell.items() if key != 'code'},
-        })
-    return out
-
-
-def _selected_staff_plan_payload(
-    selected_staff: dict[str, Any] | None,
-    groups: list[dict[str, Any]],
-    catalog: MetricCatalog,
-) -> dict[str, Any] | None:
-    if not selected_staff:
-        return None
-    staff_id = int(selected_staff['id'])
-    group = next((item for item in groups if item.get('staff_id') == staff_id), None)
-    if group is None:
-        return None
-    cells_by_code = {cell['code']: cell for cell in group.get('metrics') or []}
-    metrics = []
-    for metric in catalog.for_category(group.get('category')):
-        cell = cells_by_code.get(metric['code'], {})
-        metrics.append({
-            'code': metric['code'],
-            'label': metric['label'],
-            'format': metric['format'],
-            **({'kpi_group': True} if metric.get('kpi_group') else {}),
-            'plan': cell.get('plan'),
-            'fact': cell.get('fact'),
-            'remaining': cell.get('remaining'),
-            'completion_pct': cell.get('completion_pct'),
-            'status': cell.get('status'),
-            'calculation_scope': metric_scope_for_category(
-                group.get('category'),
-                metric['code'],
-            ),
-        })
-    return {
-        'company_id': group.get('company_id'),
-        'staff_id': staff_id,
-        'title': group.get('title') or selected_staff.get('name'),
-        'position': group.get('position') or selected_staff.get('position'),
-        'category': group.get('category'),
-        'category_label': group.get('category_label'),
-        'metrics': metrics,
-    }
-
-
-def _client_fact_diagnostics(branch_id: int, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    barber_groups = [group for group in groups if group.get('category') == 'barber']
-    admin_groups = [group for group in groups if group.get('category') == 'administrator']
-    if not barber_groups or not admin_groups:
-        return []
-
-    barber_clients = sum(_metric_fact_value(group, 'clients') for group in barber_groups)
-    admin_clients = sum(_metric_fact_value(group, 'clients') for group in admin_groups)
-    if abs(barber_clients - admin_clients) <= 0.01:
-        return []
-
-    return [{
-        'code': 'admin_barber_clients_mismatch',
-        'severity': 'warning',
-        'message': (
-            'Сумма завершённых визитов в факте у администраторов не равна '
-            'сумме завершённых визитов в факте у барберов'
-        ),
-        'company_id': branch_id,
-        'barber_clients_fact': _round_half_up_int(barber_clients or 0.0),
-        'administrator_clients_fact': _round_half_up_int(admin_clients or 0.0),
-    }]
 
 
 def _staff_category(staff_row: Any, plan_category: str | None, plan_values: dict[str, float] | None = None) -> str:
@@ -5843,14 +5411,14 @@ async def _staff_plan_groups_for_branch(
             fact_components_by_staff.setdefault(sid, []).append(values)
     catalog = await metric_catalog(db, [branch_id])
     facts_by_staff = {
-        sid: _sum_metric_components(component_rows, catalog)
+        sid: sum_metric_components(component_rows, catalog)
         for sid, component_rows in fact_components_by_staff.items()
     }
 
     if not include_all_staff:
         staff_rows = [
             staff for staff in staff_rows
-            if _is_visible_staff_row(
+            if is_visible_staff_row(
                 plans_by_staff.get(int(staff.id), {}),
                 facts_by_staff.get(int(staff.id), {}),
                 categories_by_staff_id[int(staff.id)],
@@ -5863,12 +5431,12 @@ async def _staff_plan_groups_for_branch(
         plan_values = plans_by_staff.get(sid, {})
         category = categories_by_staff_id[sid]
         metrics = catalog.for_category(category)
-        metric_cells = _metric_cells(
+        cells = metric_cells(
             plan_values,
             facts_by_staff.get(sid, {}),
             metrics,
         )
-        for cell in metric_cells:
+        for cell in cells:
             cell['calculation_scope'] = metric_scope_for_category(
                 category,
                 cell['code'],
@@ -5882,7 +5450,7 @@ async def _staff_plan_groups_for_branch(
             'scope': 'staff',
             'category': category,
             'category_label': STAFF_CATEGORY_LABELS.get(category, STAFF_CATEGORY_LABELS['unknown']),
-            'metrics': metric_cells,
+            'metrics': cells,
         })
     if staff_id is not None:
         return [group for group in groups if group.get('staff_id') == staff_id]
@@ -6214,7 +5782,7 @@ def _setting_display_value(setting: PlanBranchSetting | None, field: str) -> flo
     value = getattr(setting, field, None)
     if field in PERCENT_SETTING_FIELDS and value is not None:
         value = float(value) * 100.0
-    return _round_optional(value)
+    return round_optional(value)
 
 
 def _payload_branch_setting(
@@ -6227,7 +5795,7 @@ def _payload_branch_setting(
     group_pcts = {}
     for group in active_groups_of_tenant:
         row = group_rows.get(group.id)
-        group_pcts[str(group.id)] = _round_optional(row[2] * 100.0) if row is not None else None
+        group_pcts[str(group.id)] = round_optional(row[2] * 100.0) if row is not None else None
     return {
         'company_id': int(branch['id']),
         'company_title': branch['title'],
@@ -6252,14 +5820,14 @@ def _payload_staff_input(staff: dict[str, Any], item: PlanStaffInput | None) -> 
         'user_id': staff.get('user_id'),
         'is_active': staff.get('is_active', True),
         'staff_category': category if category in STAFF_CATEGORIES else 'barber',
-        'clients': _round_metric_value(item.clients, 'number') if item is not None else None,
-        'avg_check_total': _round_optional(item.avg_check_total) if item is not None else None,
-        'reviews_qty': _round_metric_value(item.reviews_qty, 'number') if item is not None else None,
-        'cosmo_qty': _round_metric_value(item.cosmo_qty, 'number') if item is not None else None,
+        'clients': round_metric_value(item.clients, 'number') if item is not None else None,
+        'avg_check_total': round_optional(item.avg_check_total) if item is not None else None,
+        'reviews_qty': round_metric_value(item.reviews_qty, 'number') if item is not None else None,
+        'cosmo_qty': round_metric_value(item.cosmo_qty, 'number') if item is not None else None,
         'extra_services_qty': (
-            _round_metric_value(item.extra_services_qty, 'number') if item is not None else None
+            round_metric_value(item.extra_services_qty, 'number') if item is not None else None
         ),
-        'extra_services_pct': _round_optional(item.extra_services_pct) if item is not None else None,
+        'extra_services_pct': round_optional(item.extra_services_pct) if item is not None else None,
         'updated_at': item.updated_at.isoformat() if item is not None else None,
     }
 
@@ -6361,17 +5929,17 @@ def _staff_metric_values_from_input(
     if category == 'administrator':
         values: dict[str, float] = {}
         if clients > 0:
-            values['clients'] = _round_half_up_int(clients)
+            values['clients'] = round_half_up_int(clients)
         if reviews_qty > 0:
-            values[REVIEWS_QTY_CODE] = _round_half_up_int(reviews_qty)
+            values[REVIEWS_QTY_CODE] = round_half_up_int(reviews_qty)
         if cosmo_qty_input > 0:
-            rounded_cosmo = _round_half_up_int(cosmo_qty_input)
+            rounded_cosmo = round_half_up_int(cosmo_qty_input)
             values['cosmo_qty'] = rounded_cosmo
             values['cosmo_sum'] = rounded_cosmo * cosmo_price
         if clients > 0 and branch_setting.get('opz_pct') is not None:
-            values['opz_qty'] = _round_half_up_int(clients * float(branch_setting['opz_pct']))
+            values['opz_qty'] = round_half_up_int(clients * float(branch_setting['opz_pct']))
         if extra_services_qty is not None:
-            values['extra_services_qty'] = _round_half_up_int(float(extra_services_qty))
+            values['extra_services_qty'] = round_half_up_int(float(extra_services_qty))
         if extra_services_pct is not None:
             values['extra_services_pct'] = float(extra_services_pct)
         return values
@@ -6382,16 +5950,16 @@ def _staff_metric_values_from_input(
     # No percent, no plan: a group the branch has not planned is "—", not a plan of zero.
     group_pcts = branch_setting.get('group_pcts') or {}
     group_qty = {
-        code: _round_half_up_int(clients * float(group_pcts[code]))
+        code: round_half_up_int(clients * float(group_pcts[code]))
         for code in catalog.group_codes
         if group_pcts.get(code) is not None
     }
-    cosmo_qty = _round_half_up_int(clients * float(branch_setting.get('cosmo_pct') or 0.0))
-    opz_qty = _round_half_up_int(clients * float(branch_setting.get('opz_pct') or 0.0))
+    cosmo_qty = round_half_up_int(clients * float(branch_setting.get('cosmo_pct') or 0.0))
+    opz_qty = round_half_up_int(clients * float(branch_setting.get('opz_pct') or 0.0))
     return {
         'revenue': clients * avg_check,
         'avg_check_total': avg_check,
-        'clients': _round_half_up_int(clients),
+        'clients': round_half_up_int(clients),
         **group_qty,
         'cosmo_qty': cosmo_qty,
         'cosmo_sum': cosmo_qty * cosmo_price,
@@ -6424,7 +5992,7 @@ def _branch_metric_values_from_staff(
                     values[code] = values.get(code, 0.0) + float(metrics[code] or 0.0)
         elif category == 'administrator' and REVIEWS_QTY_CODE in metrics:
             values[REVIEWS_QTY_CODE] = values.get(REVIEWS_QTY_CODE, 0.0) + float(metrics[REVIEWS_QTY_CODE] or 0.0)
-    return _derive_metric_values(values, include_zero_derived=False, prefer_explicit=False)
+    return derive_metric_values(values, include_zero_derived=False, prefer_explicit=False)
 
 
 def _metric_preview(metrics: dict[str, float], catalog: MetricCatalog) -> list[dict[str, Any]]:
@@ -6438,7 +6006,7 @@ def _metric_preview(metrics: dict[str, float], catalog: MetricCatalog) -> list[d
             'label': metric['label'],
             'format': metric['format'],
             **({'kpi_group': True} if metric.get('kpi_group') else {}),
-            'value': _round_metric_value(value, metric['format']),
+            'value': round_metric_value(value, metric['format']),
         })
     return cells
 
@@ -6458,7 +6026,7 @@ def _calculate_plan_settings_metrics(
         if not values:
             continue
         category = item.get('staff_category') if item.get('staff_category') in STAFF_CATEGORIES else 'barber'
-        staff_metrics[staff_id] = _derive_metric_values(values, include_zero_derived=False)
+        staff_metrics[staff_id] = derive_metric_values(values, include_zero_derived=False)
         staff_rows_by_company.setdefault(company_id, []).append((category, values))
 
     branch_metrics = {
@@ -7449,10 +7017,10 @@ async def _fetch_manual_facts(
             # `None`, not `0`: the editor posts back every row it renders, so an empty cell
             # returning a zero would read as an edit and take the author of every untouched
             # row on the first save of the day. Nothing entered is not a value of zero.
-            'value': _round_half_up_int(sum(float(item.value or 0.0) for item in items)) if items else None,
+            'value': round_half_up_int(sum(float(item.value or 0.0) for item in items)) if items else None,
             # What a whole-month Plan/fact counts for the person: the legacy value stands in for the days.
-            'month_value': _round_half_up_int(month_daily.get((company, staff), 0.0) + (legacy or 0.0)),
-            'legacy_month_value': _round_half_up_int(legacy) if legacy is not None else None,
+            'month_value': round_half_up_int(month_daily.get((company, staff), 0.0) + (legacy or 0.0)),
+            'legacy_month_value': round_half_up_int(legacy) if legacy is not None else None,
             'editable': legacy is None,
             'updated_at': latest.updated_at.isoformat() if latest is not None else None,
             'updated_by': latest.updated_by_user_id if latest is not None else None,
@@ -7464,8 +7032,8 @@ async def _fetch_manual_facts(
     )
     return {
         **empty_payload,
-        'total_value': _round_half_up_int(sum(float(row['value'] or 0.0) for row in payload_rows)),
-        'month_total_value': _round_half_up_int(sum(row['month_value'] for row in payload_rows)),
+        'total_value': round_half_up_int(sum(float(row['value'] or 0.0) for row in payload_rows)),
+        'month_total_value': round_half_up_int(sum(row['month_value'] for row in payload_rows)),
         'rows': payload_rows,
     }
 
@@ -7577,23 +7145,23 @@ async def fetch_manual_opz_facts(
     for row in payload['rows']:
         key = (int(row['company_id']), int(row['staff_id']))
         current = current_values.get(key, 0.0)
-        row['current_value'] = _round_half_up_int(current)
+        row['current_value'] = round_half_up_int(current)
         counted = key in counted_keys
         row['counted'] = counted
-        row['total_value'] = _round_half_up_int(
+        row['total_value'] = round_half_up_int(
             current + (float(row['value'] or 0.0) if counted else 0.0)
         )
     counted_rows = [row for row in payload['rows'] if row['counted']]
-    payload['manual_total'] = _round_half_up_int(
+    payload['manual_total'] = round_half_up_int(
         sum(float(row['value'] or 0.0) for row in counted_rows)
     )
-    payload['current_total'] = _round_half_up_int(
+    payload['current_total'] = round_half_up_int(
         sum(float(row['current_value'] or 0.0) for row in payload['rows'])
     )
     # `total_value` keeps the meaning it has in the shared payload (the manual sum); the
     # combined number this editor shows gets its own name.
     payload['total_value'] = payload['manual_total']
-    payload['combined_total'] = _round_half_up_int(
+    payload['combined_total'] = round_half_up_int(
         sum(float(row['total_value'] or 0.0) for row in payload['rows'])
     )
     return payload
@@ -7625,7 +7193,7 @@ def _stored_manual_value(
     items = stored.get(key)
     if not items:
         return None
-    return _round_half_up_int(sum(float(item.value or 0.0) for item in items))
+    return round_half_up_int(sum(float(item.value or 0.0) for item in items))
 
 
 def _parse_manual_value(raw: Any, metric_code: str, staff_id: int) -> float | None:
@@ -7642,7 +7210,7 @@ def _parse_manual_value(raw: Any, metric_code: str, staff_id: int) -> float | No
         raise ValueError(f'{metric_code} fact cannot be negative for staff {staff_id}')
     if value > MAX_INPUT_VALUE:
         raise ValueError(f'{metric_code} fact cannot exceed {MAX_INPUT_VALUE:.0f} for staff {staff_id}')
-    return _round_half_up_int(value)
+    return round_half_up_int(value)
 
 
 def _parse_manual_items(
@@ -7984,9 +7552,9 @@ async def _branch_row_and_diagnostics(
         'company_id': branch_id,
         'title': branch['title'],
         'scope': 'branch',
-        'metrics': _metric_cells(branch_plan, branch_fact, catalog.metrics),
+        'metrics': metric_cells(branch_plan, branch_fact, catalog.metrics),
     }
-    diagnostics = _client_fact_diagnostics(branch_id, groups)
+    diagnostics = client_fact_diagnostics(branch_id, groups)
     branch_admin_periods = _merge_date_periods([
         period
         for periods in role_periods_by_company.get(branch_id, {}).values()
@@ -8039,7 +7607,7 @@ def staff_filter_echo(staff_ids: Collection[int]) -> dict[str, Any]:
 async def _staff_without_rows(
     db: AsyncSession, chosen_ids: Collection[int], groups: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Chosen people the Plan/fact has no row for: no plan and no visits in the period (`_is_visible_staff_row`).
+    """Chosen people the Plan/fact has no row for: no plan and no visits in the period (`is_visible_staff_row`).
 
     Without them named, a chosen barber on leave silently vanished from the table under «3 selected».
     """
@@ -8138,7 +7706,7 @@ async def fetch_plan_fact(
                 'metric_sets': catalog.sets_payload(),
                 'plan_rules': None,
                 'diagnostics': [],
-                'goods_kpi_execution': _goods_kpi_execution_payload([], catalog),
+                'goods_kpi_execution': goods_kpi_execution_payload([], catalog),
                 'groups': [],
             }
             if level_view:
@@ -8146,7 +7714,7 @@ async def fetch_plan_fact(
             if staff_group is not None:
                 empty['staff_filter'] = staff_filter_echo(staff_group)
             if for_ratings:
-                empty['staff_leaderboards'] = _staff_leaderboards_payload([])
+                empty['staff_leaderboards'] = staff_leaderboards_payload([])
             return empty
 
         branch_id = company_ids[0]
@@ -8172,7 +7740,7 @@ async def fetch_plan_fact(
             groups, level_filter = await _filter_groups_by_level(db, groups, end, staff_position_ids)
         elif staff_group is not None:
             groups = [group for group in groups if group.get('staff_id') in staff_group]
-        selected_staff_plan = _selected_staff_plan_payload(selected_staff, groups, catalog)
+        selected_staff_plan = selected_staff_plan_payload(selected_staff, groups, catalog)
         parent_group = None
         diagnostics: list[dict[str, Any]] = []
         if include_branch_row and not staff_view:
@@ -8206,7 +7774,7 @@ async def fetch_plan_fact(
                 None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id, catalog)
             ),
             'diagnostics': diagnostics,
-            'goods_kpi_execution': _goods_kpi_execution_payload(groups, catalog),
+            'goods_kpi_execution': goods_kpi_execution_payload(groups, catalog),
             'groups': groups,
         }
         if level_filter is not None:
@@ -8218,7 +7786,7 @@ async def fetch_plan_fact(
             if without_rows := await _staff_without_rows(db, chosen_ids, groups):
                 payload['staff_without_rows'] = without_rows
         if for_ratings:
-            payload['staff_leaderboards'] = _staff_leaderboards_payload(
+            payload['staff_leaderboards'] = staff_leaderboards_payload(
                 groups,
                 extra_revenue_by_staff=extra_revenue_result or {},
                 extra_revenue_available=extra_revenue_result is not None,
@@ -8299,7 +7867,7 @@ async def fetch_plan_fact(
 
     groups: list[dict[str, Any]] = []
     if company_ids and not staff_view:
-        network_plan = _sum_metric_components(
+        network_plan = sum_metric_components(
             [plans_by_company.get(branch_id, {}) for branch_id in company_ids], catalog
         )
         # The network row is the sum of the branch rows, including the two average-check
@@ -8308,10 +7876,10 @@ async def fetch_plan_fact(
         # additive, so recomputing them over the whole scope re-runs the heaviest query in
         # the report to land on the number the sum already holds. (`unique_clients` would
         # not be additive, which is why it is not one of these two and is not read here.)
-        network_fact = _sum_metric_components(
+        network_fact = sum_metric_components(
             [facts_by_company.get(branch_id, {}) for branch_id in company_ids], catalog
         )
-        network_fact = _derive_metric_values(
+        network_fact = derive_metric_values(
             network_fact,
             include_zero_derived=True,
             prefer_explicit=False,
@@ -8320,7 +7888,7 @@ async def fetch_plan_fact(
             'company_id': None,
             'title': 'Сеть',
             'scope': 'network',
-            'metrics': _metric_cells(network_plan, network_fact, catalog.metrics),
+            'metrics': metric_cells(network_plan, network_fact, catalog.metrics),
         })
 
     for branch in ([] if staff_view else branches):
@@ -8329,7 +7897,7 @@ async def fetch_plan_fact(
             'company_id': branch_id,
             'title': branch['title'],
             'scope': 'branch',
-            'metrics': _metric_cells(
+            'metrics': metric_cells(
                 plans_by_company.get(branch_id, {}),
                 facts_by_company.get(branch_id, {}),
                 catalog.metrics,
@@ -8380,7 +7948,7 @@ async def fetch_plan_fact(
         'metrics': list(catalog.metrics),
         'metric_sets': catalog.sets_payload(),
         'diagnostics': diagnostics,
-        'goods_kpi_execution': _goods_kpi_execution_payload(all_staff_groups, catalog),
+        'goods_kpi_execution': goods_kpi_execution_payload(all_staff_groups, catalog),
         'groups': groups,
     }
     if staff_view:
@@ -8392,7 +7960,7 @@ async def fetch_plan_fact(
         if not for_ratings and (without_rows := await _staff_without_rows(db, staff_group, groups)):
             payload['staff_without_rows'] = without_rows
     if for_ratings:
-        payload['staff_leaderboards'] = _staff_leaderboards_payload(
+        payload['staff_leaderboards'] = staff_leaderboards_payload(
             all_staff_groups,
             extra_revenue_by_staff=extra_revenue_result or {},
             extra_revenue_available=extra_revenue_result is not None,
