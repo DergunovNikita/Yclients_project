@@ -1,7 +1,8 @@
 // Loading indicator of a dashboard area: a barber pole while nothing is on screen yet ("first"), a running stripe over
 // dimmed content when data is being refreshed ("refresh"). Two layers: createLoaderTiming is a DOM-free state machine
 // (importable by node tests with one injected fake timer), mountLoader draws it into a placeholder element.
-// The stylesheet (loader.css) is imported by the page, not here, so this module stays loadable in plain Node.
+// The stylesheet (loader.css) is imported by the entry point (main.js), not here: this module owns only the timing
+// and the DOM.
 
 export const SHOW_DELAY_MS = 400;
 export const MIN_VISIBLE_MS = 500;

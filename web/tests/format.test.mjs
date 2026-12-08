@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MemoryStorage } from './helpers/memory-storage.mjs';
 
-// i18n.js reads the stored locale once, so the stub has to exist before the module is loaded.
+// i18n.js reads the stored locale on the first `t()`; the stub has to exist before the module is loaded.
 globalThis.localStorage = new MemoryStorage();
 const format = await import('../src/reports/format.js');
 

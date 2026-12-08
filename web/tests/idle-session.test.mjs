@@ -147,7 +147,6 @@ test('without usable shared storage the tab still measures its own idle time', (
 });
 
 test('the countdown reads as minutes and padded seconds', () => {
-
   assert.equal(idle.formatCountdown(5 * MINUTE), '5:00');
   assert.equal(idle.formatCountdown(61_000), '1:01');
   assert.equal(idle.formatCountdown(59_001), '1:00');

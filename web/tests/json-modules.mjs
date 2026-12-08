@@ -14,7 +14,7 @@ registerHooks({
       : resolved;
   },
   load(url, context, nextLoad) {
-    // shortCircuit: otherwise Node reads the file as text and throws ERR_UNKNOWN_FILE_EXTENSION.
+    // A load hook that does not call nextLoad must say so with shortCircuit: true, or Node rejects its result.
     if (url.endsWith('.css')) return { format: 'module', source: 'export default {};', shortCircuit: true };
     return nextLoad(url, context);
   },

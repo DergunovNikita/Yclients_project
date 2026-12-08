@@ -109,7 +109,8 @@ async function loadAuthModule({
 
   // The query string gives every test its own copy of auth.js (its module state is the point); the modules
   // auth.js imports are shared by the whole file and keep no per-test state.
-  const auth = await import(`../src/auth.js?v=${loadCounter += 1}`);
+  loadCounter += 1;
+  const auth = await import(`../src/auth.js?v=${loadCounter}`);
   loadedAuthModules.push(auth);
   return { auth };
 }
@@ -629,7 +630,7 @@ test('a 401 from refresh still asks for the password', async () => {
   assert.equal(reauthCalls, 1);
 });
 
-test('a proxy 404/405 with the bare phrase reads as "service unavailable", not as HTTP text', async (t) => {
+test('a proxy 404/405 with the bare phrase reads as "service unavailable", not as HTTP text', async () => {
   const { auth } = await loadAuthModule();
   const { t: translate } = await import('../src/i18n.js');
 
@@ -666,7 +667,7 @@ test('a rejected fetch becomes a readable error and keeps the browser text in it
   await assert.rejects(auth.authFetch('/auth/me'), (error) => error.name === 'AbortError' && !error.details);
 });
 
-test('an HTTP error carries the status and server text, and an invalid-email 422 is translated', async (t) => {
+test('an HTTP error carries the status and server text, and an invalid-email 422 is translated', async () => {
   const { auth } = await loadAuthModule();
   const { t: translate } = await import('../src/i18n.js');
 
@@ -858,7 +859,7 @@ function userResponse(user) {
 const OWNER = { id: 1, email: 'owner@example.com', role: 'owner', company_ids: [1] };
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 
-async function signedInAuth(t, options = {}) {
+async function signedInAuth(options = {}) {
   const { auth } = await loadAuthModule({ locks: new MemoryLockManager(), ...options });
   globalThis.fetch = async () => new Response(JSON.stringify({ success: true, data: OWNER }), { status: 200 });
   await auth.loadCurrentUser();
@@ -872,8 +873,8 @@ function deadSessionFetch(calls = []) {
   };
 }
 
-test('a dead session with unsaved work asks for the password instead of wiping the page', async (t) => {
-  const auth = await signedInAuth(t);
+test('a dead session with unsaved work asks for the password instead of wiping the page', async () => {
+  const auth = await signedInAuth();
   const { modal, parts } = installFakeReauthModal();
   auth.registerUnsavedWork(() => true);
   globalThis.fetch = deadSessionFetch();
@@ -893,8 +894,8 @@ test('a dead session with unsaved work asks for the password instead of wiping t
   assert.match(window.location.href, /^\/login\.html\?return_to=/);
 });
 
-test('a dead-session verdict that arrives after the page started leaving shows no password dialog', async (t) => {
-  const auth = await signedInAuth(t);
+test('a dead-session verdict that arrives after the page started leaving shows no password dialog', async () => {
+  const auth = await signedInAuth();
   const { modal } = installFakeReauthModal();
   auth.registerUnsavedWork(() => true);
   let release;
@@ -918,8 +919,8 @@ test('a dead-session verdict that arrives after the page started leaving shows n
   assert.equal(modal.hidden, true, 'the dialog never opens over the page that is being torn down');
 });
 
-test('a dead session without unsaved work still leaves the page at once', async (t) => {
-  const auth = await signedInAuth(t);
+test('a dead session without unsaved work still leaves the page at once', async () => {
+  const auth = await signedInAuth();
   const { modal } = installFakeReauthModal();
   auth.registerUnsavedWork(() => false);
   globalThis.fetch = deadSessionFetch();
@@ -931,8 +932,8 @@ test('a dead session without unsaved work still leaves the page at once', async 
   assert.match(window.location.href, /^\/login\.html\?return_to=/);
 });
 
-test('signing the same user in again through the dialog keeps the page and its input', async (t) => {
-  const auth = await signedInAuth(t);
+test('signing the same user in again through the dialog keeps the page and its input', async () => {
+  const auth = await signedInAuth();
   const { modal, parts } = installFakeReauthModal();
   auth.registerUnsavedWork(() => true);
   globalThis.fetch = deadSessionFetch();
@@ -950,8 +951,8 @@ test('signing the same user in again through the dialog keeps the page and its i
   assert.equal(window.location.reloadCalls, 0);
 });
 
-test('a different user signing in through the dialog never keeps the previous user page', async (t) => {
-  const auth = await signedInAuth(t);
+test('a different user signing in through the dialog never keeps the previous user page', async () => {
+  const auth = await signedInAuth();
   const { parts } = installFakeReauthModal();
   auth.registerUnsavedWork(() => true);
   const reasons = [];
@@ -971,8 +972,8 @@ test('a different user signing in through the dialog never keeps the previous us
   assert.deepEqual(reasons, ['changed']);
 });
 
-test('the same user signing in on another tab closes this tab dialog without reloading it', async (t) => {
-  const auth = await signedInAuth(t);
+test('the same user signing in on another tab closes this tab dialog without reloading it', async () => {
+  const auth = await signedInAuth();
   const { modal } = installFakeReauthModal();
   auth.registerUnsavedWork(() => true);
   globalThis.fetch = deadSessionFetch();
@@ -996,8 +997,8 @@ test('the same user signing in on another tab closes this tab dialog without rel
   assert.equal(window.location.reloadCalls, 0);
 });
 
-test('a peer dismissal during an in-flight password submit settles the dialog once', async (t) => {
-  const auth = await signedInAuth(t);
+test('a peer dismissal during an in-flight password submit settles the dialog once', async () => {
+  const auth = await signedInAuth();
   const { modal, parts } = installFakeReauthModal();
   const fingerprint = JSON.stringify({
     id: 1, role: 'owner', portalAccountId: null, companyIds: [1], isDemo: false,
@@ -1033,8 +1034,8 @@ test('a peer dismissal during an in-flight password submit settles the dialog on
   await assert.rejects(second);
 });
 
-test('another identity signing in on another tab still reloads this one', async (t) => {
-  await signedInAuth(t);
+test('another identity signing in on another tab still reloads this one', async () => {
+  await signedInAuth();
   window.dispatchEvent({
     type: 'storage',
     key: 'portal_auth_event',
@@ -1049,14 +1050,14 @@ test('another identity signing in on another tab still reloads this one', async 
   assert.equal(window.location.reloadCalls, 1);
 });
 
-test('session-ended from another tab carries why: logout wipes drafts there, idle and unknown keep them', async (t) => {
+test('session-ended from another tab carries why: logout wipes drafts there, idle and unknown keep them', async () => {
   for (const [sent, expected] of [
     [{ reason: 'logout' }, 'logout'],
     [{ reason: 'idle' }, 'idle'],
     [{}, 'ended'],
     [{ reason: 'whatever' }, 'ended'],
   ]) {
-    await signedInAuth(t);
+    await signedInAuth();
     const reasons = [];
     window.addEventListener('portal:session-transition', (event) => reasons.push(event.detail?.reason));
 
@@ -1072,8 +1073,8 @@ test('session-ended from another tab carries why: logout wipes drafts there, idl
   }
 });
 
-test('an explicit logout tells the other tabs it was a logout', async (t) => {
-  const auth = await signedInAuth(t);
+test('an explicit logout tells the other tabs it was a logout', async () => {
+  const auth = await signedInAuth();
   const published = [];
   const storage = globalThis.localStorage;
   const setItem = storage.setItem.bind(storage);
@@ -1088,14 +1089,14 @@ test('an explicit logout tells the other tabs it was a logout', async (t) => {
   assert.deepEqual(published.map(({ type, reason }) => [type, reason]), [['session-ended', 'logout']]);
 });
 
-test('an explicit logout wipes the tab drafts from any page, an idle or ended session keeps them', async (t) => {
+test('an explicit logout wipes the tab drafts from any page, an idle or ended session keeps them', async () => {
   const draftKey = 'portal-draft/v1/7/1/planSettings/month=2026-10';
   for (const [sent, kept] of [
     [{ reason: 'logout' }, false],
     [{ reason: 'idle' }, true],
     [{}, true],
   ]) {
-    await signedInAuth(t);
+    await signedInAuth();
     sessionStorage.setItem(draftKey, '{"v":1}');
     window.dispatchEvent({
       type: 'storage',
@@ -1105,7 +1106,7 @@ test('an explicit logout wipes the tab drafts from any page, an idle or ended se
     assert.equal(sessionStorage.getItem(draftKey) !== null, kept, JSON.stringify(sent));
   }
 
-  const auth = await signedInAuth(t);
+  const auth = await signedInAuth();
   sessionStorage.setItem(draftKey, '{"v":1}');
   globalThis.fetch = async () => new Response('{}', { status: 200 });
   await auth.logout();
