@@ -8525,7 +8525,7 @@ async def test_manual_opz_ignores_months_when_the_staff_was_not_an_administrator
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_counts_only_whole_or_running_months(async_session, monkeypatch):
+async def test_manual_opz_counts_only_whole_or_running_months(async_session, client, monkeypatch):
     """A monthly value is indivisible, so only whole months and the running month count.
 
     The overview ships "today" and "week" presets; without this rule a single day would
@@ -8557,23 +8557,17 @@ async def test_manual_opz_counts_only_whole_or_running_months(async_session, mon
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     metrics_by_period = {}
 
     async def opz_qty(start_date, end_date):
-        app.dependency_overrides[api.get_async_db] = override_db
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url='http://test') as client:
-            summary = await get_summary(
-                client,
-                params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
-            )
-            plan = await client.get(
-                '/dashboard/widget/plan_fact',
-                params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
-            )
+        summary = await get_summary(
+            client,
+            params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
+        )
+        plan = await client.get(
+            '/dashboard/widget/plan_fact',
+            params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
+        )
         plan_cells = {
             cell['code']: cell
             for cell in plan.json()['data']['parent_group']['metrics']
@@ -10053,7 +10047,7 @@ async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_s
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_delta_compares_like_periods(async_session, monkeypatch):
+async def test_manual_opz_delta_compares_like_periods(async_session, client, monkeypatch):
     """A flat top-up every month must read as no growth, whatever the period length."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -10074,17 +10068,11 @@ async def test_manual_opz_delta_compares_like_periods(async_session, monkeypatch
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def metrics(start_date, end_date, preset=None):
-        app.dependency_overrides[api.get_async_db] = override_db
-        transport = ASGITransport(app=app)
         params = {'start_date': start_date, 'end_date': end_date, 'company_id': 1}
         if preset:
             params['period_preset'] = preset
-        async with AsyncClient(transport=transport, base_url='http://test') as client:
-            response = await get_summary(client, params=params)
+        response = await get_summary(client, params=params)
         return response.json()['data']['visit_metrics']
 
     # The baseline is the previous window itself, so a month row counts there only when that
@@ -10103,7 +10091,7 @@ async def test_manual_opz_delta_compares_like_periods(async_session, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_delta_uses_the_matching_previous_months(async_session):
+async def test_manual_opz_delta_uses_the_matching_previous_months(async_session, client):
     """A quarter is compared with the quarter before it, not with its own months."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -10123,17 +10111,11 @@ async def test_manual_opz_delta_uses_the_matching_previous_months(async_session)
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def metrics(start_date, end_date):
-        app.dependency_overrides[api.get_async_db] = override_db
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url='http://test') as client:
-            response = await get_summary(
-                client,
-                params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
-            )
+        response = await get_summary(
+            client,
+            params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
+        )
         return response.json()['data']['visit_metrics']
 
     # The quarter that holds every top-up is compared with the empty quarter before it: no base, no percent.
@@ -13426,7 +13408,6 @@ async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_ses
         ],
     })
 
-
     assert updated.status_code == 200, updated.text
     normalized_row = updated.json()['data']['rows'][0]
     assert {key: normalized_row[key] for key in ('company_id', 'service_id', 'kpi_group_id', 'reviewed')} == {
@@ -13548,7 +13529,6 @@ async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_
     text_group = await client.patch('/dashboard/services', json={
         'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 'wax'}],
     })
-
 
     assert foreign.status_code == 400
     assert foreign.json()['detail'] == 'company is not allowed'
@@ -14781,3 +14761,69 @@ async def test_resaving_keeps_a_legacy_administrator_opz_plan_instead_of_adding_
         select(PlanMetric).where(PlanMetric.staff_id == 2, PlanMetric.metric_code == 'opz_qty')
     )
     assert [(row.source, row.value) for row in rows.all()] == [('google_sheet', 99.0)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('call, rows', [
+    pytest.param({}, [{'company_id': 1, 'value': 9}], id='no_staff_id'),
+    pytest.param({}, [{'company_id': 'x', 'staff_id': 2, 'value': 9}], id='company_id_not_a_number'),
+    pytest.param(
+        {'company_id': 1}, [{'company_id': 2, 'staff_id': 5, 'value': 9}], id='other_company_than_the_selected_one'
+    ),
+    pytest.param(
+        {'allowed_company_ids': [1]}, [{'company_id': 2, 'staff_id': 5, 'value': 9}], id='company_outside_the_allowed'
+    ),
+])
+async def test_manual_fact_service_refuses_a_row_outside_the_selection_without_the_router(async_session, call, rows):
+    """The router's models and scope checks stop these; another caller of the service still gets the whole batch
+    refused, including the valid row in front of the bad one."""
+    async_session.add_all([Group(id=1, title='G1'), Company(id=1, title='Salon', group_id=1)])
+    await async_session.flush()
+    async_session.add_all([
+        Company(id=2, title='Other', group_id=1),
+        Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0),
+        Staff(id=5, name='Elsewhere', position='Администратор', company_id=2, fired=0),
+    ])
+    await async_session.commit()
+
+    with pytest.raises(ValueError):
+        await dashboard_service.save_manual_facts(
+            async_session,
+            '2025-01-15',
+            dashboard_service.REVIEWS_QTY_CODE,
+            call.get('company_id'),
+            None,
+            [{'company_id': 1, 'staff_id': 2, 'value': 4}, *rows],
+            allowed_company_ids=call.get('allowed_company_ids'),
+            actor_user_id=100,
+            portal_account_id=None,
+        )
+
+    assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_saving_no_manual_fact_rows_writes_nothing_and_returns_the_editor(async_session):
+    async_session.add_all([Group(id=1, title='G1'), Company(id=1, title='Salon', group_id=1)])
+    await async_session.flush()
+    async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
+    await async_session.commit()
+
+    saved = await dashboard_service.save_manual_facts(
+        async_session,
+        '2025-01-15',
+        dashboard_service.REVIEWS_QTY_CODE,
+        1,
+        None,
+        [],
+        allowed_company_ids=[1],
+        force_allowed=True,
+        actor_user_id=100,
+        portal_account_id=None,
+    )
+
+    assert [(row['staff_id'], row['value']) for row in saved['rows']] == [(2, None)]
+    assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
+    assert (await async_session.execute(
+        select(PortalAuditEvent).where(PortalAuditEvent.action == 'manual_fact.updated')
+    )).scalars().all() == []

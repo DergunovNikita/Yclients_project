@@ -1408,3 +1408,47 @@ async def test_the_partial_month_note_is_shown_only_when_a_total_stops_short_of_
     await seeded.execute(delete(ManualPaymentAmount))
     await _store(seeded, 1, 600.0)
     assert title not in await titles()
+
+
+# --- rows the monthly editor cannot have sent, and saves that change nothing -----------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('row', [
+    pytest.param({'value': 5.0}, id='no_company_id'),
+    pytest.param({'company_id': 'x', 'value': 5.0}, id='company_id_not_a_number'),
+    pytest.param(
+        {'company_id': 1, 'value': 5.0, 'previous_data_through': '2026-08-31'}, id='previous_date_not_a_date'
+    ),
+])
+async def test_a_malformed_monthly_row_refuses_the_whole_batch(seeded, row):
+    """The router's models stop these, so only another caller of the service can send them: the batch is refused
+    whole, including the valid row in front of the bad one."""
+    with pytest.raises(ValueError):
+        await payment_methods.save_yandex_pay(
+            seeded, '2026-08', None, [{'company_id': 2, 'value': 1.0}, row], actor_user_id=1, portal_account_id=1
+        )
+
+    assert await seeded.scalar(select(func.count()).select_from(ManualPaymentAmount)) == 0
+    assert await _audit_events(seeded) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('items', [
+    pytest.param([], id='no_rows'),
+    pytest.param(
+        [{'company_id': 1, 'value': 500, 'previous_value': 500, 'previous_data_through': '2026-08-31'}],
+        id='default_date_lands_on_the_stored_one',
+    ),
+])
+async def test_a_monthly_save_that_changes_nothing_keeps_the_row_and_its_author(client, seeded, items):
+    """No date posted means the month's default date (its last day, for a finished month): when that is the stored
+    pair, the save is no edit, and must not re-sign the row to whoever pressed Save or write an audit event."""
+    await _store(seeded, 1, 500.0, user_id=2, through=date(2026, 8, 31))
+
+    response = await _save(client, items)
+
+    assert response.status_code == 200, response.text
+    assert await _audit_events(seeded) == []
+    stored = (await seeded.execute(select(ManualPaymentAmount))).scalars().one()
+    assert (float(stored.amount), stored.data_through, stored.updated_by_user_id) == (500.0, date(2026, 8, 31), 2)

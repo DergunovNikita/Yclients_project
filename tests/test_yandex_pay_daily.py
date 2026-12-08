@@ -10,6 +10,7 @@ import auth_deps
 import dashboard_service
 import payment_methods
 import reports_finance
+import yandex_pay_daily
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
 from dashboard_service import ACCOUNT_TYPE_BUCKETS, DateRange, fetch_revenue_by_account_type
@@ -30,7 +31,7 @@ from models import (
     StaffSchedule,
 )
 from payment_methods import DAILY_ENTRY_FROM, fetch_yandex_pay_daily_entries
-from yandex_pay_daily import fetch_yandex_pay_shift_facts
+from yandex_pay_daily import fetch_yandex_pay_shift_facts, save_yandex_pay_daily
 
 FROZEN_NOW = datetime(2026, 12, 15, 12, 0)
 DAY = date(2026, 12, 3)
@@ -1342,3 +1343,154 @@ def test_branches_with_the_same_blocked_months_share_one_phrase():
 
     text = reports_finance._unapplied_phrases(branches[:2], branches, date(2026, 12, 31))
     assert text.count('октябрь 2026') == 1 and 'целиком: A, B —' in text
+
+
+# --- the daily editor under a competing save, and the rows it must refuse ----------------------------------------
+
+
+def _daily_row(staff_id, amount, day=DAY, company_id=1):
+    return ManualPaymentDailyAmount(
+        day=day, company_id=company_id, staff_id=staff_id, method_code='yandex_pay', amount=amount,
+        updated_at=FROZEN_NOW,
+    )
+
+
+def _competitor_commits_after_the_read(monkeypatch, competitor):
+    """Let `competitor(db)` commit once, between the editor's read of the day's rows and its guarded write.
+
+    The competing write is its own commit, before the save writes anything. The rows already read stay stale in the
+    session (`expire_on_commit=False`), so the save's own comparison with them still passes: only the guards of
+    the write itself can notice, as in production where the other save is another transaction.
+    """
+    real_stored = yandex_pay_daily._stored_for_day
+    fired = []
+
+    async def stale_read(db, day, company_ids):
+        rows = await real_stored(db, day, company_ids)
+        if not fired:
+            fired.append(True)
+            await competitor(db)
+            await db.commit()
+        return rows
+
+    monkeypatch.setattr(yandex_pay_daily, '_stored_for_day', stale_read)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('new_value', [111.0, None], ids=['overwrite', 'clear'])
+async def test_a_sum_changed_between_the_read_and_the_write_is_a_conflict_and_leaves_the_batch_unwritten(
+    client, seeded, monkeypatch, new_value
+):
+    """Lost update: a colleague saves B's sum after our read. The `amount = previous` guard and the rowcount check
+    are the only things that see it; without them the colleague's sum is overwritten or deleted, and the row of A
+    written just before it stays in the base although the answer was a 409."""
+    seeded.add_all([_daily_row(ADMIN_A, 100), _daily_row(ADMIN_B, 200)])
+    await seeded.commit()
+
+    async def colleague_changes_b(db):
+        await db.execute(
+            ManualPaymentDailyAmount.__table__.update()
+            .where(ManualPaymentDailyAmount.staff_id == ADMIN_B)
+            .values(amount=250)
+        )
+
+    _competitor_commits_after_the_read(monkeypatch, colleague_changes_b)
+    response = await _save(client, [_item(ADMIN_A, 111.0, 100.0), _item(ADMIN_B, new_value, 200.0)])
+
+    assert response.status_code == 409
+    assert await _stored(seeded) == [(ADMIN_A, DAY, 100.0), (ADMIN_B, DAY, 250.0)]
+    assert await _audits(seeded) == []
+
+
+@pytest.mark.asyncio
+async def test_a_first_entry_lost_to_a_colleague_is_a_conflict_and_the_retry_works(client, seeded, monkeypatch):
+    """Two people fill the same empty cell at once: the unique index refuses the second insert. Without the
+    `IntegrityError` handling that is a 500, and the row of A inserted just before it would stay."""
+
+    async def colleague_enters_b(db):
+        db.add(_daily_row(ADMIN_B, 300))
+
+    _competitor_commits_after_the_read(monkeypatch, colleague_enters_b)
+    response = await _save(client, [_item(ADMIN_A, 10.0), _item(ADMIN_B, 20.0)])
+
+    assert response.status_code == 409
+    assert await _stored(seeded) == [(ADMIN_B, DAY, 300.0)]
+    assert await _audits(seeded) == []
+
+    reloaded = _rows(await _get(client))
+    assert (reloaded[ADMIN_A]['value'], reloaded[ADMIN_B]['value']) == (None, 300.0)
+    retry = await _save(client, [_item(ADMIN_A, 10.0), _item(ADMIN_B, 20.0, 300.0)])
+    assert retry.status_code == 200
+    assert await _stored(seeded) == [(ADMIN_A, DAY, 10.0), (ADMIN_B, DAY, 20.0)]
+    assert len(await _audits(seeded)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_editor_without_a_lock_value_sending_back_the_stored_sum_is_not_an_edit(client, seeded):
+    """An old tab posts the sum already in the base and no `previous_value`: that is no edit, not a conflict, and
+    it must not take over the row (author, time) or write an audit event."""
+    await _save(client, [_item(ADMIN_A, 500.0)], role='owner')
+    first = _rows(await _get(client))[ADMIN_A]
+
+    again = await _save(client, [{'company_id': 1, 'staff_id': ADMIN_A, 'value': 500.0}], role='branch_admin')
+
+    assert again.status_code == 200, again.text
+    row = _rows(again.json()['data'])[ADMIN_A]
+    assert (row['updated_by'], row['updated_at']) == (first['updated_by'], first['updated_at'])
+    assert await _stored(seeded) == [(ADMIN_A, DAY, 500.0)]
+    assert len(await _audits(seeded)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('end_offset, status', [(-1, 400), (0, 200)], ids=['left_the_day_before', 'leaves_that_day'])
+async def test_a_branch_that_left_the_tenant_before_the_day_refuses_the_whole_batch(
+    client, seeded, end_offset, status
+):
+    """Both ends of the reporting window are inclusive. A sum for a day after it would be invisible to every
+    report, and one such row must not let the rest of the batch (another branch) through half-written."""
+    company = await seeded.get(Company, 1)
+    company.reporting_end_date = DAY + timedelta(days=end_offset)
+    await seeded.commit()
+
+    response = await _save(client, [_item(ADMIN_A, 10.0), _item(20, 5.0, company_id=2)])
+
+    assert response.status_code == status, response.text
+    expected = [(ADMIN_A, DAY, 10.0), (20, DAY, 5.0)] if status == 200 else []
+    assert await _stored(seeded) == expected
+    assert len(await _audits(seeded)) == (1 if status == 200 else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('call, rows', [
+    pytest.param({}, [{'company_id': 1, 'value': 5.0}], id='no_staff_id'),
+    pytest.param({}, [{'company_id': 'x', 'staff_id': ADMIN_A, 'value': 5.0}], id='company_id_not_a_number'),
+    pytest.param({'company_id': 1}, [_item(20, 5.0, company_id=2)], id='other_company_than_the_selected_one'),
+    pytest.param({'allowed_company_ids': [1]}, [_item(20, 5.0, company_id=2)], id='company_outside_the_allowed'),
+    pytest.param(
+        {'allowed_staff_keys': frozenset({(1, ADMIN_A)})}, [_item(ADMIN_B, 5.0)], id='staff_not_among_own_rows'
+    ),
+])
+async def test_a_row_outside_the_selection_or_the_access_refuses_the_whole_batch(seeded, call, rows):
+    """The service is the safety net behind the router checks: a row the caller may not send refuses the batch,
+    including the valid row in front of it."""
+    batch = [_item(ADMIN_A, 3.0), *rows]
+
+    with pytest.raises(ValueError) as refusal:
+        await save_yandex_pay_daily(
+            seeded, DAY.isoformat(), call.get('company_id'), None, batch,
+            allowed_company_ids=call.get('allowed_company_ids'), allowed_staff_keys=call.get('allowed_staff_keys'),
+            actor_user_id=1, portal_account_id=1,
+        )
+
+    assert not isinstance(refusal.value, payment_methods.PaymentRowNotOpen)
+    assert await _stored(seeded) == []
+    assert await _audits(seeded) == []
+
+
+@pytest.mark.asyncio
+async def test_saving_no_rows_changes_nothing_and_answers_with_the_editor(client, seeded):
+    response = await _save(client, [])
+
+    assert response.status_code == 200
+    assert response.json()['data']['rows']
+    assert await _stored(seeded) == [] and await _audits(seeded) == []

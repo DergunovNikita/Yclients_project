@@ -1,4 +1,4 @@
-"""Dashboard routes: the tenant an API key must name, and the registry refusing a non-async builder."""
+"""Dashboard routes: the tenant an API key must name, and the registry refusing a malformed table."""
 
 import dataclasses
 from datetime import datetime
@@ -67,6 +67,46 @@ def test_the_registry_refuses_a_builder_that_is_not_a_coroutine_function():
 
     with pytest.raises(RuntimeError, match='builder must be an async function'):
         dashboard_reports._build_registry((broken,))
+
+
+def test_the_registry_indexes_a_well_formed_table_in_catalog_order():
+    # The control of the refusals below: they hand it the same real definitions, bent one way each.
+    first, second = dashboard_reports.REPORT_DEFINITIONS[:2]
+
+    registry = dashboard_reports._build_registry((first, second))
+
+    assert list(registry) == [first.id, second.id]
+
+
+def test_the_registry_refuses_two_reports_with_one_id():
+    first, second = dashboard_reports.REPORT_DEFINITIONS[:2]
+
+    with pytest.raises(RuntimeError, match='duplicate report id'):
+        dashboard_reports._build_registry((first, dataclasses.replace(second, id=first.id)))
+
+
+def test_the_registry_refuses_a_group_the_catalog_does_not_order():
+    # An unknown group would otherwise surface as a `ValueError` from the sort, far from the typo.
+    first = dashboard_reports.REPORT_DEFINITIONS[0]
+
+    with pytest.raises(RuntimeError, match='unknown group'):
+        dashboard_reports._build_registry((dataclasses.replace(first, group='finnance'),))
+
+
+@pytest.mark.parametrize('clash', ['an_id_of_another_report', 'an_alias_of_another_report', 'its_own_id'])
+def test_the_registry_refuses_an_alias_that_is_already_taken(clash):
+    """A retired id must resolve to exactly one report: the clash would send an old bookmark to the wrong one."""
+    first, second = dashboard_reports.REPORT_DEFINITIONS[:2]
+    tables = {
+        'an_id_of_another_report': (first, dataclasses.replace(second, aliases=(first.id,))),
+        'an_alias_of_another_report': (
+            dataclasses.replace(first, aliases=('retired',)), dataclasses.replace(second, aliases=('retired',))
+        ),
+        'its_own_id': (dataclasses.replace(first, aliases=(first.id,)),),
+    }
+
+    with pytest.raises(RuntimeError, match='already taken'):
+        dashboard_reports._build_registry(tables[clash])
 
 
 @pytest.mark.asyncio

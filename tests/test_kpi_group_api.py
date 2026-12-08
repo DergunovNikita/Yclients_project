@@ -5,8 +5,10 @@ from datetime import date, datetime
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 import auth_deps
+import kpi_group_admin
 import kpi_groups
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
@@ -569,3 +571,26 @@ async def test_a_new_group_takes_the_next_sort_order_even_next_to_the_ceiling(cl
 
     assert response.status_code == 200, response.text
     assert response.json()['data']['group']['sort_order'] == 2 ** 31 - 1
+
+
+@pytest.mark.asyncio
+async def test_a_group_batch_that_loses_a_concurrent_write_at_commit_is_a_conflict_and_changes_nothing(
+    client, seeded, monkeypatch
+):
+    """Only a race can reach this: an integrity error while the batch commits. The page answers a 409 by
+    reloading; a 500 would leave it stuck, and without the rollback the batch's edits would stay in the session."""
+
+    async def concurrent_write(*args, **kwargs):
+        raise IntegrityError('UPDATE kpi_groups', {}, Exception('a concurrent write'))
+
+    monkeypatch.setattr(kpi_group_admin, 'log_portal_audit', concurrent_write)
+
+    response = await client.patch(GROUPS, headers=_auth('owner'), json={'changes': [
+        {'id': 1, 'title': 'Renamed'}, {'id': 2, 'counts_as_extra': True},
+    ]})
+
+    assert response.status_code == 409
+    assert response.json()['detail'] == kpi_groups.KPI_GROUPS_CONFLICT_DETAIL
+    groups = {group.id: group for group in (await seeded.execute(select(KpiGroup))).scalars()}
+    assert (groups[1].title, groups[2].counts_as_extra) == ('Wax', False)
+    assert await _audit(seeded, 'kpi_group.updated') == []
