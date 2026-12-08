@@ -100,9 +100,8 @@ def test_the_longest_axis_is_served_and_one_month_more_is_refused(axis):
 async def test_every_monthly_axis_refuses_a_window_of_centuries_in_the_same_words_before_any_query():
     messages = {name: await _refusal(call, START_OF_TIME, TODAY) for name, call in MONTHLY_AXES.items()}
 
-    assert len(set(messages.values())) == 1, messages
     # Month is the coarsest granularity there is: advising a coarser one is the hint the daily axis gives.
-    assert 'coarser' not in next(iter(messages.values()))
+    assert set(messages.values()) == {'period is too long: choose a shorter one'}, messages
 
 
 @pytest.mark.parametrize('granularity', ['day', 'week'])

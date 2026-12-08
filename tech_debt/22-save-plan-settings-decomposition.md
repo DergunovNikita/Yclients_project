@@ -24,7 +24,7 @@
 
 Перенос чужих строк `PlanMetric` — **живой**, не мёртвый код. Локальная копия прода (`select source, staff_id is null, count(*) from plan_metrics group by 1,2`): `dashboard_plan_settings` — 2862 строки сотрудников и 442 строки филиалов; `google_sheet` — 721 строка сотрудников и `google_sheet:staff_sum` — 128 строк филиалов (всего 849 чужих). Не «исправлять» условие `source != PLAN_SETTINGS_SOURCE`. Ложное срабатывание аудита «google_sheet-планы мёртвые» уже зафиксировано в README, раздел «Что сознательно НЕ долг».
 
-`RETIRED_GROUP_PCT_FIELDS` живёт в `dashboard_routes.py:228` (422 на старые поля `wax_pct` и др.), а не в `dashboard_service.py`; удаляется по сроку (S2-16, после 2027-03-06) — к этой задаче отношения не имеет.
+`RETIRED_GROUP_PCT_FIELDS` живёт в `dashboard_payloads.py` (до задачи 28 — `dashboard_routes.py`) (422 на старые поля `wax_pct` и др.), а не в `dashboard_service.py`; удаляется по сроку (S2-16, после 2027-03-06) — к этой задаче отношения не имеет.
 
 ## Где
 

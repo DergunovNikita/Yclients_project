@@ -16,7 +16,7 @@
 Что проверено по коду (AST-обход всех вызовов функций с параметром `force_allowed`, включая `scripts/`, и чтение 16 функций):
 - каждый роут `dashboard_routes.py` берёт `branch_ids, force_allowed = user_branch_ids(ctx)` (`auth_scope.py:126`): для портального пользователя это `(ctx.company_ids or [], True)`; для ключа API — `(None, False)`;
 - `AccessContext.from_user` превращает `company_ids=None` в `[]`, портальный пользователь без филиалов получает 403 `No branch access assigned` (`build_company_scope`);
-- остальные места передают `force_allowed` позиционно (`payment_methods` :193/:302 → `_editor_branches`, `reports_finance.py:1277` → `fetch_branches(req.db, company_ids, True)`, `reports_team.py:60` → `force_allowed=True`);
+- остальные места передают `force_allowed` позиционно (`payment_methods` :193/:302 → `_editor_branches`, `reports_payments.py` (после задачи 28) → `fetch_branches(req.db, company_ids, True)`, `reports_team.py:60` → `force_allowed=True`);
 - `force_allowed=False` без явного списка остаётся только у ключа API и в тестах (в тестах слово `force_allowed` встречается 7 раз; вызовов `fetch_*`/`save_*` без него — ~100).
 - На копии прода `portal_branches`: 9 строк, 2 тенанта.
 

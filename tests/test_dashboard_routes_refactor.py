@@ -1,4 +1,4 @@
-"""Dashboard routes: the tenant an API key must name, and the registry refusing a malformed table."""
+"""Dashboard routes: the tenant an API key must name, the registry refusing a malformed table, the input guard's log."""
 
 import dataclasses
 import logging
@@ -136,7 +136,7 @@ def dashboard_log(caplog, monkeypatch):
     """The `yclients.dashboard` records at INFO; the application logger does not propagate to caplog by default."""
     monkeypatch.setattr(logging.getLogger('yclients'), 'propagate', True)
     with caplog.at_level(logging.INFO, logger='yclients.dashboard'):
-        yield lambda: [record.getMessage() for record in caplog.records if record.name == 'yclients.dashboard']
+        yield lambda: [record for record in caplog.records if record.name == 'yclients.dashboard']
 
 
 @pytest.mark.asyncio
@@ -152,7 +152,9 @@ async def test_a_refused_save_leaves_one_log_line_with_the_reason_and_none_of_th
     )
 
     assert response.status_code == 400
-    [line] = dashboard_log()
+    [record] = dashboard_log()
+    line = record.getMessage()
+    assert record.levelno == logging.INFO
     assert 'ValueError' in line and response.json()['detail'] in line
     assert 'private-title' not in line
 
@@ -168,7 +170,8 @@ def test_a_reason_that_echoes_the_request_stays_one_short_log_line_and_the_respo
             raise RejectedInput(echoed)
 
     assert refused.value.status_code == 400 and refused.value.detail == echoed
-    [line] = dashboard_log()
+    [record] = dashboard_log()
+    line = record.getMessage()
     assert 'RejectedInput' in line and '\n' not in line
     assert len(line) < len(echoed)
 

@@ -6,7 +6,7 @@
 
 ## Что предлагается
 Два удаления, которые нельзя или не нужно делать сразу:
-1. **`RETIRED_GROUP_PCT_FIELDS`** (`dashboard_routes.py:228`) и валидатор `reject_retired_group_percents` в `PlanSettingsBranchPayload` (:238–246): 422 на старые поля `wax_pct`, `head_care_pct`, `face_care_pct`, `camouflage_pct`
+1. **`RETIRED_GROUP_PCT_FIELDS`** (`dashboard_payloads.py`, после задачи 28) и валидатор `reject_retired_group_percents` в `PlanSettingsBranchPayload` (:238–246): 422 на старые поля `wax_pct`, `head_care_pct`, `face_care_pct`, `camouflage_pct`
    «чтобы вкладка со старым кодом падала громко, а не теряла процент». Срок из README — после 2027-03-06 (три месяца после выкладки KPI-групп 2026-12-06). Удалить константу и валидатор; остаётся `group_pcts`.
 2. **Чистка email-токенов (AU-8, пункт 2).** `portal_email_tokens` не чистится никогда; на копии 11 строк, 10 просрочены, 4 использованы. Предложение: добавить `purge_expired_auth_rows` в холостой проход воркера
    рядом с `purge_old_report_usage_if_due` (`sync_worker.py:217`). Рядом: AU-8 пункт 1 (`email_verification_sent_at` пишется в `auth_service.py:306`, нигде не читается; убрать колонку миграцией) — это этап 1, не здесь.

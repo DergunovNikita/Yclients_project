@@ -5436,6 +5436,58 @@ async def test_metric_visibility_config_controls_money_metrics(async_session, mo
 
 
 @pytest.mark.asyncio
+async def test_a_role_with_revenue_but_without_average_check_gets_no_average_check_from_the_bundle(
+    async_session, monkeypatch, client
+):
+    """With revenue open the bundle takes its full path, yet a code the owner closed still leaves the summary."""
+    monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
+    async_session.add(Group(id=1, title='Group'))
+    async_session.add(Company(id=1, title='Branch', group_id=1))
+    async_session.add(PortalAccount(id=1, label='Tenant', created_at=utcnow()))
+    async_session.add(PortalBranch(portal_account_id=1, company_id=1))
+    for user_id, role in ((200, 'owner'), (201, 'manager')):
+        async_session.add(
+            PortalUser(
+                id=user_id,
+                portal_account_id=1,
+                email=f'{role}-bundle@example.com',
+                password_hash=cached_password_hash('Password12345!'),
+                role=role,
+                is_active=True,
+                email_verified_at=utcnow(),
+                created_at=utcnow(),
+            )
+        )
+    async_session.add_all([
+        PortalUserBranch(user_id=201, company_id=1),
+        Staff(id=1, name='Staff', company_id=1),
+        Appointment(id=1, company_id=1, staff_id=1, client_id=1, date=date(2025, 1, 10), attendance=1),
+        Transaction(id=1, appointment_id=1, service_id=10, service_title='Cut', amount=1, company_id=1),
+        FinancialTransaction(
+            id=1, date=datetime(2025, 1, 10, 12, 0, 0), amount=1000.0, record_id=1, sold_item_id=10,
+            sold_item_type='service', master_id=1, company_id=1,
+        ),
+    ])
+    await async_session.commit()
+    owner = {'Authorization': f'Bearer {await issue_access_token(async_session, 200, "owner")}'}
+    manager = {'Authorization': f'Bearer {await issue_access_token(async_session, 201, "manager")}'}
+    params = {'start_date': '2025-01-01', 'end_date': '2025-01-31'}
+
+    saved = await client.put(
+        '/dashboard/metric-visibility', json={'role': 'manager', 'visible_codes': ['revenue']}, headers=owner
+    )
+    owner_bundle = await get_summary(client, params=params, headers=owner)
+    manager_bundle = await get_summary(client, params=params, headers=manager)
+
+    assert saved.status_code == 200
+    assert 'average_check' in owner_bundle.json()['data']
+    manager_data = manager_bundle.json()['data']
+    assert manager_data['revenue']['total'] is not None
+    assert 'average_check' not in manager_data
+    assert manager_data['financials_hidden'] is True
+
+
+@pytest.mark.asyncio
 async def test_dashboard_summary_matches_financial_transactions_by_external_record_id(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([

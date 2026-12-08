@@ -90,7 +90,7 @@ def month_starts(start: date, end: date) -> list[date]:
     if count > MAX_PERIOD_BUCKETS:
         raise ReportInputError('period is too long: choose a shorter one')
     first = start.year * 12 + start.month - 1
-    return [date(index // 12, index % 12 + 1, 1) for index in range(first, first + max(count, 0))]
+    return [date(index // 12, index % 12 + 1, 1) for index in range(first, first + count)]
 
 
 def period_starts(start: date, end: date, granularity: str) -> list[str]:

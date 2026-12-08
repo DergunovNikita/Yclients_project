@@ -137,7 +137,7 @@ deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршру�
 | `sync_*.py`, `yclients_api.py`, `deploy/`, `.github/workflows/`, nginx | `docs/sync-and-infra.md` |
 | `web/`: разметка, стили, графики, навигация, тема, снимок таблицы (по теме файла — см. строки выше: период и отчёты, редакторы ввода, сессия и доступ) | `docs/web-ui.md` |
 | `kpi_group*.py`, вкладка «Услуги» (`kpiGroups.js`) | `docs/kpi-groups.md` |
-| `dashboard_routes.py`, `api.py`, `plan_config.py` — по теме эндпоинта или метрики: отчёты → `reporting`, роли и скрытие денег (`MONEY_METRICS`, `PAYLOAD_MONEY_CODES`) → `roles-and-access`, ввод и план → `manual-facts-and-payments`, KPI-группы → `kpi-groups` | `docs/*.md` |
+| `dashboard_routes.py`, `dashboard_payloads.py`, `dashboard_redaction.py`, `api.py`, `plan_config.py` — по теме эндпоинта или метрики: отчёты → `reporting`, роли и скрытие денег (`MONEY_METRICS`, `PAYLOAD_MONEY_CODES`) → `roles-and-access`, ввод и план → `manual-facts-and-payments`, KPI-группы → `kpi-groups` | `docs/*.md` |
 
 Сквозные инварианты, которые нарушают чаще всего:
 - Окно отчётности филиала стоит на **каждом** пути, считающем факты; новый запрос по фактам обязан добавить и его.
