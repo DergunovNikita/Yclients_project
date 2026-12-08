@@ -1,10 +1,10 @@
 import os
 from pathlib import Path
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 
 import pytest
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -788,5 +788,328 @@ async def test_postgres_racing_links_give_a_row_and_a_branch_to_one_winner(pg_se
             ).all()
         assert sorted((row.portal_user_id, row.id) for row in rows if row.portal_user_id == winner) == [(winner, 100)]
         assert len([row for row in rows if row.portal_user_id == loser]) == 1
+    finally:
+        await engine.dispose()
+
+
+# ---------- code that only PostgreSQL runs (tech_debt/06) ----------
+
+LOCK_WAIT = "SET LOCAL lock_timeout = '300ms'"
+
+
+def _pg_async_engine():
+    return create_async_engine(_test_database_url().set(drivername='postgresql+asyncpg'))
+
+
+async def _seed_rows(db, rows):
+    # One flush per row: without relationship() between these models the unit of work does not order
+    # inserts by foreign key, and PostgreSQL enforces them.
+    for row in rows:
+        db.add(row)
+        await db.flush()
+
+
+@pytest.mark.asyncio
+async def test_postgres_new_portal_user_id_follows_the_highest_existing_id(pg_session_factory):
+    """Accounts made from the CRM take `id = staff.id`; the sequence must not hand out an id they already hold."""
+    from portal_account_provision import _ensure_portal_user_id_sequence
+
+    def user(user_id, email):
+        return PortalUser(
+            id=user_id, portal_account_id=1, email=email, password_hash='x', role='barber', is_active=True,
+            created_at=datetime(2026, 1, 1),
+        )
+
+    engine = _pg_async_engine()
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [
+                PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
+                user(500, 'crm@example.com'),
+            ])
+            await _ensure_portal_user_id_sequence(db)
+            fresh = PortalUser(
+                portal_account_id=1, email='made-by-hand@example.com', password_hash='x', role='barber',
+                is_active=True, created_at=datetime(2026, 1, 1),
+            )
+            db.add(fresh)
+            await db.flush()
+
+            assert fresh.id > 500
+    finally:
+        await engine.dispose()
+
+
+def test_postgres_two_workers_claim_different_jobs(pg_session_factory):
+    """`SKIP LOCKED`: a worker meeting a row another worker holds moves on instead of waiting or doubling up."""
+    service = SyncJobService()
+    holder, worker, check = pg_session_factory(), pg_session_factory(), pg_session_factory()
+    try:
+        first = service.enqueue_job(check, 'incremental', 'test').id
+        second = service.enqueue_job(check, 'incremental', 'test').id
+        held = holder.execute(text(
+            "SELECT id FROM system.sync_jobs WHERE status = 'queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1"
+        )).scalar_one()
+        assert held == first
+
+        # Without SKIP LOCKED the claim would wait for the holder; fail fast instead of hanging the suite.
+        worker.execute(text(LOCK_WAIT))
+        claimed = service.claim_next_job(worker)
+
+        assert claimed is not None and claimed.id == second and claimed.status == 'running'
+        holder.rollback()
+        check.expire_all()
+        assert check.get(SyncJob, first).status == 'queued'
+    finally:
+        for session in (holder, worker, check):
+            session.rollback()
+            session.close()
+
+
+async def _hold_advisory_lock(engine, namespace, key):
+    holder = AsyncSession(engine)
+    await holder.execute(text(f'SELECT pg_advisory_xact_lock({int(namespace)}, {int(key)})'))
+    return holder
+
+
+@pytest.mark.asyncio
+async def test_postgres_plan_save_waits_for_the_month_lock(pg_session_factory):
+    """Two saves of one month must queue up; a lost or re-keyed lock would let them collide on the unique indexes."""
+    from dashboard_service import PLAN_SETTINGS_LOCK_NAMESPACE, save_plan_settings
+
+    engine = _pg_async_engine()
+    holder = None
+
+    async def save(month):
+        async with AsyncSession(engine) as db:
+            await db.execute(text(LOCK_WAIT))
+            try:
+                await save_plan_settings(
+                    db, month, [{'company_id': 1, 'group_pcts': {}}], [], actor_user_id=None, portal_account_id=None,
+                )
+            finally:
+                await db.rollback()
+
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [Group(id=1, title='G'), Company(id=1, title='Salon', group_id=1)])
+            await db.commit()
+        holder = await _hold_advisory_lock(engine, PLAN_SETTINGS_LOCK_NAMESPACE, 2025 * 12 + 1)
+
+        with pytest.raises(DBAPIError):
+            await save('2025-01')
+        await save('2025-02')
+
+        await holder.rollback()
+        await save('2025-01')
+    finally:
+        if holder is not None:
+            await holder.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_kpi_group_writes_of_a_tenant_wait_for_the_tenant_lock(pg_session_factory):
+    """Without it two first creates both pass the duplicate-title check: a tenant with no groups has no row to lock."""
+    from kpi_group_admin import KPI_GROUPS_LOCK_NAMESPACE, create_group
+
+    engine = _pg_async_engine()
+    holder = None
+
+    async def create(tenant_id, title):
+        async with AsyncSession(engine) as db:
+            await db.execute(text(LOCK_WAIT))
+            try:
+                await create_group(db, portal_account_id=tenant_id, actor_user_id=None, title=title)
+            finally:
+                await db.rollback()
+
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [
+                PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
+                PortalAccount(id=2, label='Other tenant', created_at=datetime(2026, 1, 1)),
+            ])
+            await db.commit()
+        holder = await _hold_advisory_lock(engine, KPI_GROUPS_LOCK_NAMESPACE, 1)
+
+        with pytest.raises(DBAPIError):
+            await create(1, 'Wax')
+        await create(2, 'Wax')
+    finally:
+        if holder is not None:
+            await holder.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_service_staff_name_sql_matches_the_python_rule(pg_session_factory):
+    """`_business_staff_id_condition` (SQL) and `models.is_service_staff_name` (Python) are one rule written twice.
+
+    Known difference, deliberately not asserted: SQL `trim` strips only spaces while Python `strip()` strips any
+    whitespace (tab, NBSP, newline). The upper-case spellings need a database ctype that folds Cyrillic: true for
+    the `postgres:16` image and a UTF-8 local database; on a `C`-ctype database drop them from NAMES.
+    """
+    from models import is_service_staff_name
+
+    names = [
+        'Лист ожидания', '  Лист ожидания ', 'ЛИСТ ОЖИДАНИЯ', 'Администратор', 'администратор Анна', 'АДМИНИСТРАТОР Х',
+        'Администратор2', 'Barber A', 'Иван', '',
+    ]
+    engine = _pg_async_engine()
+    try:
+        async with AsyncSession(engine) as db:
+            rows = [Group(id=1, title='G'), Company(id=1, title='Salon', group_id=1)]
+            for number, name in enumerate(names, start=1):
+                rows += [
+                    Staff(id=number, name=name, position='Барбер', company_id=1),
+                    Appointment(id=number, company_id=1, staff_id=number, date=date(2025, 1, 10), attendance=1),
+                ]
+            await _seed_rows(db, rows)
+            await db.commit()
+
+            counted = set((await db.execute(
+                select(Appointment.id).where(dashboard_service.business_appointment_condition())
+            )).scalars())
+
+        expected = {number for number, name in enumerate(names, start=1) if not is_service_staff_name(name)}
+        assert counted == expected
+    finally:
+        await engine.dispose()
+
+
+def _visit(visit_id, company_id, moment_utc, *, day=None, seconds=3600, attendance=1, staff_id=None):
+    """A visit as it is stored: `datetime` naive UTC, `date` the branch's own day."""
+    return Appointment(
+        id=visit_id, company_id=company_id, staff_id=staff_id, datetime=moment_utc, seance_length=seconds,
+        date=day or moment_utc.date(), attendance=attendance,
+    )
+
+
+@pytest.mark.asyncio
+async def test_postgres_peak_load_buckets_by_the_branch_local_weekday_and_hour(pg_session_factory):
+    """The SQL time conversion and grouping run only on PostgreSQL; the oracle below is the same rule in Python."""
+    from zoneinfo import ZoneInfo
+
+    import reports_operations
+    from report_payload import ReportRequest
+
+    zones = {1: 'Europe/Moscow', 2: 'Asia/Yekaterinburg'}
+    # (company, UTC moment, booked seconds). The pairs around 21:00 / 19:00 UTC straddle the local midnight.
+    placed = [
+        (1, datetime(2025, 3, 9, 20, 30), 3600),   # Sunday 23:30 in Moscow
+        (1, datetime(2025, 3, 9, 21, 30), 1800),   # Monday 00:30: the next weekday, hour 0
+        (1, datetime(2025, 3, 10, 8, 0), 5400),
+        (1, datetime(2025, 3, 10, 8, 20), 600),    # same cell as the one above
+        (2, datetime(2025, 3, 9, 18, 59), 1200),   # Sunday 23:59 in Yekaterinburg
+        (2, datetime(2025, 3, 9, 19, 0), 2400),    # Monday 00:00
+    ]
+    engine = _pg_async_engine()
+    try:
+        async with AsyncSession(engine) as db:
+            rows = [
+                Group(id=1, title='G'),
+                *[Company(id=number, title=f'Branch {number}', group_id=1, timezone=zone)
+                  for number, zone in zones.items()],
+                Staff(id=1, name='Barber A', position='Барбер', company_id=1),
+                Staff(id=2, name='Barber B', position='Барбер', company_id=2),
+            ]
+            for number, (company, moment, seconds) in enumerate(placed, start=1):
+                local = moment.replace(tzinfo=UTC).astimezone(ZoneInfo(zones[company]))
+                rows.append(_visit(number, company, moment, day=local.date(), seconds=seconds, staff_id=company))
+            rows += [
+                _visit(20, 1, None, day=date(2025, 3, 10), seconds=900, staff_id=1),   # no time: unplaced
+                _visit(21, 1, datetime(2025, 3, 10, 9, 0), attendance=0, staff_id=1),  # did not happen
+            ]
+            await _seed_rows(db, rows)
+            await db.commit()
+
+            cells, unplaced = await reports_operations._local_visit_cells(ReportRequest(
+                db=db, base={'cards': [], 'charts': [], 'tables': [], 'notes': []},
+                start=date(2025, 3, 1), end=date(2025, 3, 31), company_id=None, staff_id=None, granularity='day',
+                allowed_company_ids=[1, 2], factual_at=datetime(2025, 12, 31),
+            ))
+
+        expected: dict[tuple[int, int], list[int]] = {}
+        for company, moment, seconds in placed:
+            local = moment.replace(tzinfo=UTC).astimezone(ZoneInfo(zones[company]))
+            cell = expected.setdefault((local.isoweekday(), local.hour), [0, 0])
+            cell[0] += 1
+            cell[1] += seconds
+        assert dict(cells) == expected
+        assert unplaced == [1, 900]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_factory):
+    """`_postgres_administrator_schedule_condition` and `_scheduled_staff_ids_by_appointment` are one rule twice."""
+    from zoneinfo import ZoneInfo
+
+    zones = {1: 'Europe/Moscow', 2: 'Asia/Yekaterinburg'}
+    administrators = {1: 2, 2: 5}
+    shifts = [
+        StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
+        StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 11), slot_from=time(22), slot_to=time(2)),
+        StaffSchedule(staff_id=3, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
+        StaffSchedule(staff_id=5, company_id=2, date=date(2025, 3, 10), slot_from=time(22), slot_to=time(2)),
+    ]
+    # Moscow is UTC+3, Yekaterinburg UTC+5. Edges: a shift starts inclusively and ends exclusively; the morning
+    # after an overnight shift still belongs to the shift's own day; 21:30 UTC is already the next local day.
+    visits_utc = {
+        1: [
+            datetime(2025, 3, 10, 6, 59), datetime(2025, 3, 10, 7, 0), datetime(2025, 3, 10, 8, 59),
+            datetime(2025, 3, 10, 9, 0), datetime(2025, 3, 11, 18, 59), datetime(2025, 3, 11, 19, 0),
+            datetime(2025, 3, 11, 21, 30), datetime(2025, 3, 11, 22, 59), datetime(2025, 3, 11, 23, 0),
+            datetime(2025, 3, 12, 8, 0),
+        ],
+        2: [
+            datetime(2025, 3, 10, 16, 59), datetime(2025, 3, 10, 17, 0), datetime(2025, 3, 11, 20, 30),
+            datetime(2025, 3, 11, 21, 0), datetime(2025, 3, 11, 7, 0),
+        ],
+    }
+    engine = _pg_async_engine()
+    try:
+        async with AsyncSession(engine) as db:
+            rows = [
+                Group(id=1, title='G'),
+                *[Company(id=number, title=f'Branch {number}', group_id=1, timezone=zone)
+                  for number, zone in zones.items()],
+                *[Staff(id=staff, name=f'Admin {staff}', position='Администратор', company_id=1) for staff in (2, 3)],
+                Staff(id=5, name='Admin 5', position='Администратор', company_id=2),
+                *shifts,
+            ]
+            visit_id = 0
+            for company, moments in visits_utc.items():
+                for moment in moments:
+                    visit_id += 1
+                    rows.append(_visit(visit_id, company, moment))
+            await _seed_rows(db, rows)
+            await db.commit()
+
+            for company, zone_name in zones.items():
+                staff = administrators[company]
+                via_sql = set((await db.execute(
+                    select(Appointment.id).where(
+                        Appointment.company_id == company,
+                        dashboard_service._postgres_administrator_schedule_condition(staff, zone_name),
+                    )
+                )).scalars())
+                visits = (await db.execute(
+                    select(Appointment.id, Appointment.datetime).where(Appointment.company_id == company)
+                )).all()
+                shift_rows = (await db.execute(
+                    select(StaffSchedule.staff_id, StaffSchedule.date, StaffSchedule.slot_from, StaffSchedule.slot_to)
+                    .where(StaffSchedule.company_id == company, StaffSchedule.staff_id == staff)
+                )).all()
+                mirrored = dashboard_service._scheduled_staff_ids_by_appointment(
+                    visits, shift_rows, ZoneInfo(zone_name), date(2025, 3, 1), date(2025, 3, 31)
+                )
+                via_python = {visit for visit, staff_ids in mirrored.items() if staff in staff_ids}
+
+                assert via_sql == via_python, zone_name
+                assert via_sql, 'the scenario must cover something, or the comparison proves nothing'
+                assert len(via_sql) < len(visits), 'and leave something out'
     finally:
         await engine.dispose()
