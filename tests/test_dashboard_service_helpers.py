@@ -4,23 +4,19 @@ from datetime import datetime, time
 import pytest
 
 import dashboard_service
-from dashboard_service import (
-    MAX_INPUT_VALUE,
-    _branch_timezone,
-    _coerce_time,
-    _parse_manual_value,
-    _parse_setting_number,
-)
+from plan_values import MAX_INPUT_VALUE, parse_setting_number
+from manual_fact_editor import parse_manual_value
+from dashboard_filters import branch_timezone, coerce_time
 
-# `bool` is deliberately absent from every table of `_parse_setting_number`: whether `true` may pass for a plan
+# `bool` is deliberately absent from every table of `parse_setting_number`: whether `true` may pass for a plan
 # number is the owner's decision, and a test would freeze whichever answer the code gives today.
 
 
 @pytest.mark.parametrize('raw', [None, '', '   '], ids=['none', 'empty', 'blank'])
 def test_plan_setting_without_a_value_is_none(raw):
     """"Nothing typed" is an empty cell, not a zero: a zero plan would be saved and shown as a target of 0."""
-    assert _parse_setting_number(raw, 'clients') is None
-    assert _parse_setting_number(raw, 'opz_pct', percent=True) is None
+    assert parse_setting_number(raw, 'clients') is None
+    assert parse_setting_number(raw, 'opz_pct', percent=True) is None
 
 
 @pytest.mark.parametrize(
@@ -46,7 +42,7 @@ def test_plan_setting_number_reads_what_the_editor_sends(raw, expected):
 
     The ceiling itself is accepted, so a plan can be as large as the cap and no larger (see the next test).
     """
-    assert _parse_setting_number(raw, 'clients') == expected
+    assert parse_setting_number(raw, 'clients') == expected
 
 
 @pytest.mark.parametrize(
@@ -69,7 +65,7 @@ def test_plan_setting_number_rejects_what_is_not_a_plan_value(raw):
     answer; without the cap `1e300` would turn into `inf` in `opz_pct`.
     """
     with pytest.raises(ValueError):
-        _parse_setting_number(raw, 'clients')
+        parse_setting_number(raw, 'clients')
 
 
 @pytest.mark.parametrize(
@@ -79,7 +75,7 @@ def test_plan_setting_number_rejects_what_is_not_a_plan_value(raw):
 )
 def test_percent_setting_is_stored_as_a_fraction(raw, expected):
     """Percent fields are typed as percents and stored as fractions: 12,5 means 0.125, not 12.5."""
-    assert _parse_setting_number(raw, 'opz_pct', percent=True) == pytest.approx(expected)
+    assert parse_setting_number(raw, 'opz_pct', percent=True) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(
@@ -91,13 +87,13 @@ def test_percent_setting_is_stored_as_a_fraction(raw, expected):
 def test_percent_setting_outside_one_to_hundred_is_rejected(raw):
     """A percent of the plan is between 1 and 100: 0 or 1000 is a typo, and a typo must not become a 0 % target."""
     with pytest.raises(ValueError):
-        _parse_setting_number(raw, 'opz_pct', percent=True)
+        parse_setting_number(raw, 'opz_pct', percent=True)
 
 
 @pytest.mark.parametrize('raw', [None, ''], ids=['none', 'empty'])
 def test_manual_fact_without_a_value_is_none(raw):
     """An empty cell stays "nothing entered" and is not turned into a stored zero."""
-    assert _parse_manual_value(raw, 'reviews_qty', 7) is None
+    assert parse_manual_value(raw, 'reviews_qty', 7) is None
 
 
 @pytest.mark.parametrize(
@@ -111,7 +107,7 @@ def test_manual_fact_without_a_value_is_none(raw):
 )
 def test_manual_fact_is_a_whole_count_rounded_half_up(raw, expected):
     """A day's count is a whole number rounded the school way: 2.5 is 3, where Python's `round` would say 2."""
-    assert _parse_manual_value(raw, 'opz_qty', 7) == expected
+    assert parse_manual_value(raw, 'opz_qty', 7) == expected
 
 
 @pytest.mark.parametrize(
@@ -124,7 +120,7 @@ def test_manual_fact_is_a_whole_count_rounded_half_up(raw, expected):
 def test_manual_fact_rejects_garbage_negatives_and_values_above_the_cap(raw):
     """A manual count that is not a finite, non-negative number within the cap is a 400, never a stored `inf`."""
     with pytest.raises(ValueError):
-        _parse_manual_value(raw, 'opz_qty', 7)
+        parse_manual_value(raw, 'opz_qty', 7)
 
 
 @pytest.mark.parametrize(
@@ -151,20 +147,20 @@ def test_coerce_time_reads_every_shape_the_sources_give(raw, expected):
     Text drops its fractional seconds (the slice to `HH:MM:SS`), while a `datetime` / `time` object is returned as
     it is: catches a date left in front of the clock (`ValueError`) and an object round-tripped through text.
     """
-    assert _coerce_time(raw) == expected
+    assert coerce_time(raw) == expected
 
 
 @pytest.mark.parametrize('raw', [None, ''], ids=['none', 'empty'])
 def test_branch_timezone_without_a_name_is_the_default(raw):
     """A branch without a stored timezone is read in the default one rather than failing on `ZoneInfo(None)`."""
-    assert _branch_timezone(raw).key == dashboard_service.DEFAULT_BRANCH_TIMEZONE
+    assert branch_timezone(raw).key == dashboard_service.DEFAULT_BRANCH_TIMEZONE
 
 
 def test_branch_timezone_of_a_known_zone_is_that_zone():
     """The branch's own zone is used as is (a zone other than the default shows the name is not ignored)."""
     assert dashboard_service.DEFAULT_BRANCH_TIMEZONE != 'Asia/Vladivostok'
-    assert _branch_timezone('Asia/Vladivostok').key == 'Asia/Vladivostok'
-    assert _branch_timezone('UTC').key == 'UTC'
+    assert branch_timezone('Asia/Vladivostok').key == 'Asia/Vladivostok'
+    assert branch_timezone('UTC').key == 'UTC'
 
 
 def test_branch_timezone_of_an_unknown_zone_falls_back_to_the_default():
@@ -173,4 +169,4 @@ def test_branch_timezone_of_an_unknown_zone_falls_back_to_the_default():
     A malformed key (characters a zone name cannot hold) raises `ValueError` out of `ZoneInfo` and is not caught
     here; that is left unpinned.
     """
-    assert _branch_timezone('Not/AZone').key == _branch_timezone(None).key
+    assert branch_timezone('Not/AZone').key == branch_timezone(None).key

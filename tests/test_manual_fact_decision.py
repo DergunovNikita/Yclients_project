@@ -1,13 +1,14 @@
 """The optimistic lock of the manual-fact editors, and the parsing in front of it, with no database.
 
-`_select_changed_rows` decides which posted rows are edits, which are untouched and which refuse the whole
+`select_changed_rows` decides which posted rows are edits, which are untouched and which refuse the whole
 save. Getting it wrong either way is a lost update: the editor posts every row it renders, so a rule that
 compares with what is stored (instead of what the editor showed) rewrites a colleague's value under the
 wrong author, and a rule that is too lax drops a clear or overwrites someone else's number without a word.
 """
 import pytest
 
-from dashboard_service import MAX_INPUT_VALUE, ManualFactConflict, _parse_manual_items, _select_changed_rows
+from plan_values import MAX_INPUT_VALUE
+from manual_fact_editor import ManualFactConflict, parse_manual_items, select_changed_rows
 from models import ManualFactMetric
 
 KEY = (1, 10)
@@ -51,9 +52,9 @@ def test_a_row_is_an_edit_only_against_what_the_editor_showed(value, previous, s
 
     if expected is ManualFactConflict:
         with pytest.raises(ManualFactConflict):
-            _select_changed_rows({KEY: (value, previous)}, unversioned, stored)
+            select_changed_rows({KEY: (value, previous)}, unversioned, stored)
     else:
-        assert _select_changed_rows({KEY: (value, previous)}, unversioned, stored) == expected
+        assert select_changed_rows({KEY: (value, previous)}, unversioned, stored) == expected
 
 
 def test_one_stale_row_refuses_the_whole_batch():
@@ -62,7 +63,7 @@ def test_one_stale_row_refuses_the_whole_batch():
     rows = {KEY: (5, 3), OTHER: (9, 4)}
 
     with pytest.raises(ManualFactConflict):
-        _select_changed_rows(rows, set(), stored)
+        select_changed_rows(rows, set(), stored)
 
 
 def test_a_batch_keeps_only_the_edited_rows_and_leaves_its_input_alone():
@@ -73,7 +74,7 @@ def test_a_batch_keeps_only_the_edited_rows_and_leaves_its_input_alone():
     stored = {**_stored(3), **_stored(8, key=OTHER)}
     before = (dict(rows), set(unversioned), {key: list(items) for key, items in stored.items()})
 
-    changed = _select_changed_rows(rows, unversioned, stored)
+    changed = select_changed_rows(rows, unversioned, stored)
 
     assert changed == {KEY: (5, 3)}
     assert (rows, unversioned, stored) == before
@@ -87,9 +88,9 @@ def test_only_unversioned_rows_get_the_old_tab_leniency():
     """
     stored = _stored(3)
 
-    assert _select_changed_rows({KEY: (3, None)}, {KEY}, stored) == {}
+    assert select_changed_rows({KEY: (3, None)}, {KEY}, stored) == {}
     with pytest.raises(ManualFactConflict):
-        _select_changed_rows({KEY: (3, None)}, set(), stored)
+        select_changed_rows({KEY: (3, None)}, set(), stored)
 
 
 def _item(staff_id=10, company_id=1, **fields):
@@ -99,16 +100,16 @@ def _item(staff_id=10, company_id=1, **fields):
 def test_rows_are_keyed_by_branch_and_staff_with_value_and_previous_value():
     items = [_item(10, value=2.5, previous_value=1), _item(11, value='', previous_value=''), _item(10, 2, value=4)]
 
-    rows, unversioned = _parse_manual_items(items, None, None, 'reviews_qty')
+    rows, unversioned = parse_manual_items(items, None, None, 'reviews_qty')
 
     assert rows == {(1, 10): (3, 1), (1, 11): (None, None), (2, 10): (4, None)}
     # Only a row with no `previous_value` field at all is unversioned; an explicit null is a versioned empty cell.
     assert unversioned == {(2, 10)}
-    assert _parse_manual_items([_item(value=1, previous_value=None)], None, None, 'reviews_qty')[1] == set()
+    assert parse_manual_items([_item(value=1, previous_value=None)], None, None, 'reviews_qty')[1] == set()
 
 
 def test_no_rows_parse_to_nothing():
-    assert _parse_manual_items([], 1, 10, 'opz_qty') == ({}, set())
+    assert parse_manual_items([], 1, 10, 'opz_qty') == ({}, set())
 
 
 @pytest.mark.parametrize(
@@ -134,7 +135,7 @@ def test_no_rows_parse_to_nothing():
 def test_a_malformed_row_refuses_the_save(items, company_id, staff, reason):
     """Each refusal names its own reason; the sentence reaches the editor as a 400, so a wrong check is visible."""
     with pytest.raises(ValueError, match=reason):
-        _parse_manual_items(items, company_id, staff, 'reviews_qty')
+        parse_manual_items(items, company_id, staff, 'reviews_qty')
 
 
 @pytest.mark.parametrize(
@@ -143,6 +144,6 @@ def test_a_malformed_row_refuses_the_save(items, company_id, staff, reason):
     ids=['no_selection', 'one_staff', 'staff_group'],
 )
 def test_rows_inside_the_selection_pass(staff, posted):
-    rows, _ = _parse_manual_items([_item(staff_id, value=1) for staff_id in posted], 1, staff, 'opz_qty')
+    rows, _ = parse_manual_items([_item(staff_id, value=1) for staff_id in posted], 1, staff, 'opz_qty')
 
     assert set(rows) == {(1, staff_id) for staff_id in posted}

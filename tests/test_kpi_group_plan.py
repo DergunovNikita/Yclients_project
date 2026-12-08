@@ -7,7 +7,8 @@ from sqlalchemy import select
 
 import dashboard_service
 import kpi_groups
-from dashboard_service import fetch_plan_fact, fetch_plan_settings, save_plan_settings
+from dashboard_service import fetch_plan_fact
+from plan_settings import fetch_plan_settings, save_plan_settings
 from kpi_helpers import group_member, group_plan_pct, kpi_group
 from models import (
     Appointment,

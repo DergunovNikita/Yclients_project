@@ -1,4 +1,4 @@
-"""The SQL prefilter in `_opz_events` must be invisible: same events as the plain rule over all rows.
+"""The SQL prefilter in `fetch_opz_events` must be invisible: same events as the plain rule over all rows.
 
 The reference below is the rule stated in Python with no SQL narrowing at all — every completed
 visit of the client, the booking's local day from its own timezone. Timezones at both extremes
@@ -13,7 +13,7 @@ from sqlalchemy import literal, select
 from sqlalchemy.dialects import postgresql
 
 import dashboard_filters
-import dashboard_service
+import opz_events
 from models import Appointment, Company
 
 START, END = date(2025, 1, 1), date(2025, 6, 30)
@@ -54,7 +54,7 @@ def _reference(appointments, tz_name, start, end):
 # 0 is the path taken past the limit: the visits read is not narrowed by candidate ids
 @pytest.mark.parametrize('survivor_limit', [20000, 0])
 async def test_opz_events_match_the_unfiltered_rule(async_session, monkeypatch, tz_name, survivor_limit):
-    monkeypatch.setattr(dashboard_service, 'OPZ_SURVIVOR_ID_LIMIT', survivor_limit)
+    monkeypatch.setattr(opz_events, 'OPZ_SURVIVOR_ID_LIMIT', survivor_limit)
     rng = random.Random(7)
     async_session.add(Company(id=1, title='Branch', timezone=tz_name))
     rows, next_id = [], 1
@@ -86,7 +86,7 @@ async def test_opz_events_match_the_unfiltered_rule(async_session, monkeypatch, 
     async_session.add_all(rows)
     await async_session.commit()
 
-    got = await dashboard_service._opz_events(async_session, START, END, 1, factual_at=NOW)
+    got = await opz_events.fetch_opz_events(async_session, START, END, 1, factual_at=NOW)
     assert [(e.event_id, e.event_date, e.last_visit_date, e.barber_staff_id, e.first_visit) for e in got] == _reference(
         rows, tz_name, START, END)
     # a vacuous comparison would prove nothing
@@ -97,7 +97,7 @@ async def test_opz_events_match_the_unfiltered_rule(async_session, monkeypatch, 
     parts = [
         event
         for month_start, next_start in zip(month_starts, month_starts[1:])
-        for event in await dashboard_service._opz_events(
+        for event in await opz_events.fetch_opz_events(
             async_session, month_start, next_start - timedelta(days=1), 1, factual_at=NOW,
         )
     ]
@@ -125,7 +125,7 @@ async def test_opz_event_is_found_at_the_edges_of_the_prefilter_window(async_ses
     ])
     await async_session.commit()
 
-    events = await dashboard_service._opz_events(async_session, date(2025, 3, 1), date(2025, 3, 31), 1, factual_at=NOW)
+    events = await opz_events.fetch_opz_events(async_session, date(2025, 3, 1), date(2025, 3, 31), 1, factual_at=NOW)
 
     assert [(e.event_id, e.last_visit_date) for e in events] == [(2, visit_day)]
 

@@ -10,6 +10,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+import branches
 import dashboard_filters
 import dashboard_service
 import reports_year_over_year
@@ -711,16 +712,16 @@ async def test_postgres_branch_order_puts_the_saved_order_first_and_unsaved_bran
             await db.commit()
 
             async def listed():
-                rows = await dashboard_service.fetch_branches(db, [2, 3, 5, 7, 9], force_allowed=True)
+                rows = await branches.fetch_branches(db, [2, 3, 5, 7, 9], force_allowed=True)
                 return [row['id'] for row in rows]
 
             # Opening date, no date last, id as the tiebreak (3 and 9 open the same day).
             assert await listed() == [3, 9, 5, 2, 7]
 
-            await dashboard_service.save_branch_order(db, 1, [2, 5, 7, 9, 3])
+            await branches.save_branch_order(db, 1, [2, 5, 7, 9, 3])
             await db.commit()
             assert await listed() == [2, 5, 7, 9, 3]
-            assert [row['id'] for row in await dashboard_service.fetch_tenant_branch_order(db, 1)] == [2, 5, 7, 9, 3]
+            assert [row['id'] for row in await branches.fetch_tenant_branch_order(db, 1)] == [2, 5, 7, 9, 3]
 
             # A branch the owner never placed goes after every placed one, then by the default key.
             await db.execute(text('UPDATE system.portal_branches SET sort_order = NULL WHERE company_id IN (3, 5)'))
@@ -728,10 +729,10 @@ async def test_postgres_branch_order_puts_the_saved_order_first_and_unsaved_bran
             assert await listed() == [2, 7, 9, 3, 5]
 
             with pytest.raises(ValueError):
-                await dashboard_service.save_branch_order(db, 1, [2, 5, 7, 9])
+                await branches.save_branch_order(db, 1, [2, 5, 7, 9])
             await db.rollback()
 
-            await dashboard_service.save_branch_order(db, 1, [])
+            await branches.save_branch_order(db, 1, [])
             await db.commit()
             assert await listed() == [3, 9, 5, 2, 7]
             sort_orders = (await db.execute(select(PortalBranch.sort_order))).scalars().all()
@@ -897,7 +898,7 @@ def _assert_lock_timeout(excinfo):
 @pytest.mark.asyncio
 async def test_postgres_plan_save_waits_for_the_month_lock(pg_session_factory):
     """Two saves of one month must queue up; a lost or re-keyed lock would let them collide on the unique indexes."""
-    from dashboard_service import PLAN_SETTINGS_LOCK_NAMESPACE, save_plan_settings
+    from plan_settings import PLAN_SETTINGS_LOCK_NAMESPACE, save_plan_settings
 
     engine = _pg_async_engine()
     holder = None
@@ -936,7 +937,7 @@ async def test_postgres_plan_save_asks_for_the_month_lock_before_reading_the_sna
     """With the month lock and the settings table both held, the save must stall on the lock, not on the snapshot.
 
     A lock taken after the snapshot lets the second save plan on the month as it was before the first one wrote."""
-    from dashboard_service import PLAN_SETTINGS_LOCK_NAMESPACE, save_plan_settings
+    from plan_settings import PLAN_SETTINGS_LOCK_NAMESPACE, save_plan_settings
 
     engine = _pg_async_engine()
     holder = None

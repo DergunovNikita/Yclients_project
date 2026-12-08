@@ -35,27 +35,24 @@ import dashboard_filters
 from dashboard_filters import (
     DateRange,
     StaffSelection,
+    branch_timezone,
     branches_not_yet_left,
+    company_timezone_names,
     fetch_reporting_windows,
+    local_event_moment,
+    month_window,
+    schedule_slot_covers_local_moment,
     staff_in,
 )
-from dashboard_service import (
-    ACCOUNT_TYPE_BUCKETS,
-    _admin_staff_ids_by_company,
-    _administrator_role_periods_by_company,
-    _attach_manual_fact_authors,
-    _branch_timezone,
-    _company_timezone_names,
-    _local_event_moment,
-    _month_window,
-    _not_mirror_row_clause,
-    _parse_manual_day,
-    _resolve_allowed_company_ids,
-    _schedule_slot_covers_local_moment,
+from dashboard_service import ACCOUNT_TYPE_BUCKETS, fetch_revenue_by_account_type
+from manual_fact_editor import (
+    attach_manual_fact_authors,
     current_month_administrator_keys,
-    fetch_branches,
-    fetch_revenue_by_account_type,
+    not_mirror_row_clause,
+    parse_manual_day,
 )
+from branches import fetch_branches, resolve_allowed_company_ids
+from staff_roles import admin_staff_ids_by_company, administrator_role_periods_by_company
 from models import METHOD_YANDEX_PAY, ManualPaymentDailyAmount, Staff, StaffSchedule
 from payment_methods import (
     CONFLICT_DETAIL,
@@ -121,7 +118,7 @@ async def fetch_yandex_pay_shift_facts(
         for (company_id, moment), buckets in by_moment.items()
         if (amount := buckets.get(ACCOUNT_TYPE_BUCKETS[1], 0.0))
     ]
-    role_periods = await _administrator_role_periods_by_company(db, start, end, company_ids)
+    role_periods = await administrator_role_periods_by_company(db, start, end, company_ids)
     admin_ids = sorted({staff_id for staff_periods in role_periods.values() for staff_id in staff_periods})
     slots: dict[tuple[int, int, date], list[tuple[Any, Any]]] = {}
     if admin_ids:
@@ -143,7 +140,7 @@ async def fetch_yandex_pay_shift_facts(
         for row in schedule_rows:
             day = dashboard_filters.coerce_date(row.date)
             slots.setdefault((int(row.company_id), int(row.staff_id), day), []).append((row.slot_from, row.slot_to))
-    timezones = await _company_timezone_names(db, company_ids)
+    timezones = await company_timezone_names(db, company_ids)
 
     def administrators_on(company_id: int, day: date) -> frozenset[int]:
         return frozenset(
@@ -170,13 +167,13 @@ async def fetch_yandex_pay_shift_facts(
         if key not in facts.administrators:
             facts.administrators[key] = administrators_on(company_id, day)
         admins = facts.administrators[key]
-        local = _local_event_moment(moment, _branch_timezone(timezones.get(company_id)))
+        local = local_event_moment(moment, branch_timezone(timezones.get(company_id)))
         covering = sorted(
             staff_id
             for staff_id in admins
             for slot_day in (local.date() - timedelta(days=1), local.date())
             for slot_from, slot_to in slots.get((company_id, staff_id, slot_day), [])
-            if _schedule_slot_covers_local_moment(slot_day, slot_from, slot_to, local)
+            if schedule_slot_covers_local_moment(slot_day, slot_from, slot_to, local)
         )
         owners = sorted(set(covering)) or sorted(
             staff_id for staff_id in admins if slots.get((company_id, staff_id, day))
@@ -208,7 +205,7 @@ async def _stored_for_day(
                 ManualPaymentDailyAmount.day == day,
                 ManualPaymentDailyAmount.company_id.in_(company_ids),
                 ManualPaymentDailyAmount.method_code == METHOD_YANDEX_PAY,
-                _not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
+                not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
             )
         )
     ).scalars().all()
@@ -232,8 +229,8 @@ async def fetch_yandex_pay_daily_editor(
     `value` is `None` when nothing is entered (an editor posts every row back, so a zero would read as an edit).
     The money columns `cashless_shift` / `share_pct` exist only with `money_visible`.
     """
-    target = _parse_manual_day(day)
-    month_start, month_end = _month_window(target, target)
+    target = parse_manual_day(day)
+    month_start, month_end = month_window(target, target)
     payload: dict[str, Any] = {
         'day': target.isoformat(),
         'month': f'{month_start:%Y-%m}',
@@ -258,7 +255,7 @@ async def fetch_yandex_pay_daily_editor(
     if not company_ids:
         return payload
 
-    admin_ids_by_company = await _admin_staff_ids_by_company(db, month_start, month_end, company_ids)
+    admin_ids_by_company = await admin_staff_ids_by_company(db, month_start, month_end, company_ids)
     stored = await _stored_for_day(db, target, company_ids)
     keys = {(company, staff) for company, ids in admin_ids_by_company.items() for staff in ids} | set(stored)
     if staff_id is not None:
@@ -337,7 +334,7 @@ async def fetch_yandex_pay_daily_editor(
                 round(100 * float(item.amount) / base, 4) if item is not None and base > 0 else None
             )
         rows.append(row)
-    await _attach_manual_fact_authors(db, rows, portal_account_id)
+    await attach_manual_fact_authors(db, rows, portal_account_id)
     position = {company: index for index, company in enumerate(company_ids)}
     rows.sort(key=lambda row: (position[row['company_id']], row['staff_name'] or '', row['staff_id']))
     payload['rows'] = rows
@@ -375,10 +372,10 @@ async def save_yandex_pay_daily(
         ValueError: invalid day, row or amount (`PaymentRowNotOpen` for a closed row).
         ManualPaymentConflict: a row was changed by someone else since the editor loaded it.
     """
-    target = _parse_manual_day(day)
+    target = parse_manual_day(day)
     if target < DAILY_ENTRY_FROM:
         raise ValueError(f'Yandex Pay is entered by day from {DAILY_ENTRY_FROM.isoformat()}')
-    month_start, month_end = _month_window(target, target)
+    month_start, month_end = month_window(target, target)
     Entry = tuple[Optional[Decimal], Optional[Decimal]]
     normalized: dict[tuple[int, int], Entry] = {}
     unversioned: set[tuple[int, int]] = set()
@@ -404,14 +401,14 @@ async def save_yandex_pay_daily(
     if not normalized:
         return
 
-    allowed = await _resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
+    allowed = await resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
     item_company_ids = sorted({company for company, _ in normalized})
     if allowed is not None:
         invalid_companies = sorted(set(item_company_ids) - set(allowed))
         if invalid_companies:
             raise ValueError(f'company is not allowed: {invalid_companies[0]}')
 
-    admin_ids_by_company = await _admin_staff_ids_by_company(db, month_start, month_end, item_company_ids)
+    admin_ids_by_company = await admin_staff_ids_by_company(db, month_start, month_end, item_company_ids)
     stored = await _stored_for_day(db, target, item_company_ids)
     # Whoever has a value that day stays editable after leaving the role, or it would count with no way to clear it.
     open_keys = {(company, staff) for company, ids in admin_ids_by_company.items() for staff in ids} | set(stored)
@@ -520,7 +517,7 @@ async def has_yandex_pay_entry(db: AsyncSession, staff_keys: Collection[tuple[in
             .where(
                 tuple_(ManualPaymentDailyAmount.company_id, ManualPaymentDailyAmount.staff_id).in_(sorted(owned)),
                 ManualPaymentDailyAmount.method_code == METHOD_YANDEX_PAY,
-                _not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
+                not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
             )
             .limit(1)
         )

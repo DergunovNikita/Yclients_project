@@ -7,7 +7,7 @@ from httpx import ASGITransport, AsyncClient
 
 import api
 import auth_deps
-import dashboard_service
+import plan_values
 from api import app
 from conftest import issue_access_token
 from helpers import cached_password_hash
@@ -41,7 +41,7 @@ async def test_manual_fact_above_the_ceiling_is_a_400(async_session, path):
             })
             at_cap = await client.post(path, json={
                 'day': '2025-01-15', 'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': dashboard_service.MAX_INPUT_VALUE}],
+                'items': [{'company_id': 1, 'staff_id': 2, 'value': plan_values.MAX_INPUT_VALUE}],
             })
     finally:
         app.dependency_overrides.clear()
@@ -66,7 +66,7 @@ async def test_plan_settings_above_the_ceiling_are_a_400(async_session):
         async with await _client(async_session) as client:
             too_big = await client.post('/dashboard/plan/settings', json=payload(1e200))
             at_cap = await client.post(
-                '/dashboard/plan/settings', json=payload(dashboard_service.MAX_INPUT_VALUE)
+                '/dashboard/plan/settings', json=payload(plan_values.MAX_INPUT_VALUE)
             )
     finally:
         app.dependency_overrides.clear()

@@ -8,6 +8,9 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 import dashboard_service
+import manual_fact_editor
+import manual_fact_values
+import plan_settings
 from models import (
     Company,
     Group,
@@ -73,18 +76,18 @@ async def test_manual_fact_write_refuses_a_day_after_the_branch_left(async_sessi
     row = {'company_id': 1, 'staff_id': 20, 'value': 4, 'previous_value': None}
     scope = {'allowed_company_ids': [1], 'force_allowed': True, 'actor_user_id': None, 'portal_account_id': None}
 
-    with pytest.raises(dashboard_service.ManualFactRowNotOpen):
-        await dashboard_service.save_manual_facts(
+    with pytest.raises(manual_fact_editor.ManualFactRowNotOpen):
+        await manual_fact_editor.save_manual_facts(
             async_session, '2025-09-01', dashboard_service.OPZ_QTY_CODE, 1, None, [row], **scope
         )
     assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
 
     # An untouched empty row is still ignored, and the last day of the window is still ours.
-    await dashboard_service.save_manual_facts(
+    await manual_fact_editor.save_manual_facts(
         async_session, '2025-09-01', dashboard_service.OPZ_QTY_CODE, 1, None,
         [{**row, 'value': None}], **scope,
     )
-    await dashboard_service.save_manual_facts(
+    await manual_fact_editor.save_manual_facts(
         async_session, '2025-08-31', dashboard_service.OPZ_QTY_CODE, 1, None, [row], **scope
     )
     stored = (await async_session.execute(select(ManualFactMetric))).scalars().all()
@@ -112,7 +115,7 @@ async def _seed_plan_branch(session):
 async def test_plan_settings_save_writes_an_audit_event(async_session):
     await _seed_plan_branch(async_session)
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session, *_plan_payload(), actor_user_id=7, portal_account_id=3
     )
 
@@ -131,8 +134,8 @@ async def test_plan_settings_insert_collision_is_a_conflict_and_leaves_no_audit(
         raise IntegrityError('insert', {}, Exception('duplicate'))
 
     monkeypatch.setattr(async_session, 'flush', collide)
-    with pytest.raises(dashboard_service.PlanSettingsConflict):
-        await dashboard_service.save_plan_settings(
+    with pytest.raises(plan_settings.PlanSettingsConflict):
+        await plan_settings.save_plan_settings(
             async_session, *_plan_payload(), actor_user_id=7, portal_account_id=3
         )
     monkeypatch.undo()
@@ -146,7 +149,7 @@ async def test_plan_settings_route_maps_a_conflict_to_409(async_session, monkeyp
     await _seed_plan_branch(async_session)
 
     async def conflict(*args, **kwargs):
-        raise dashboard_service.PlanSettingsConflict(dashboard_service.PLAN_SETTINGS_CONFLICT_DETAIL)
+        raise plan_settings.PlanSettingsConflict(plan_settings.PLAN_SETTINGS_CONFLICT_DETAIL)
 
     monkeypatch.setattr('dashboard_routes.save_plan_settings', conflict)
 
@@ -156,7 +159,7 @@ async def test_plan_settings_route_maps_a_conflict_to_409(async_session, monkeyp
     )
 
     assert response.status_code == 409
-    assert response.json()['detail'] == dashboard_service.PLAN_SETTINGS_CONFLICT_DETAIL
+    assert response.json()['detail'] == plan_settings.PLAN_SETTINGS_CONFLICT_DETAIL
 
 
 @pytest.mark.asyncio
@@ -178,7 +181,7 @@ def test_countable_manual_months_reads_today_in_the_branch_zone():
     """00:00-03:00 MSK on the 1st is still the last day of the month in UTC; the new month counts."""
     just_after_midnight_msk = datetime(2025, 9, 30, 22, 0)  # 01:00 on 1 October in Moscow
 
-    assert dashboard_service._countable_manual_months(
+    assert manual_fact_values.countable_manual_months(
         date(2025, 10, 1), date(2025, 10, 1), just_after_midnight_msk
     ) == {date(2025, 10, 1)}
 

@@ -35,7 +35,7 @@ async def build_financial_overview(req: ReportRequest) -> dict[str, Any]:
         DateRange(start=req.start, end=req.end),
         req.company_id,
         req.staff_id,
-        company_ids=req.allowed_company_ids,
+        allowed_company_ids=req.allowed_company_ids,
         factual_at=req.factual_at,
     )
     daily = await fetch_revenue_daily(

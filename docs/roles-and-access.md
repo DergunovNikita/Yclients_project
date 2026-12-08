@@ -46,14 +46,14 @@
   чужие филиалы. Пароли — не длиннее 72 **байт** (проверка в Pydantic-моделях; `verify_password` на длинном вводе отвечает `False`).
 - Карта рангов и `PORTAL_ROLES` живут в двух файлах: при расхождении модуль падает на импорте (`RuntimeError`). Добавляя роль, правь оба.
 - **Ярлык не нейтрален: он решает категорию сотрудника.** `portal_staff_sync` пишет роль в `staff.position` синтетической строки, а
-  `normalize_staff_category()` читает `admin` как «администратор», `barber` как «барбер». Через общий `_staff_category()` это решает набор
+  `normalize_staff_category()` читает `admin` как «администратор», `barber` как «барбер». Через общий `staff_row_category()` это решает набор
   метрик строки План/факта (`ADMIN_METRIC_CODES` / `MetricCatalog.barber_codes`), скоуп метрик (`metric_scope_for_category`: у администратора
   `clients`, `opz_qty`, `opz_pct`, `extra_services_*` — `administrator_records`), половину рейтингов (`barbers` / `admins`) и месячную
   атрибуцию администратора. Смена ярлыка переклассифицирует человека во всём План/факте; выдавать `admin` барберу «для удобства» нельзя.
 - **Подпись «барбер / администратор» в селекторах.** `/dashboard/staff` отдаёт `category` — `administrator` / `barber` / `mixed`
-  (`_staff_label_categories`). С периодом — те же месячные роли, что выбирают режим администратора на Обзоре (`_staff_role_periods_by_company`,
+  (`_staff_label_categories`). С периодом — те же месячные роли, что выбирают режим администратора на Обзоре (`staff_role_periods_by_company`,
   один пакетный вызов): оба вида месяцев в окне — `mixed`. Без периода — категория должности, не алиас — `barber`. Служебные портальные
-  строки (`owner` / `branch_admin` / `manager` / `platform_admin`) в список не попадают (`_counts_as_staff()`), поэтому `category` не `null`.
+  строки (`owner` / `branch_admin` / `manager` / `platform_admin`) в список не попадают (`counts_as_staff()`), поэтому `category` не `null`.
   На фронте подпись — только текст option (`staffOption` в `web/src/staffLabel.js`); голое имя в `option.dataset.name`, заголовки («Личные
   показатели: …») берут его, а не `textContent`.
 - `barber` — **не** переименованный `viewer`: `barber` читается барбером, `admin` — администратором; портальная строка с фактами без плана
@@ -99,7 +99,7 @@
   получают синтетическую строку `staff` с должностью-ролью (`PORTAL_MIRROR_POSITIONS` в `models.py`: `PORTAL_ROLES` без `admin`/`barber`;
   пустая должность не зеркало). Это аккаунт, не кресло: с плановой категорией (устаревшие `plan_staff_inputs`) строка стала бы «вторым
   администратором» — двоила человека в План/факте, забирала долю атрибуции записей и ОПЗ, попадала в редакторы ручных фактов. Предикат один —
-  `_counts_as_staff()`, он стоит в источниках перечисления: `_period_relevant_staff_clause` (она же правило уволенных, см. «Уволенные сотрудники остаются в месяцах, где работали»; роли по месяцам, `_admin_staff_ids_by_company`,
+  `counts_as_staff()`, он стоит в источниках перечисления: `period_relevant_staff_clause` (она же правило уволенных, см. «Уволенные сотрудники остаются в месяцах, где работали»; роли по месяцам, `admin_staff_ids_by_company`,
   `_fetch_company_staff` — а значит строки План/факта, рейтинги, атрибуция, редакторы, проверка записи плана), `fetch_staff` и
   `_stored_manual_facts` (значение на зеркале не показывается и не пишется: запись — `ManualFactRowNotOpen`, редактор, показывавший
   значение, — 409). `_administrator_service_scope` на явный `staff_id` зеркала отвечает «не администратор». Итоги филиала и сети не меняются,
@@ -229,6 +229,9 @@
 - **Филиалы**: `query_scope(ctx, company_id, company_ids)` — группа обязана лежать в филиалах принципала (403 `Branch not allowed`; ключ API
   берёт любые, но несуществующий id — 400 `unknown company_id`) и идёт как `CompanyScope(allowed_company_ids=группа)` — сетевой путь, суженный
   выбором. Запросы читают филиалы через `_scope_branch_ids(scope)`, а не `scope['branch_ids']`.
+- **Два имени для двух смыслов.** `allowed_company_ids` — `Optional`-область запроса, `None` = без ограничения; `company_ids` — уже
+  разрешённый список. `Optional`-параметр называется `allowed_company_ids` везде (`service_revenue_union`, `first_visit_join`, …), готовый
+  список — `company_ids`; новая функция с `Optional`-областью следует тому же имени.
 - **Сотрудники** — `StaffSelection`: один `int` или `frozenset`. Каждый id группы проверяется одним запросом по скоупу филиалов запроса (400
   `unknown staff_id`). Группа главнее `staff_position_ids`. Эхо — `staff_filter = {staff_ids, staff_count}` в `summary` Обзора и в ответе
   План/факта (число — выбранных, а не посчитанных людей).

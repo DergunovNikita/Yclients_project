@@ -56,7 +56,7 @@ from auth_sessions import (
     rotate_session,
     set_auth_cookies,
 )
-from dashboard_service import manual_fact_entry_keys
+from manual_fact_editor import manual_fact_entry_keys
 from database import get_async_db, get_async_session_factory
 from models import PortalUser
 from payment_methods import DAILY_ENTRY_FROM

@@ -16,7 +16,9 @@ import pytest
 from sqlalchemy import select, update
 
 import dashboard_service
-from dashboard_service import save_plan_settings
+import manual_fact_editor
+import staff_roles
+from plan_settings import save_plan_settings
 from kpi_helpers import kpi_group
 from models import (
     Company,
@@ -613,12 +615,40 @@ async def test_a_save_leaves_no_role_of_the_month_cached_from_before_it(async_se
     saved_month = _merge(_saved_settings_and_inputs([ADMIN_20], [BRANCH_1]), _tables(metrics=[sheet_says_barber]))
     await _seed(async_session, saved_month)
     freeze_now(NOW)
-    read_roles = dashboard_service._administrator_role_periods_by_company
+    read_roles = staff_roles.administrator_role_periods_by_company
     assert (await read_roles(async_session, START, END, [1]))[1].get(20, []) == []
 
     await save_plan_settings(async_session, MONTH, [BRANCH_1], [ADMIN_20], actor_user_id=None, portal_account_id=None)
 
     assert (await read_roles(async_session, START, END, [1]))[1][20] == [(START, END)]
+
+
+@pytest.mark.asyncio
+async def test_saving_a_plan_refreshes_the_roles_the_same_session_already_read(async_session, freeze_now):
+    """Catches a save leaving behind an answer about who is an administrator that the session already read: each
+    reader keeps its own per-request cache (the monthly roles, the current month's administrator rows, the OPZ
+    attribution of one employee), and the save, which changes the plan category they all come from, has to drop
+    every one of them."""
+    sheet_says_barber = _metric(1, 20, 'barber', 'clients', 80, source=SHEET, at=SEEDED)
+    saved_month = _merge(_saved_settings_and_inputs([ADMIN_20], [BRANCH_1]), _tables(metrics=[sheet_says_barber]))
+    await _seed(async_session, saved_month)
+    freeze_now(datetime(2025, 1, 20, 9, 0))  # the current month is the saved one
+
+    async def what_this_session_reads():
+        roles = await staff_roles.administrator_role_periods_by_company(async_session, START, END, [1])
+        current_month_rows = await manual_fact_editor.current_month_administrator_keys(async_session, {(1, 20)})
+        segments = await dashboard_service._staff_opz_segments(async_session, START, END, START, END, 1, 20)
+        return (
+            bool(roles[1].get(20)),
+            (1, 20) in current_month_rows,
+            [segment.records is not None for segment in segments],
+        )
+
+    assert await what_this_session_reads() == (False, False, [False])
+
+    await save_plan_settings(async_session, MONTH, [BRANCH_1], [ADMIN_20], actor_user_id=None, portal_account_id=None)
+
+    assert await what_this_session_reads() == (True, True, [True])
 
 
 @pytest.mark.asyncio

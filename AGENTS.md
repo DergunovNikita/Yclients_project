@@ -100,10 +100,37 @@ dashboard_redaction.py — снятие денег с ответов по рол
 dashboard_filters.py — листовой модуль предикатов и окон: SQL-условия по фактам (`business_appointment_condition`,
                       `appt_revenue_filters`, `service_paid_filters`, `physical_account_condition`, …), окно отчётности
                       (`reporting_window_clause`, `ReportingWindow`), `DateRange`, `StaffSelection` (`staff_match` / `staff_in`),
-                      `factual_now`; БД читает только `fetch_reporting_windows`, `dashboard_service` не импортирует
+                      `factual_now`, месяцы (`month_window`, `month_slices`, `plan_month_range`) и часовой пояс филиала
+                      (`branch_timezone`, `company_timezone_names`, `local_event_moment`, `branch_local_moment`);
+                      БД читает только `fetch_reporting_windows` и `company_timezone_names`, `dashboard_service` не импортирует
 plan_fact_payload.py — чистая сборка ответа План/факта (без БД и `dashboard_service`): ячейки метрик (`metric_cells`), рейтинги
                       (`staff_leaderboards_payload`), плитка «KPI товаров», округление (`round_half_up_int`, `round_metric_value`);
                       нижний слой: округление плана и ручных фактов берут из него, сам он `dashboard_service` не импортирует
+staff_roles.py      — кто администратор, а кто барбер в каком месяце (`administrator_role_periods_by_company`,
+                      `staff_role_periods_by_company` / `_by_staff`, `staff_role_segments`, `staff_row_category`) и кто относится к периоду
+                      (`period_relevant_staff_clause`, `counts_as_staff`, `admin_staff_ids_by_company`); нижний слой, `dashboard_service`
+                      не импортирует; кэши ролей в `db.info` сбрасывает `drop_role_period_caches`
+opz_events.py       — событие ОПЗ на визит: `OpzEvent`, `fetch_opz_events` (правило якорного визита, SQL-префильтр, кэш `db.info['opz_events']`),
+                      `scope_opz_events`, `match_opz_events` (чистое сопоставление), базы первых визитов (`first_visit_join`,
+                      `first_visit_count`), потолок `OPZ_SURVIVOR_ID_LIMIT`; нижний слой, `dashboard_service` не импортирует
+branches.py         — какие филиалы видны запросу и их порядок: `branch_order_by()` (единый порядок всех списков), `fetch_branches`,
+                      `resolve_allowed_company_ids` / `branch_company_ids`, порядок владельца (`fetch_tenant_branch_order`,
+                      `save_branch_order`); нижний слой, `dashboard_service` не импортирует
+manual_fact_values.py — чтение ручных фактов (отзывы, доп. ОПЗ) для витрин: правило подсчёта (`_manual_row_counts_clause` в SQL и
+                      его близнец `_manual_row_counts`, `countable_manual_months`), значения по сотрудникам и ролям
+                      (`manual_fact_values_by_staff`, `manual_fact_values_for_role_periods`), добавка ОПЗ (`manual_opz_scope_total`,
+                      `manual_opz_by_month`, `apply_manual_opz`); нижний слой, `dashboard_service` не импортирует
+manual_fact_editor.py — редакторы ручных фактов (отзывы, доп. ОПЗ): чтение строк дня (`fetch_manual_review_facts`,
+                      `fetch_manual_opz_facts`, `manual_fact_entry_keys`), запись с оптимистичной блокировкой (`save_manual_facts`,
+                      `_write_manual_facts`, `_stored_manual_facts`), `ManualFactConflict` / `ManualFactRowNotOpen`; верхний слой:
+                      импортирует `dashboard_service` и из него не реэкспортируется — импортировать имена отсюда
+plan_values.py      — чистые правила плана без БД: потолок `MAX_INPUT_VALUE`, разбор набранных чисел (`parse_setting_number`,
+                      `normalize_plan_settings_payload`), метрики, которые подразумевает строка плана (`staff_metric_values_from_input`,
+                      `calculate_plan_settings_metrics`, `metric_preview`), поля настроек (`BRANCH_SETTING_FIELDS`, `STAFF_INPUT_FIELDS`);
+                      нижний слой, `dashboard_service` не импортирует
+plan_settings.py    — редактор плана: месяц как сохранён (`fetch_plan_settings`), превью и сохранение (`save_plan_settings`; advisory-замок
+                      `PLAN_SETTINGS_LOCK_NAMESPACE`, `PlanSettingsConflict`); верхний слой: импортирует `dashboard_service` и из него
+                      не реэкспортируется — импортировать имена отсюда
 dashboard_reports.py — реестр отчётов (`REPORT_DEFINITIONS`), диспетчер `fetch_report_data`, сравнение периодов
 report_payload.py   — форма ответа отчёта: `ReportRequest`, `card`/`chart`/`table`/`ranking_table`, `ReportInputError`,
                       константы форматов колонок (`MONEY_FORMAT` … `TEXT_FORMAT`, `DATE_FORMAT`)
@@ -134,9 +161,9 @@ deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршру�
 
 | Правишь | Читай |
 |---|---|
-| `dashboard_filters.py`, `plan_fact_payload.py`, `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
-| ОПЗ, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
-| `manual_fact*`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики; на фронте `manualEntryEditor.js`, `manualEditors.js`, `editorDrafts.js` | `docs/manual-facts-and-payments.md` |
+| `dashboard_filters.py`, `plan_fact_payload.py`, `branches.py`, `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
+| ОПЗ (`opz_events.py`), `staff_roles.py`, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
+| `manual_fact*`, `plan_values.py`, `plan_settings.py`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики; на фронте `manualEntryEditor.js`, `manualEditors.js`, `editorDrafts.js` | `docs/manual-facts-and-payments.md` |
 | `auth_*.py`, `portal_*.py`, `open_paths.py`, `onboarding_routes.py`, `data_sources.py`, `yclients_credential*.py`, роли и зеркальные строки `staff` (`models.py`), скоуп `company_ids` / `staff_ids`, скрытие денег и блоков; на фронте `auth.js`, `idleSession.js`, `personalScope.js`, `multiSelect.js` | `docs/roles-and-access.md` |
 | `sync_*.py`, `yclients_api.py`, `deploy/`, `.github/workflows/`, nginx | `docs/sync-and-infra.md` |
 | `web/`: разметка, стили, графики, навигация, тема, снимок таблицы (по теме файла — см. строки выше: период и отчёты, редакторы ввода, сессия и доступ) | `docs/web-ui.md` |

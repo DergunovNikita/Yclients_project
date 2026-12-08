@@ -13,16 +13,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     StaffSelection,
+    branch_local_moment,
+    branch_timezone,
+    company_timezone_names,
     financial_appointment_match_condition,
     physical_account_condition,
     service_paid_filters,
 )
-from dashboard_service import (
-    _branch_timezone,
-    _company_timezone_names,
-    _local_moment,
-    fetch_appointments_breakdown,
-)
+from dashboard_service import fetch_appointments_breakdown
 from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
 from report_common import appointment_conditions, percent, period_key, period_starts
 from report_payload import (
@@ -252,10 +250,10 @@ async def _local_visit_cells(req: ReportRequest) -> tuple[dict[tuple[int, int], 
     group by the stored minute instead and convert those few rows in Python.
     """
     company_ids = req.allowed_company_ids
-    names = await _company_timezone_names(req.db, company_ids)
+    names = await company_timezone_names(req.db, company_ids)
     companies_by_timezone: dict[str, list[int]] = defaultdict(list)
     for company_id in company_ids:
-        companies_by_timezone[_branch_timezone(names.get(company_id)).key].append(company_id)
+        companies_by_timezone[branch_timezone(names.get(company_id)).key].append(company_id)
 
     conditions = appointment_conditions(
         req.start,
@@ -274,7 +272,7 @@ async def _local_visit_cells(req: ReportRequest) -> tuple[dict[tuple[int, int], 
     for timezone_name, ids in sorted(companies_by_timezone.items()):
         scope = Appointment.company_id.in_(ids)
         if postgres:
-            local = _local_moment(Appointment.datetime, timezone_name)
+            local = branch_local_moment(Appointment.datetime, timezone_name)
             weekday = extract('isodow', local).label('weekday')
             hour = extract('hour', local).label('hour')
             stmt = select(weekday, hour, visits, seconds).where(and_(*conditions, scope)).group_by(weekday, hour)
@@ -285,7 +283,7 @@ async def _local_visit_cells(req: ReportRequest) -> tuple[dict[tuple[int, int], 
                 .where(and_(*conditions, scope))
                 .group_by(Appointment.datetime)
             )
-            zone = _branch_timezone(timezone_name)
+            zone = branch_timezone(timezone_name)
             found = []
             for row in (await req.db.execute(stmt)).all():
                 local_moment = row.moment.replace(tzinfo=UTC).astimezone(zone) if row.moment else None

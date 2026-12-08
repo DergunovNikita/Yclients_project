@@ -22,7 +22,7 @@ from dashboard_filters import (
     factual_now,
     fetch_reporting_windows,
 )
-from dashboard_service import branch_order_by
+from branches import branch_order_by
 from kpi_groups import (
     KPI_GROUP_TITLE_TAKEN_DETAIL,
     KPI_GROUP_UNAVAILABLE_DETAIL,

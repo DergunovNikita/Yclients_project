@@ -8,6 +8,7 @@ import pytest
 
 import dashboard_reports
 import dashboard_service
+import opz_events
 import reports_year_over_year
 from models import Appointment, Company, ManualFactMetric, Staff
 from report_helpers import table_rows
@@ -38,7 +39,7 @@ async def _seed(async_session, appointments, **company):
 
 
 async def _event_ids(async_session, start, end):
-    events = await dashboard_service._opz_events(async_session, start, end, 1, factual_at=NOW)
+    events = await opz_events.fetch_opz_events(async_session, start, end, 1, factual_at=NOW)
     return [event.event_id for event in events]
 
 

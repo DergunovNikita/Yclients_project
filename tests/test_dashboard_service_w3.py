@@ -9,6 +9,7 @@ from sqlalchemy import event, select
 
 import dashboard_filters
 import dashboard_service
+import staff_roles
 from kpi_helpers import extra_service
 from models import (
     AccountCatalog,
@@ -186,7 +187,7 @@ async def test_administrator_role_periods_cost_the_same_queries_for_one_branch_o
     async def statements_for(company_ids):
         async_session.info.clear()
         with _Statements(async_session) as statements:
-            await dashboard_service._administrator_role_periods_by_company(async_session, *window, company_ids)
+            await staff_roles.administrator_role_periods_by_company(async_session, *window, company_ids)
         return len(statements.sql)
 
     assert await statements_for([1]) == await statements_for([1, 2, 3])

@@ -35,15 +35,9 @@ from dashboard_filters import (
     service_paid_filters,
     staff_match,
 )
-from dashboard_service import (
-    OpzEvent,
-    _appointment_company_ids,
-    _first_visit_join,
-    _manual_opz_by_month,
-    _opz_split_fields,
-    _pct_change,
-    _scope_opz_events,
-)
+from dashboard_service import _appointment_company_ids, _opz_split_fields, _pct_change
+from manual_fact_values import manual_opz_by_month
+from opz_events import OpzEvent, first_visit_join, scope_opz_events
 from kpi_groups import ACTIVE_GROUP_LINK, IS_EXTRA_GROUP, transaction_group_on
 from models import AccountCatalog, Appointment, FinancialTransaction, SyncSourceState, Transaction
 from report_payload import (
@@ -151,7 +145,7 @@ async def _yoy_appointment_facts(
         )
 
     # The bases of OPZ after a first visit; the rest of the completed visits are the repeat base.
-    first_days, on_first_day = _first_visit_join(DateRange(start, end), company_id, allowed_company_ids)
+    first_days, on_first_day = first_visit_join(DateRange(start, end), company_id, allowed_company_ids)
     first_visit_month_rows = (
         await db.execute(
             select(
@@ -454,7 +448,7 @@ async def fetch_opz_year_facts(
     monthly_dependencies: defaultdict[
         int, defaultdict[int, dict[int, tuple[date, date]]]
     ] = defaultdict(lambda: defaultdict(dict))
-    for item_company_id, event in await _scope_opz_events(db, start, end, company_ids, staff_id, factual_at):
+    for item_company_id, event in await scope_opz_events(db, start, end, company_ids, staff_id, factual_at):
         event_year = event.event_date.year
         event_month = event.event_date.month
         counts[event_year] += 1.0
@@ -466,7 +460,7 @@ async def fetch_opz_year_facts(
     # A staff filter counts events by one attribution, the barber of the visit, and a top-up
     # owned by an administrator would not reconcile with it. The branch and network scopes carry it.
     if staff_id is None:
-        manual_months = await _manual_opz_by_month(db, start, end, company_ids, factual_at)
+        manual_months = await manual_opz_by_month(db, start, end, company_ids, factual_at)
         for month_start, manual_value in manual_months.items():
             counts[month_start.year] += manual_value
             monthly_counts[month_start.year][month_start.month] += manual_value

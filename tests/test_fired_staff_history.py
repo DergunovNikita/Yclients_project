@@ -5,6 +5,8 @@ from datetime import date, datetime, time
 import pytest
 import pytest_asyncio
 
+import dashboard_filters
+import staff_roles
 from kpi_helpers import group_member, kpi_group
 from models import (
     Appointment,
@@ -232,8 +234,6 @@ async def test_fired_administrator_whose_last_shift_ends_the_month_takes_no_shar
 
 @pytest.mark.asyncio
 async def test_fired_administrator_role_does_not_bridge_a_month_he_sat_out(async_session, january_data):
-    import dashboard_service
-
     async_session.add(Staff(id=5, name='Left desk', position='Администратор', company_id=1, fired=1, user_id=901))
     async_session.add_all([
         StaffSchedule(staff_id=5, company_id=1, date=date(2025, month, 5), slot_from=time(9), slot_to=time(18))
@@ -241,7 +241,7 @@ async def test_fired_administrator_role_does_not_bridge_a_month_he_sat_out(async
     ])
     await async_session.commit()
 
-    roles = await dashboard_service._administrator_role_periods_by_company(
+    roles = await staff_roles.administrator_role_periods_by_company(
         async_session, date(2025, 1, 1), date(2025, 3, 31), [1]
     )
 
@@ -311,16 +311,14 @@ async def test_visit_outside_the_reporting_window_is_not_a_trace(http, async_ses
 
 @pytest.mark.asyncio
 async def test_fired_staff_months_are_asked_in_batches_over_the_whole_calendar(async_session, january_data):
-    import dashboard_service
-
     async_session.add(Staff(id=5, name='Left desk', position='Администратор', company_id=1, fired=1, user_id=901))
     async_session.add(StaffSchedule(
         staff_id=5, company_id=1, date=date(2050, 6, 5), slot_from=time(9), slot_to=time(18),
     ))
     await async_session.commit()
-    months = dashboard_service._month_slices(date(2000, 1, 1), date(2099, 12, 31))
+    months = dashboard_filters.month_slices(date(2000, 1, 1), date(2099, 12, 31))
 
     # More branch ids than one query could bind for 1200 months (SQLite and asyncpg both cap parameters near 32 k).
-    active = await dashboard_service._fired_staff_active_months(async_session, months, list(range(1, 21)), [5])
+    active = await staff_roles.fired_staff_active_months(async_session, months, list(range(1, 21)), [5])
 
     assert [months[index][0] for index in active[(1, 5)]] == [date(2050, 6, 1)]

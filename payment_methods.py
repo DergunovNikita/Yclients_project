@@ -17,29 +17,28 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import dashboard_filters
-import dashboard_service
+import plan_values
 from dashboard_filters import (
     DateRange,
     branches_not_yet_left,
     factual_branch_date,
     fetch_reporting_windows,
+    month_value,
+    plan_month_range,
     reporting_window_clause,
 )
 from dashboard_service import (
     ACCOUNT_TYPE_BUCKETS,
     OTHER_ACCOUNT_BUCKET,
-    _attach_manual_fact_authors,
-    _month_value,
-    _not_mirror_row_clause,
-    _plan_month_range,
-    fetch_branches,
     fetch_revenue_by_account_type,
 )
+from manual_fact_editor import attach_manual_fact_authors, not_mirror_row_clause
+from branches import fetch_branches
 from models import METHOD_YANDEX_PAY, ManualPaymentAmount, ManualPaymentDailyAmount
 from portal_audit import log_portal_audit
 from report_common import month_end, month_starts
 
-MAX_AMOUNT = Decimal(int(dashboard_service.MAX_INPUT_VALUE))
+MAX_AMOUNT = Decimal(int(plan_values.MAX_INPUT_VALUE))
 CENT = Decimal('0.01')
 CONFLICT_DETAIL = 'Value was changed by someone else; reload and try again'
 # From this day Yandex Pay is entered per day and administrator (`yandex_pay_daily`); earlier months stay monthly.
@@ -190,7 +189,7 @@ async def fetch_yandex_pay_editor(
     portal_account_id: Optional[int],
 ) -> dict[str, Any]:
     """Editor payload: one row per branch with the stored total and the cashless sum to check it against."""
-    month_start, month_end = _plan_month_range(month)
+    month_start, month_end = plan_month_range(month)
     branches = await _editor_branches(db, month_start, company_id, allowed_company_ids, force_allowed)
     company_ids = [int(branch['id']) for branch in branches]
     stored = await _stored_amounts(db, month_start, company_ids)
@@ -227,9 +226,9 @@ async def fetch_yandex_pay_editor(
             'updated_at': item.updated_at.isoformat() if item is not None and item.updated_at else None,
             'updated_by': item.updated_by_user_id if item is not None else None,
         })
-    await _attach_manual_fact_authors(db, rows, portal_account_id)
+    await attach_manual_fact_authors(db, rows, portal_account_id)
     return {
-        'month': _month_value(month_start),
+        'month': month_value(month_start),
         'period': {'start': month_start.isoformat(), 'end': month_end.isoformat()},
         'editable': editable,
         'daily_from': DAILY_ENTRY_FROM.isoformat(),
@@ -263,7 +262,7 @@ async def save_yandex_pay(
         ValueError: invalid month, row, amount or date.
         ManualPaymentConflict: a row was changed by someone else since the editor loaded it.
     """
-    month_start, month_end = _plan_month_range(month)
+    month_start, month_end = plan_month_range(month)
     today = factual_branch_date()
     if month_start > today.replace(day=1):
         raise ValueError('month cannot be in the future')
@@ -311,7 +310,7 @@ async def save_yandex_pay(
     # refuse the rows that were actually edited; only typing into a closed row is refused.
     unknown = [branch_id for branch_id in unknown if changes[branch_id][0][0] is not None]
     if unknown:
-        raise PaymentRowNotOpen(f'company {unknown[0]} is not open for entry in {_month_value(month_start)}')
+        raise PaymentRowNotOpen(f'company {unknown[0]} is not open for entry in {month_value(month_start)}')
 
     stored = await _stored_amounts(db, month_start, sorted(changes))
     pending: dict[int, tuple[Entry, Entry]] = {}
@@ -373,7 +372,7 @@ async def save_yandex_pay(
         portal_account_id=portal_account_id,
         action='manual_payment.updated',
         target_type='manual_payment',
-        target_id=_month_value(month_start),
+        target_id=month_value(month_start),
         metadata={
             'method_code': METHOD_YANDEX_PAY,
             'rows': [
@@ -460,7 +459,7 @@ async def fetch_yandex_pay_daily_entries(
             ManualPaymentDailyAmount.company_id.in_(company_ids),
             ManualPaymentDailyAmount.day.between(start, end),
             reporting_window_clause(ManualPaymentDailyAmount.company_id, ManualPaymentDailyAmount.day),
-            _not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
+            not_mirror_row_clause(ManualPaymentDailyAmount.staff_id),
         )
     )
     return {
@@ -601,11 +600,11 @@ async def fetch_payment_breakdown(
                 counted[month_start] = entry
             else:
                 blocked.append(
-                    {'month': _month_value(month_start), 'reason': month_reason, 'data_through': _iso(month_through)}
+                    {'month': month_value(month_start), 'reason': month_reason, 'data_through': _iso(month_through)}
                 )
         # A month without a value is a gap, never a blocker; one that has not started cannot be entered yet.
         missing = [
-            _month_value(month_start)
+            month_value(month_start)
             for month_start in covered
             if month_start not in entries and month_start <= today.replace(day=1)
         ]
@@ -620,7 +619,7 @@ async def fetch_payment_breakdown(
             for day in sorted(cashless_days.get(branch_id, ()))
             if day not in entered_days and window_covers_day(branch_id, day)
         ]
-        through = {_month_value(month_start): entry[1].isoformat() for month_start, entry in counted.items()}
+        through = {month_value(month_start): entry[1].isoformat() for month_start, entry in counted.items()}
         reason: Optional[str] = None
         if blocked:
             reason = (
@@ -673,7 +672,7 @@ async def fetch_payment_breakdown(
                     entered.append(entry[0])
         yandex_pay = float(sum(entered, Decimal(0))) if entered else None
         monthly.append({
-            'month': _month_value(month_start),
+            'month': month_value(month_start),
             'revenue': round(cash + cashless_yclients + other, 2),
             'cash': round(cash, 2),
             'yandex_pay': _money(yandex_pay),

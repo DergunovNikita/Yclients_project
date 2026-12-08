@@ -1,17 +1,18 @@
 """SQL conditions, reporting windows and period types the dashboard shares with the report builders.
 
 A leaf module: it reads `models`, `config` and `clock` and nothing from `dashboard_service`, which imports it.
-Everything here is a predicate over the fact tables, a branch's reporting window, or the types that carry a
-request's period and staff filter; the only database read is `fetch_reporting_windows`.
+Everything here is a predicate over the fact tables, a branch's reporting window, the types that carry a
+request's period and staff filter, or a month and branch-timezone helper the layers above share; the only database
+reads are `fetch_reporting_windows` and `company_timezone_names`.
 """
 
 from __future__ import annotations
 
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal, Optional, get_args
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import Boolean, String, and_, case, cast, exists, false, func, or_, select, union_all
 from sqlalchemy import Date as SQLDate
@@ -841,7 +842,7 @@ def service_revenue_union(
     dr: DateRange,
     company_id: Optional[int],
     staff_id: Optional[StaffSelection],
-    company_ids: Optional[list[int]],
+    allowed_company_ids: Optional[list[int]],
     factual_at: Optional[datetime],
     extra_columns: tuple = (),
 ):
@@ -863,7 +864,7 @@ def service_revenue_union(
                     dr.end,
                     company_id,
                     staff_id,
-                    allowed_company_ids=company_ids,
+                    allowed_company_ids=allowed_company_ids,
                     factual_at=factual_at,
                 ),
                 physical_account_condition(),
@@ -875,7 +876,7 @@ def service_revenue_union(
 def _direct_payment_filters(
     dr: DateRange,
     company_id: Optional[int],
-    company_ids: Optional[list[int]],
+    allowed_company_ids: Optional[list[int]],
     factual_at: Optional[datetime],
 ) -> list:
     """Row filter shared by goods, top-up and unclassified revenue (no Appointment join)."""
@@ -888,7 +889,7 @@ def _direct_payment_filters(
     if factual_at is not None:
         filters.append(FinancialTransaction.date <= factual_at)
     filters.append(business_financial_master_condition(factual_at))
-    scope = company_scope_clause(FinancialTransaction.company_id, company_id, company_ids)
+    scope = company_scope_clause(FinancialTransaction.company_id, company_id, allowed_company_ids)
     if scope is not None:
         filters.append(scope)
     return filters
@@ -963,4 +964,103 @@ def _financial_service_catalog_join():
     return and_(
         ServiceCatalog.service_id == FinancialTransaction.sold_item_id,
         ServiceCatalog.company_id == Appointment.company_id,
+    )
+
+
+def coerce_time(value: Any) -> time | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.time()
+    if isinstance(value, time):
+        return value
+    text = str(value)
+    if 'T' in text:
+        text = text.split('T', 1)[1]
+    elif ' ' in text:
+        text = text.split(' ', 1)[1]
+    return time.fromisoformat(text[:8])
+
+
+async def company_timezone_names(
+    db: AsyncSession,
+    company_ids: list[int],
+) -> dict[int, str | None]:
+    cache: dict[int, str | None] = db.info.setdefault('company_timezone_names', {})
+    missing = sorted({int(company_id) for company_id in company_ids} - cache.keys())
+    if missing:
+        rows = (
+            await db.execute(
+                select(Company.id, Company.timezone).where(Company.id.in_(missing))
+            )
+        ).all()
+        loaded = {int(row.id): row.timezone for row in rows}
+        cache.update({company_id: loaded.get(company_id) for company_id in missing})
+    return {int(company_id): cache.get(int(company_id)) for company_id in company_ids}
+
+
+def branch_timezone(value: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(value or DEFAULT_BRANCH_TIMEZONE)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo(DEFAULT_BRANCH_TIMEZONE)
+
+
+def local_event_moment(value: Optional[datetime], timezone: ZoneInfo) -> datetime | None:
+    if value is None:
+        return None
+    source = value.replace(tzinfo=UTC) if value.tzinfo is None else value
+    return source.astimezone(timezone).replace(tzinfo=None)
+
+
+def schedule_slot_covers_local_moment(
+    schedule_date: date,
+    slot_from: Any,
+    slot_to: Any,
+    local_moment: datetime,
+) -> bool:
+    start_time = coerce_time(slot_from)
+    end_time = coerce_time(slot_to)
+    if start_time is None or end_time is None:
+        return False
+    start_moment = datetime.combine(schedule_date, start_time)
+    end_day = schedule_date + timedelta(days=1) if end_time <= start_time else schedule_date
+    end_moment = datetime.combine(end_day, end_time)
+    return start_moment <= local_moment < end_moment
+
+
+def month_slices(start: date, end: date) -> list[tuple[date, date]]:
+    slices = []
+    cursor = date(start.year, start.month, 1)
+    while cursor <= end:
+        month_end = date(cursor.year, cursor.month, monthrange(cursor.year, cursor.month)[1])
+        slices.append((max(start, cursor), min(end, month_end)))
+        cursor = month_end + timedelta(days=1)
+    return slices
+
+
+def branch_local_moment(appointment_datetime: Any, timezone_name: str) -> Any:
+    """The visit's wall-clock moment in the branch's own timezone."""
+    return func.timezone(timezone_name, func.timezone('UTC', appointment_datetime))
+
+
+def plan_month_range(month: str) -> tuple[date, date]:
+    raw = str(month or '').strip()
+    try:
+        parsed = datetime.strptime(raw, '%Y-%m')
+    except ValueError:
+        raise ValueError('month must be in YYYY-MM format') from None
+    first = parsed.date()
+    return month_window(first, first)
+
+
+def month_value(period_start: date) -> str:
+    return f'{period_start.year:04d}-{period_start.month:02d}'
+
+
+def month_window(start: date, end: date) -> tuple[date, date]:
+    """Widen a period to the full months it touches."""
+    return (
+        date(start.year, start.month, 1),
+        date(end.year, end.month, monthrange(end.year, end.month)[1]),
     )

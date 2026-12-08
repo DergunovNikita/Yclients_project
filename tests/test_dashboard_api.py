@@ -16,6 +16,8 @@ import dashboard_filters
 import dashboard_reports
 import dashboard_routes
 import dashboard_service
+import manual_fact_editor
+import plan_settings
 import reports_goods
 import reports_team
 import reports_year_over_year
@@ -9270,7 +9272,7 @@ async def test_manual_fact_stale_editor_does_not_undo_a_concurrent_save(async_se
     assert b_save.status_code == 200
     assert a_unrelated.status_code == 200
     assert a_stale_edit.status_code == 409
-    assert a_stale_edit.json()['detail'] == dashboard_service.MANUAL_FACT_CONFLICT_DETAIL
+    assert a_stale_edit.json()['detail'] == manual_fact_editor.MANUAL_FACT_CONFLICT_DETAIL
 
     stored = {
         row.staff_id: (row.value, row.updated_by_user_id)
@@ -9321,7 +9323,7 @@ async def test_manual_fact_save_racing_a_concurrent_write_is_a_conflict(async_se
     only the DELETE guard stands between the clear and the other save.
     """
     await _seed_two_admins_with_a_value(async_session)
-    original = dashboard_service._stored_manual_facts
+    original = manual_fact_editor._stored_manual_facts
 
     async def stored_then_concurrent_write(db, *args, **kwargs):
         stored = await original(db, *args, **kwargs)
@@ -9343,7 +9345,7 @@ async def test_manual_fact_save_racing_a_concurrent_write_is_a_conflict(async_se
         await db.commit()
         return stored
 
-    monkeypatch.setattr(dashboard_service, '_stored_manual_facts', stored_then_concurrent_write)
+    monkeypatch.setattr(manual_fact_editor, '_stored_manual_facts', stored_then_concurrent_write)
     item = (
         {'company_id': 1, 'staff_id': 3, 'value': 9, 'previous_value': None}
         if race == 'first_insert'
@@ -9374,7 +9376,7 @@ async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batc
     The refusal must take Anna's row back with it: nothing of a refused batch survives.
     """
     await _seed_two_admins_with_a_value(async_session)
-    original = dashboard_service._stored_manual_facts
+    original = manual_fact_editor._stored_manual_facts
 
     async def stored_then_concurrent_insert(db, *args, **kwargs):
         stored = await original(db, *args, **kwargs)
@@ -9391,7 +9393,7 @@ async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batc
         await db.commit()
         return stored
 
-    monkeypatch.setattr(dashboard_service, '_stored_manual_facts', stored_then_concurrent_insert)
+    monkeypatch.setattr(manual_fact_editor, '_stored_manual_facts', stored_then_concurrent_insert)
 
     response = await client.post(
         '/dashboard/plan/reviews_fact',
@@ -9915,12 +9917,12 @@ async def test_manual_fact_entry_keys_follow_the_branch_month(async_session, fre
     # 23:30 Moscow on 30 September: still September everywhere.
     freeze_now(datetime(2025, 9, 30, 20, 30))
     assert dashboard_filters.factual_branch_date() == date(2025, 9, 30)
-    assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset()
+    assert await manual_fact_editor.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset()
 
     # 01:30 Moscow on 1 October, which UTC still calls 30 September.
     freeze_now(datetime(2025, 9, 30, 22, 30))
     assert dashboard_filters.factual_branch_date() == date(2025, 10, 1)
-    assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset({(1, 9)})
+    assert await manual_fact_editor.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset({(1, 9)})
 
 
 def test_factual_now_follows_the_clock_it_is_called_with(freeze_now):
@@ -9973,7 +9975,7 @@ async def test_manual_fact_author_of_another_tenant_stays_anonymous(async_sessio
     )
     await async_session.commit()
 
-    scoped = await dashboard_service.fetch_manual_review_facts(
+    scoped = await manual_fact_editor.fetch_manual_review_facts(
         async_session, '2025-01-15', company_id=1, portal_account_id=1
     )
     assert [(row['updated_by'], row['updated_by_name']) for row in scoped['rows']] == [(500, None)]
@@ -10077,7 +10079,7 @@ async def test_manual_fact_service_refuses_a_foreign_row_without_the_router(asyn
     await async_session.commit()
 
     with pytest.raises(ValueError, match='not editable by this user'):
-        await dashboard_service.save_manual_facts(
+        await manual_fact_editor.save_manual_facts(
             async_session,
             '2025-01-15',
             dashboard_service.REVIEWS_QTY_CODE,
@@ -10092,7 +10094,7 @@ async def test_manual_fact_service_refuses_a_foreign_row_without_the_router(asyn
         )
     assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
 
-    saved = await dashboard_service.save_manual_facts(
+    saved = await manual_fact_editor.save_manual_facts(
         async_session,
         '2025-01-15',
         dashboard_service.REVIEWS_QTY_CODE,
@@ -10119,9 +10121,9 @@ async def test_manual_fact_entry_keys_skip_a_barber(async_session):
     ])
     await async_session.commit()
 
-    assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 2),)) == frozenset({(1, 2)})
-    assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 3),)) == frozenset()
-    assert await dashboard_service.manual_fact_entry_keys(async_session, ()) == frozenset()
+    assert await manual_fact_editor.manual_fact_entry_keys(async_session, ((1, 2),)) == frozenset({(1, 2)})
+    assert await manual_fact_editor.manual_fact_entry_keys(async_session, ((1, 3),)) == frozenset()
+    assert await manual_fact_editor.manual_fact_entry_keys(async_session, ()) == frozenset()
 
     # A value left behind by someone who is no longer an administrator keeps the tabs open,
     # otherwise it could never be seen or cleared. Either metric counts — the flag is one.
@@ -10138,7 +10140,7 @@ async def test_manual_fact_entry_keys_skip_a_barber(async_session):
         )
     )
     await async_session.commit()
-    assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 3),)) == frozenset({(1, 3)})
+    assert await manual_fact_editor.manual_fact_entry_keys(async_session, ((1, 3),)) == frozenset({(1, 3)})
 
 
 @pytest.mark.asyncio
@@ -10866,7 +10868,7 @@ async def test_plan_settings_last_saved_at_is_scoped_to_allowed_branches(async_s
     ])
     await async_session.commit()
 
-    data = await dashboard_service.fetch_plan_settings(
+    data = await plan_settings.fetch_plan_settings(
         async_session,
         '2025-05',
         allowed_company_ids=[1],
@@ -11231,12 +11233,12 @@ async def test_plan_settings_preserve_period_plan_for_fired_administrator(async_
     ])
     await async_session.commit()
 
-    settings = await dashboard_service.fetch_plan_settings(async_session, '2025-05')
+    settings = await plan_settings.fetch_plan_settings(async_session, '2025-05')
     former = next(row for row in settings['staff'] if row['staff_id'] == 20)
     assert former['is_active'] is False
     assert former['extra_services_qty'] == 12.0
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session,
         '2025-05',
         [{'company_id': 1}],
@@ -11370,7 +11372,7 @@ async def test_plan_settings_preserve_category_only_role_snapshots(async_session
     ])
     await async_session.commit()
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session,
         '2025-05',
         [{'company_id': 1}],
@@ -11435,7 +11437,7 @@ async def test_plan_settings_edit_replaces_derived_legacy_metrics(async_session)
     ])
     await async_session.commit()
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session,
         '2025-05',
         [{'company_id': 1}],
@@ -13367,7 +13369,7 @@ async def test_plan_fact_uses_standalone_input_category_for_former_admin(async_s
         date(2025, 1, 31),
         company_id=1,
     )
-    editor = await dashboard_service.fetch_manual_review_facts(
+    editor = await manual_fact_editor.fetch_manual_review_facts(
         async_session,
         '2025-01-15',
         company_id=1,
@@ -14908,7 +14910,7 @@ async def _save_admin_opz_plan(async_session, *, branch_opz_pct, admin_clients):
         Staff(id=3, name='Barber', position='Барбер', company_id=1, fired=0),
     ])
     await async_session.commit()
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session,
         '2025-01',
         [{'company_id': 1, 'opz_pct': branch_opz_pct}],
@@ -14964,7 +14966,7 @@ async def test_resaving_keeps_a_legacy_administrator_opz_plan_instead_of_adding_
     generated.value = 99.0
     await async_session.commit()
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session,
         '2025-01',
         [{'company_id': 1, 'opz_pct': 30}],
@@ -15006,7 +15008,7 @@ async def test_manual_fact_service_refuses_a_row_outside_the_selection_without_t
     await async_session.commit()
 
     with pytest.raises(ValueError):
-        await dashboard_service.save_manual_facts(
+        await manual_fact_editor.save_manual_facts(
             async_session,
             '2025-01-15',
             dashboard_service.REVIEWS_QTY_CODE,
@@ -15032,7 +15034,7 @@ async def test_saving_no_manual_fact_rows_writes_nothing_and_returns_the_editor(
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
 
-    saved = await dashboard_service.save_manual_facts(
+    saved = await manual_fact_editor.save_manual_facts(
         async_session,
         '2025-01-15',
         dashboard_service.REVIEWS_QTY_CODE,

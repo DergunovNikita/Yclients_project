@@ -10,7 +10,8 @@ from typing import Any
 from sqlalchemy import select
 
 from dashboard_filters import factual_branch_date, staff_in
-from dashboard_service import _source_coverage_status, fetch_branches
+from dashboard_service import _source_coverage_status
+from branches import fetch_branches
 from models import Staff
 from payment_methods import (
     DAILY_ENTRY_FROM,

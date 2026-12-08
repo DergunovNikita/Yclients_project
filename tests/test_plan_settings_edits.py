@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from dashboard_service import STAFF_INPUT_FIELDS, _detect_plan_edits, _fired_staff_carry_over
+from plan_settings import detect_plan_edits, fired_staff_carry_over
+from plan_values import STAFF_INPUT_FIELDS
 
 # Saved group settings are `{company: {group_id: (code, is_active, fraction)}}`: group 1 active, group 2 archived.
 SAVED_GROUPS = {1: {1: ('wax_qty', True, 0.10), 2: ('kpi_2', False, 0.30)}}
@@ -37,7 +38,7 @@ def _staff(staff_id=10, company_id=1, category='barber', **values):
 
 
 def _detect(branches, staff=(), *, saved_branches=None, saved_staff=None, saved_groups=None, replace=False):
-    return _detect_plan_edits(
+    return detect_plan_edits(
         list(branches), list(staff),
         saved_branch_settings=saved_branches or {}, saved_staff_inputs=saved_staff or {},
         saved_group_settings=saved_groups or {}, replace_existing_plan=replace,
@@ -127,7 +128,7 @@ SAVED = {
 
 def test_a_fired_staff_row_missing_from_the_request_is_carried_over_in_the_submitted_shape():
     """Catches a fired employee's plan vanishing from the month the first time it is saved without him."""
-    carried = _fired_staff_carry_over(SAVED, FIRED, {(1, 11)})
+    carried = fired_staff_carry_over(SAVED, FIRED, {(1, 11)})
 
     assert carried == [
         _staff(10, clients=100.0, avg_check_total=1000.0),
@@ -137,10 +138,10 @@ def test_a_fired_staff_row_missing_from_the_request_is_carried_over_in_the_submi
 
 def test_fired_staff_in_the_request_and_staff_who_are_not_fired_are_not_carried_over():
     """Catches a row carried over next to the submitted one (a duplicate key), or a working employee kept by itself."""
-    assert _fired_staff_carry_over(SAVED, FIRED, {(1, 10), (1, 12)}) == []
-    assert _fired_staff_carry_over(SAVED, {**FIRED, 10: False, 12: False}, set()) == []
+    assert fired_staff_carry_over(SAVED, FIRED, {(1, 10), (1, 12)}) == []
+    assert fired_staff_carry_over(SAVED, {**FIRED, 10: False, 12: False}, set()) == []
 
 
 def test_a_staff_member_without_a_known_state_is_not_carried_over():
     """The save maps a fired portal mirror to False; staff the lookup did not return are treated alike."""
-    assert _fired_staff_carry_over(SAVED, {}, set()) == []
+    assert fired_staff_carry_over(SAVED, {}, set()) == []

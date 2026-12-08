@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from dashboard_service import _local_midnight_utc, _match_opz_events
+from opz_events import local_midnight_utc, match_opz_events
 
 MOSCOW = ZoneInfo('Europe/Moscow')
 UTC = ZoneInfo('UTC')
@@ -47,7 +47,7 @@ def test_each_anchor_visit_gets_one_event_from_its_first_booking():
         _booking(103, datetime(2025, 3, 21, 5), date(2025, 4, 2)),  # morning after visit 2, though visit 1 is older
     ]
 
-    events = _match_opz_events(bookings, visits, MOSCOW, START)
+    events = match_opz_events(bookings, visits, MOSCOW, START)
 
     assert _ids(events) == [101, 103]
     first, second = events
@@ -70,8 +70,8 @@ def test_the_caller_orders_the_bookings_and_the_first_one_given_wins():
     early = _booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25))
     late = _booking(102, datetime(2025, 3, 10, 18), date(2025, 3, 26))
 
-    assert _ids(_match_opz_events([early, late], visits, MOSCOW, START)) == [101]
-    assert _ids(_match_opz_events([late, early], visits, MOSCOW, START)) == [102]
+    assert _ids(match_opz_events([early, late], visits, MOSCOW, START)) == [101]
+    assert _ids(match_opz_events([late, early], visits, MOSCOW, START)) == [102]
 
 
 @pytest.mark.parametrize(
@@ -86,13 +86,13 @@ def test_the_caller_orders_the_bookings_and_the_first_one_given_wins():
 def test_a_booking_counts_on_the_visit_day_or_the_morning_after_only(created, expected_event_date):
     visits = [_visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10))]
 
-    events = _match_opz_events([_booking(101, created, date(2025, 4, 1))], visits, MOSCOW, START)
+    events = match_opz_events([_booking(101, created, date(2025, 4, 1))], visits, MOSCOW, START)
 
     assert [event.event_date for event in events] == ([] if expected_event_date is None else [expected_event_date])
 
 
 def test_a_booking_before_any_visit_of_the_client_is_no_event():
-    assert _match_opz_events(
+    assert match_opz_events(
         [_booking(101, datetime(2025, 3, 5, 9), date(2025, 3, 6))],
         [_visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10))],
         MOSCOW, START,
@@ -103,8 +103,8 @@ def test_a_client_without_visits_and_a_branch_without_bookings_give_nothing():
     visit = _visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10))
     booking = _booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25))
 
-    assert _match_opz_events([booking], [], MOSCOW, START) == []
-    assert _match_opz_events([], [visit], MOSCOW, START) == []
+    assert match_opz_events([booking], [], MOSCOW, START) == []
+    assert match_opz_events([], [visit], MOSCOW, START) == []
 
 
 def test_visits_of_another_client_or_branch_are_not_anchors():
@@ -114,7 +114,7 @@ def test_visits_of_another_client_or_branch_are_not_anchors():
         _visit(2, date(2025, 3, 10), datetime(2025, 3, 10, 10), company_id=2),
     ]
 
-    assert _match_opz_events([booking], visits, MOSCOW, START) == []
+    assert match_opz_events([booking], visits, MOSCOW, START) == []
 
 
 @pytest.mark.parametrize('booked_for', [date(2025, 3, 10), date(2025, 3, 9)], ids=['on_the_visit_day', 'before_it'])
@@ -126,7 +126,7 @@ def test_a_booking_not_after_the_visit_is_no_event_and_does_not_take_the_anchor(
         _booking(102, datetime(2025, 3, 10, 18), date(2025, 3, 25)),
     ]
 
-    assert _ids(_match_opz_events(bookings, visits, MOSCOW, START)) == [102]
+    assert _ids(match_opz_events(bookings, visits, MOSCOW, START)) == [102]
 
 
 def test_a_booking_on_the_eve_of_the_period_is_no_event_but_takes_the_anchor():
@@ -139,9 +139,9 @@ def test_a_booking_on_the_eve_of_the_period_is_no_event_but_takes_the_anchor():
     eve = _booking(101, datetime(2025, 2, 28, 12), date(2025, 3, 20))
     morning = _booking(102, datetime(2025, 3, 1, 6), date(2025, 3, 21))
 
-    assert _match_opz_events([eve, morning], visits, MOSCOW, START) == []
+    assert match_opz_events([eve, morning], visits, MOSCOW, START) == []
     # Without the eve booking the same morning booking is the event, so it is the eve one that held the anchor.
-    assert _ids(_match_opz_events([morning], visits, MOSCOW, START)) == [102]
+    assert _ids(match_opz_events([morning], visits, MOSCOW, START)) == [102]
 
 
 @pytest.mark.parametrize('reverse', [False, True], ids=['as_listed', 'reversed'])
@@ -156,7 +156,7 @@ def test_the_latest_visit_of_a_day_is_the_anchor_whatever_order_the_visits_come_
     ]
     booking = _booking(101, datetime(2025, 3, 10, 18), date(2025, 3, 25))
 
-    (event,) = _match_opz_events([booking], visits[::-1] if reverse else visits, MOSCOW, START)
+    (event,) = match_opz_events([booking], visits[::-1] if reverse else visits, MOSCOW, START)
 
     assert event.barber_staff_id == 77
 
@@ -169,7 +169,7 @@ def test_the_visits_given_are_left_in_the_order_they_came():
     ]
     given = list(visits)
 
-    _match_opz_events([_booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25))], visits, MOSCOW, START)
+    match_opz_events([_booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25))], visits, MOSCOW, START)
 
     assert visits == given
 
@@ -186,7 +186,7 @@ def test_the_booking_day_is_the_branch_day_not_the_utc_day(timezone, event_dates
     visits = [_visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10))]
     booking = _booking(101, datetime(2025, 3, 10, 22, 30), date(2025, 3, 25))
 
-    assert [event.event_date for event in _match_opz_events([booking], visits, timezone, START)] == event_dates
+    assert [event.event_date for event in match_opz_events([booking], visits, timezone, START)] == event_dates
 
 
 def test_the_branch_day_can_reach_a_visit_the_utc_day_does_not():
@@ -194,8 +194,8 @@ def test_the_branch_day_can_reach_a_visit_the_utc_day_does_not():
     visits = [_visit(1, date(2025, 3, 11), datetime(2025, 3, 11, 10))]
     booking = _booking(101, datetime(2025, 3, 10, 22, 30), date(2025, 3, 25))
 
-    assert _ids(_match_opz_events([booking], visits, MOSCOW, START)) == [101]
-    assert _match_opz_events([booking], visits, UTC, START) == []
+    assert _ids(match_opz_events([booking], visits, MOSCOW, START)) == [101]
+    assert match_opz_events([booking], visits, UTC, START) == []
 
 
 def test_a_booking_without_a_creation_moment_is_skipped():
@@ -203,7 +203,7 @@ def test_a_booking_without_a_creation_moment_is_skipped():
     undated = _booking(101, None, date(2025, 3, 25))
     dated = _booking(102, datetime(2025, 3, 10, 12), date(2025, 3, 25))
 
-    assert _ids(_match_opz_events([undated, dated], visits, MOSCOW, START)) == [102]
+    assert _ids(match_opz_events([undated, dated], visits, MOSCOW, START)) == [102]
 
 
 def test_a_visit_without_a_master_and_a_booking_without_an_author_stay_empty_in_the_event():
@@ -211,7 +211,7 @@ def test_a_visit_without_a_master_and_a_booking_without_an_author_stay_empty_in_
     visits = [_visit(1, date(2025, 3, 10), staff_id=None)]
     booking = _booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25), user_id=None)
 
-    (event,) = _match_opz_events([booking], visits, MOSCOW, START)
+    (event,) = match_opz_events([booking], visits, MOSCOW, START)
 
     assert (event.barber_staff_id, event.created_user_id) == (None, None)
 
@@ -225,4 +225,4 @@ def test_a_visit_without_a_master_and_a_booking_without_an_author_stay_empty_in_
 )
 def test_the_local_midnight_is_stored_as_naive_utc(timezone, expected):
     """`create_date` is stored as naive UTC, so the branch day starts at its local midnight expressed in UTC."""
-    assert _local_midnight_utc(date(2025, 3, 10), timezone) == expected
+    assert local_midnight_utc(date(2025, 3, 10), timezone) == expected

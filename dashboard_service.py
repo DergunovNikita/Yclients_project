@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import logging
 import math
-import re
-from bisect import bisect_right
-from calendar import monthrange
 from collections import defaultdict
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, time, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Date as SQLDate
 from sqlalchemy import (
@@ -21,20 +18,15 @@ from sqlalchemy import (
     and_,
     case,
     cast,
-    delete,
     exists,
     extract,
     func,
-    literal,
     not_,
     or_,
     select,
-    tuple_,
-    union_all,
 )
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 import yclients_analytics
 from config import DEFAULT_BRANCH_TIMEZONE
@@ -45,13 +37,10 @@ from models import (
     FinancialTransaction,
     GoodTransaction,
     KpiGroup,
-    ManualFactMetric,
     PlanBranchGroupSetting,
     PlanBranchSetting,
     PlanMetric,
     PlanStaffInput,
-    PortalBranch,
-    PortalUser,
     PORTAL_MIRROR_POSITIONS,
     ServiceCatalog,
     Staff,
@@ -61,8 +50,6 @@ from models import (
     Transaction,
     is_service_staff_name,
 )
-from auth_hierarchy import PLATFORM_ADMIN_ROLE
-from portal_audit import log_portal_audit
 from plan_config import (
     ADMIN_METRIC_CODES,
     OPZ_QTY_CODE,
@@ -79,8 +66,6 @@ from plan_fact_payload import (
     goods_kpi_execution_payload,
     is_visible_staff_row,
     metric_cells,
-    round_half_up_int,
-    round_metric_value,
     round_optional,
     selected_staff_plan_payload,
     staff_leaderboards_payload,
@@ -89,29 +74,28 @@ from plan_fact_payload import (
 from kpi_groups import (
     ACTIVE_GROUP_LINK,
     IS_EXTRA_GROUP,
-    PLAN_KPI_GROUP_GONE_DETAIL,
     GroupInfo,
-    TenantGroup,
     active_groups,
     metric_catalog,
-    tenant_groups,
     financial_group_on,
     transaction_group_on,
 )
 from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
-    MIN_REPORT_DATE,
     DateRange,
-    DayShift,
     StaffSelection,
     appointment_factual_at_condition,
     appt_revenue_filters,
+    branch_local_moment,
+    branch_timezone,
     branch_window_overlap_clause,
     branches_not_yet_left,
     business_appointment_condition,
     coerce_date,
+    coerce_time,
     company_scope_clause,
+    company_timezone_names,
     cosmetics_goods_clause,
     _direct_payment_filters,
     _direct_revenue_stmt,
@@ -123,49 +107,61 @@ from dashboard_filters import (
     _financial_attributed_staff_id,
     _financial_service_catalog_join,
     goods_revenue_filters,
+    local_event_moment,
+    month_window,
     physical_account_condition,
     reporting_window_clause,
+    schedule_slot_covers_local_moment,
     service_group_key,
     service_paid_filters,
     service_revenue_union,
-    staff_in,
     staff_match,
     transaction_service_catalog_join,
+)
+from staff_roles import (
+    administrator_role_periods_by_company,
+    counts_as_staff,
+    period_relevant_staff_clause,
+    staff_role_periods_by_company,
+    staff_role_periods_by_staff,
+    staff_role_segments,
+    staff_row_category,
+)
+from opz_events import (
+    OpzEvent,
+    fetch_opz_events,
+    first_visit_count,
+    first_visit_join,
+    scope_opz_events,
+)
+from branches import (
+    branch_company_ids,
+    branch_order_by,
+    fetch_branches,
+    resolve_allowed_company_ids,
+)
+from manual_fact_values import (
+    apply_manual_opz,
+    countable_manual_months,
+    manual_fact_values_by_staff,
+    manual_fact_values_for_role_periods,
+    manual_opz_scope_total,
+)
+from plan_values import (
+    BRANCH_SETTING_FIELDS,
+    STAFF_INPUT_FIELDS,
+    setting_display_value,
+    staff_metric_values_from_input,
 )
 
 logger = logging.getLogger('yclients.dashboard')
 
 PLAN_SETTINGS_SOURCE = 'dashboard_plan_settings'
-# Months asked per query of `_fired_staff_active_months`: every month binds its own dates and branch ids, and one
-# query for a window of the whole allowed calendar (2000-2099) would exceed the driver's limit on parameters.
-FIRED_STAFF_MONTHS_PER_QUERY = 100
-# Ids bound into the OPZ visits read; asyncpg allows 32767 parameters per statement.
-OPZ_SURVIVOR_ID_LIMIT = 20000
-# Same ceiling as the Yandex Pay amount (`payment_methods.MAX_AMOUNT`): an unbounded typed value overflows to inf
-# downstream (OPZ percent, plan revenue) and inf cannot be serialized.
-MAX_INPUT_VALUE = 1e9
 
-BRANCH_SETTING_FIELDS = (
-    'cosmo_pct',
-    'opz_pct',
-    'cosmo_price',
-)
-PERCENT_SETTING_FIELDS = (
-    'cosmo_pct',
-    'opz_pct',
-)
 PLAN_RULE_METRIC_CODES = {
     'cosmo_pct': 'cosmo_qty',
     'opz_pct': 'opz_qty',
 }
-STAFF_INPUT_FIELDS = (
-    'clients',
-    'avg_check_total',
-    'reviews_qty',
-    'cosmo_qty',
-    'extra_services_qty',
-    'extra_services_pct',
-)
 
 
 @dataclass(frozen=True)
@@ -174,21 +170,6 @@ class AdminAssignmentEvent:
     event_date: date
     event_moment: Any
     created_user_id: Optional[int]
-
-
-@dataclass(frozen=True)
-class OpzEvent:
-    event_id: int
-    company_id: int
-    client_id: int
-    create_date: datetime
-    event_date: date
-    appointment_date: date
-    last_visit_date: date
-    barber_staff_id: Optional[int]
-    created_user_id: Optional[int]
-    # The anchor visit is the client's first in the branch (`_first_visit_days`).
-    first_visit: bool
 
 
 @dataclass(frozen=True)
@@ -460,21 +441,6 @@ async def fetch_appointments_breakdown(
     )
 
 
-def _coerce_time(value: Any) -> time | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.time()
-    if isinstance(value, time):
-        return value
-    text = str(value)
-    if 'T' in text:
-        text = text.split('T', 1)[1]
-    elif ' ' in text:
-        text = text.split(' ', 1)[1]
-    return time.fromisoformat(text[:8])
-
-
 async def _goods_sold_count(
     db: AsyncSession,
     dr: DateRange,
@@ -509,7 +475,7 @@ async def _personal_account_coverage(
 ) -> dict[int, tuple[Optional[date], Optional[date]]]:
     """Synced top-up range per branch.
 
-    Deliberately NOT cached like fetch_reporting_windows/_company_timezone_names: unlike
+    Deliberately NOT cached like fetch_reporting_windows/company_timezone_names: unlike
     those, sync_source_states can change between two calls on the same session (workers
     write it independently of a dashboard request, and tests exercise exactly that by
     mutating it mid-session), so a db.info cache would read a stale coverage verdict
@@ -580,7 +546,7 @@ async def _completed_visit_counts(
     dr: DateRange,
     company_id: Optional[int],
     staff_id: Optional[StaffSelection],
-    company_ids: Optional[list[int]],
+    allowed_company_ids: Optional[list[int]],
     factual_at: Optional[datetime],
 ) -> tuple[int, int]:
     """Completed visits and distinct clients of a period: the Overview's denominators."""
@@ -595,7 +561,7 @@ async def _completed_visit_counts(
                     dr.end,
                     company_id,
                     staff_id,
-                    allowed_company_ids=company_ids,
+                    allowed_company_ids=allowed_company_ids,
                     factual_at=factual_at,
                 )
             )
@@ -622,15 +588,15 @@ async def _average_check_block(
     dr: DateRange,
     company_id: Optional[int],
     staff_id: Optional[StaffSelection] = None,
-    company_ids: Optional[list[int]] = None,
+    allowed_company_ids: Optional[list[int]] = None,
     factual_at: Optional[datetime] = None,
     covered_ranges: Optional[dict[int, tuple[Optional[date], Optional[date]]]] = None,
 ) -> dict[str, Any]:
     completed_appointments, unique_clients = await _completed_visit_counts(
-        db, dr, company_id, staff_id, company_ids, factual_at
+        db, dr, company_id, staff_id, allowed_company_ids, factual_at
     )
 
-    service_revenue_branches = service_revenue_union(dr, company_id, staff_id, company_ids, factual_at)
+    service_revenue_branches = service_revenue_union(dr, company_id, staff_id, allowed_company_ids, factual_at)
     service_revenue = float(
         await db.scalar(
             select(func.coalesce(func.sum(service_revenue_branches.c.amount), 0.0))
@@ -651,7 +617,7 @@ async def _average_check_block(
     # more classifying condition layered on direct_payment_filters.
     classification_row = (
         await db.execute(
-            _direct_revenue_stmt(_direct_payment_filters(dr, company_id, company_ids, factual_at), staff_id)
+            _direct_revenue_stmt(_direct_payment_filters(dr, company_id, allowed_company_ids, factual_at), staff_id)
         )
     ).one()
     classified_revenue = {
@@ -671,7 +637,7 @@ async def _average_check_block(
         dr.end,
         company_id,
         staff_id,
-        company_ids_override=company_ids,
+        company_ids_override=allowed_company_ids,
         covered_ranges=covered_ranges,
     )
     return {
@@ -804,64 +770,6 @@ def _client_scope_filters(
     if factual_at is not None:
         filters.append(appointment_factual_at_condition(factual_at))
     return filters
-
-
-def _first_visit_days(end: date, *conditions):
-    """Each client's first visit day in a branch up to `end`: `(company_id, client_id, first_day)`.
-
-    The one definition of a first visit — a visit on that day. Whole days, like the new-client
-    count, so two visits on the first day are both first, and the visits that count reads
-    (completed, business staff, reporting window), taken per branch and without `factual_at`:
-    any earlier day is already in the past.
-    OPZ events flag their anchors by it and the first-visit bases count by it. A grouped read:
-    asked per visit as a NOT EXISTS, the same question cost 0.6 s for a month of a network.
-    """
-    return (
-        select(
-            Appointment.company_id,
-            Appointment.client_id,
-            func.min(Appointment.date).label('first_day'),
-        )
-        .where(
-            Appointment.client_id.is_not(None),
-            Appointment.date <= end,
-            Appointment.attendance == COMPLETED_ATTENDANCE,
-            business_appointment_condition(),
-            reporting_window_clause(Appointment.company_id, Appointment.date),
-            *conditions,
-        )
-        .group_by(Appointment.company_id, Appointment.client_id)
-    )
-
-
-def _first_visit_join(dr: DateRange, company_id: Optional[int], company_ids: Optional[list[int]]):
-    """The first-visit days of a scope and the join that keeps only `Appointment` rows on them.
-
-    The join is on the day itself, so a caller without the history filters (business staff,
-    reporting window) still cannot count an earlier visit of a service row as a first one.
-
-    Only clients with a completed visit in `dr` are grouped: the others cannot match, and the
-    history of a whole network costs more than the period's visits.
-    """
-    scope = company_scope_clause(Appointment.company_id, company_id, company_ids)
-    period_visit = aliased(Appointment)
-    period_scope = company_scope_clause(period_visit.company_id, company_id, company_ids)
-    period_clients = select(period_visit.company_id, period_visit.client_id).where(
-        period_visit.attendance == COMPLETED_ATTENDANCE,
-        period_visit.date >= dr.start,
-        period_visit.date <= dr.end,
-        *([period_scope] if period_scope is not None else []),
-    )
-    first_days = _first_visit_days(
-        dr.end,
-        tuple_(Appointment.company_id, Appointment.client_id).in_(period_clients),
-        *([scope] if scope is not None else []),
-    ).subquery()
-    return first_days, and_(
-        first_days.c.company_id == Appointment.company_id,
-        first_days.c.client_id == Appointment.client_id,
-        Appointment.date == first_days.c.first_day,
-    )
 
 
 async def _client_visit_frequency_block(
@@ -1192,13 +1100,13 @@ async def _client_recency_metrics(
     prev_dr: DateRange,
     company_id: Optional[int],
     staff_id: Optional[StaffSelection],
-    company_ids: Optional[list[int]],
+    allowed_company_ids: Optional[list[int]],
     factual_at: Optional[datetime],
 ) -> dict[str, Any]:
     """New and repeat client counts, shares and their change against the previous window."""
     cur, prev = [
         await _client_recency_block(
-            db, period, company_id, staff_id, allowed_company_ids=company_ids, factual_at=factual_at
+            db, period, company_id, staff_id, allowed_company_ids=allowed_company_ids, factual_at=factual_at
         )
         for period in (current_dr, prev_dr)
     ]
@@ -1320,7 +1228,7 @@ async def fetch_summary(
             )
             for field in EXTRA_SERVICE_FIELDS:
                 block[field] = attributed[field]
-    cur_manual_opz = await _manual_opz_scope_total(
+    cur_manual_opz = await manual_opz_scope_total(
         db,
         start,
         end,
@@ -1328,7 +1236,7 @@ async def fetch_summary(
         staff_id,
         factual_at,
     )
-    prev_manual_opz = await _manual_opz_scope_total(
+    prev_manual_opz = await manual_opz_scope_total(
         db,
         prev_dr.start,
         prev_dr.end,
@@ -1343,7 +1251,7 @@ async def fetch_summary(
         current_dr,
         company_id,
         staff_id,
-        company_ids=appointment_company_ids,
+        allowed_company_ids=appointment_company_ids,
         factual_at=factual_at,
         covered_ranges=covered_ranges,
     )
@@ -1352,7 +1260,7 @@ async def fetch_summary(
         prev_dr,
         company_id,
         staff_id,
-        company_ids=appointment_company_ids,
+        allowed_company_ids=appointment_company_ids,
         factual_at=factual_at,
         covered_ranges=covered_ranges,
     )
@@ -1631,7 +1539,7 @@ async def fetch_revenue_daily(
     if administrator_days is not None:
         opz_by_date = {day: events for day, (events, _) in administrator_days.items() if events}
     elif include_opz:
-        for _, event in await _scope_opz_events(db, start, end, allowed_company_ids, staff_id, factual_at):
+        for _, event in await scope_opz_events(db, start, end, allowed_company_ids, staff_id, factual_at):
             opz_by_date[event.event_date] = opz_by_date.get(event.event_date, 0) + 1
 
     def _empty_day() -> dict[str, float | int]:
@@ -2008,14 +1916,14 @@ async def _extra_service_revenue_by_staff(
     db: AsyncSession,
     start: date,
     end: date,
-    company_ids: list[int] | None,
+    allowed_company_ids: list[int] | None,
     factual_at: Optional[datetime] = None,
 ) -> dict[int, float] | None:
     """Paid revenue of the services of extra-service groups, per visit master.
 
     Grouped by ``Appointment.staff_id`` to match how the plan/fact quantities are attributed.
     """
-    if company_ids is not None and not company_ids:
+    if allowed_company_ids is not None and not allowed_company_ids:
         return {}
     branches = financial_appointment_branches_union(
         lambda join_condition: (
@@ -2033,7 +1941,7 @@ async def _extra_service_revenue_by_staff(
                     end,
                     None,
                     None,
-                    allowed_company_ids=company_ids,
+                    allowed_company_ids=allowed_company_ids,
                     factual_at=factual_at,
                 ),
                 physical_account_condition(),
@@ -2102,293 +2010,6 @@ async def _goods_sales_metrics(
     }
 
 
-def _booked_within_anchor_reach(visit, booking_create_date):
-    """Whether `visit` is where a booking created at `booking_create_date` could be anchored.
-
-    The anchor is on the booking's local day or the day before, and the local day is the UTC day
-    +-1 for any timezone, so [UTC day - 2, UTC day + 1] cannot miss it. The exact local-day test
-    stays in Python, where the timezone lives; SQL only discards what cannot qualify.
-    """
-    return and_(
-        visit.date >= DayShift(booking_create_date, -2),
-        visit.date <= DayShift(booking_create_date, 1),
-    )
-
-
-def _visit_order_key(visit: Any) -> tuple[date, datetime, int]:
-    """Which of a client's visits is the later one. Same order the OPZ anchor is picked by."""
-    visit_date = coerce_date(visit.date)
-    return (
-        visit_date,
-        visit.datetime or datetime.combine(visit_date, time.min),
-        int(visit.id or 0),
-    )
-
-
-def _local_midnight_utc(day: date, timezone: ZoneInfo) -> datetime:
-    """The naive UTC instant `day` starts at in `timezone`: how `Appointment.create_date` is stored."""
-    return datetime.combine(day, time.min, tzinfo=timezone).astimezone(UTC).replace(tzinfo=None)
-
-
-def _match_opz_events(
-    candidates: list[Any],
-    visits: list[Any],
-    timezone: ZoneInfo,
-    start: date,
-) -> list[OpzEvent]:
-    """The bookings among `candidates` that are rebooking events, one per anchor visit, as of `start`.
-
-    `candidates` must arrive in booking order (`create_date`, `id`): the first booking of an anchor
-    wins, and this function does not sort. `first_visit` is left unset (`False`) for the caller.
-    """
-    visits_by_client: dict[tuple[int, int], list[Any]] = {}
-    for visit in visits:
-        visits_by_client.setdefault((visit.company_id, visit.client_id), []).append(visit)
-    # Each client's visits, ordered once by the very key the search below wants its maximum
-    # on, with the dates alongside for the bisect. Scanning and re-maximising the list per
-    # booking cost 1.6M comparisons over the full history; the order makes the answer the
-    # entry just before the first visit later than the booking day.
-    visit_index: dict[tuple[int, int], tuple[list[date], list[Any]]] = {}
-    for client_key, client_visits in visits_by_client.items():
-        client_visits.sort(key=_visit_order_key)
-        visit_index[client_key] = (
-            [coerce_date(visit.date) for visit in client_visits],
-            client_visits,
-        )
-
-    events: list[OpzEvent] = []
-    rebooked_visit_ids: set[int] = set()
-    for candidate in candidates:
-        local_create_moment = _local_event_moment(candidate.create_date, timezone)
-        if local_create_moment is None:
-            continue
-        create_day = local_create_moment.date()
-        visit_dates, ordered_visits = visit_index.get(
-            (candidate.company_id, candidate.client_id),
-            ([], []),
-        )
-        position = bisect_right(visit_dates, create_day)
-        if not position:
-            continue
-        last_visit = ordered_visits[position - 1]
-        last_visit_date = visit_dates[position - 1]
-        if candidate.date <= last_visit_date:
-            continue
-        if create_day not in {last_visit_date, last_visit_date + timedelta(days=1)}:
-            continue
-        if last_visit.id in rebooked_visit_ids:
-            continue
-        # Before the period check: a booking of the eve of the period already took its anchor, so the
-        # next booking of that anchor, inside the period, is not a second event of the same visit.
-        rebooked_visit_ids.add(last_visit.id)
-        if create_day < start:
-            continue
-        events.append(
-            OpzEvent(
-                event_id=int(candidate.id),
-                company_id=int(candidate.company_id),
-                client_id=int(candidate.client_id),
-                create_date=candidate.create_date,
-                event_date=create_day,
-                appointment_date=coerce_date(candidate.date),
-                last_visit_date=last_visit_date,
-                barber_staff_id=int(last_visit.staff_id) if last_visit.staff_id is not None else None,
-                created_user_id=(
-                    int(candidate.created_user_id)
-                    if candidate.created_user_id is not None
-                    else None
-                ),
-                first_visit=False,  # the caller knows the events' clients
-            )
-        )
-    return events
-
-
-async def _opz_events(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: int,
-    *,
-    factual_at: Optional[datetime] = None,
-) -> list[OpzEvent]:
-    """Rebooking events made in [start, end], one per anchor visit.
-
-    The unit is the visit, like the completed visits OPZ % divides by: a client rebooked after
-    each of two visits is two events, and a visit rebooked twice is one, its first booking. So
-    the count of a window is the sum of the counts of its parts.
-    """
-    timezone = _branch_timezone((await _company_timezone_names(db, [company_id])).get(company_id))
-    # One summary asks for the same branch and period from a dozen places — per metric, per
-    # branch row, and again for the baseline. Measured on the full history, 66 calls covered
-    # 12 distinct scopes. Callers only read the list or filter it into a new one, and OpzEvent
-    # is frozen, so the same list is safe to hand out.
-    cache: dict[tuple[Any, ...], list[OpzEvent]] = db.info.setdefault('opz_events', {})
-    cache_key = (
-        int(company_id),
-        start,
-        end,
-        factual_at,
-        timezone.key,
-    )
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-    # Bookings of the day before the period are read only to learn which anchors they already
-    # rebooked: an anchor is on the booking's day or the day before, so one day is enough, and
-    # without it a visit on the eve of the period would count once in each of two adjacent periods.
-    # Not at the very start of the calendar, where the day before (and its zone shift) would overflow.
-    reach_start = start - timedelta(days=1) if start > date.min + timedelta(days=3) else start
-    create_start = _local_midnight_utc(reach_start, timezone)
-    create_end = _local_midnight_utc(end + timedelta(days=1), timezone)
-    candidate_filters = [
-        Appointment.company_id == company_id,
-        Appointment.client_id.is_not(None),
-        Appointment.date.is_not(None),
-        Appointment.create_date.is_not(None),
-        Appointment.create_date >= create_start,
-        Appointment.create_date < create_end,
-    ]
-    if factual_at is not None:
-        candidate_filters.append(Appointment.create_date <= factual_at)
-    # Almost every appointment is a candidate, but only a few percent have a completed visit of
-    # the same client shortly before them, and without one there is no anchor. The probe must
-    # stay a superset of the exact rule: it asks for a visit dated before the booking's own
-    # `date`, which the exact rule demands of the anchor too, and leaves out the reporting
-    # window and factual_at, which the visits read applies in full. The order is part of the rule too:
-    # `_match_opz_events` does not sort, and the first booking of an anchor is the event.
-    prior_visit = aliased(Appointment)
-    has_prior_visit = exists(
-        select(1).where(
-            prior_visit.company_id == Appointment.company_id,
-            prior_visit.client_id == Appointment.client_id,
-            prior_visit.attendance == COMPLETED_ATTENDANCE,
-            prior_visit.date < Appointment.date,
-            prior_visit.date >= reach_start - timedelta(days=1),
-            prior_visit.date <= end,
-            _booked_within_anchor_reach(prior_visit, Appointment.create_date),
-        )
-    )
-    candidates_stmt = (
-        select(
-            Appointment.id,
-            Appointment.company_id,
-            Appointment.client_id,
-            Appointment.date,
-            Appointment.create_date,
-            Appointment.created_user_id,
-        )
-        .where(*candidate_filters, has_prior_visit)
-        .order_by(Appointment.create_date.asc(), Appointment.id.asc())
-    )
-    candidates = (await db.execute(candidates_stmt)).all()
-    if not candidates:
-        cache[cache_key] = []
-        return []
-
-    visit_filters = [
-        Appointment.company_id == company_id,
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        Appointment.date.is_not(None),
-        Appointment.date <= end,
-        # An event is only counted when the booking was made on the anchor visit's day or
-        # the morning after, and a booking's local day is inside the read window — so an anchor
-        # is never older than the day before it starts. Earlier visits can only be rejected
-        # further down, and dropping them here keeps a month from reading a client's whole
-        # history. They cannot change which visit anchors either: they are all older than
-        # every visit that survives, so they only ever win when nothing else is left, and
-        # that case is rejected by the same day rule.
-        Appointment.date >= reach_start - timedelta(days=1),
-        # Anchoring a rebooking on a visit the branch does not report would count an
-        # OPZ event whose denominator visit is excluded, inflating opz_pct. Cutting the
-        # anchor is enough: a rebooking made before the reporting start can only anchor
-        # on an earlier visit, which this same clause already removes.
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-    ]
-    if len(candidates) <= OPZ_SURVIVOR_ID_LIMIT:
-        # Reading the survivors' whole history cost more than finding them, so only visits within
-        # reach of a surviving candidate are read. The ids are bound one parameter each (asyncpg
-        # allows 32767; the largest branch has ~3k over its full history), and past the limit
-        # the narrowing is skipped: the Python rule rejects the extra visits anyway.
-        survivor = aliased(Appointment)
-        visit_filters.append(
-            exists(
-                select(1).where(
-                    survivor.id.in_([candidate.id for candidate in candidates]),
-                    survivor.client_id == Appointment.client_id,
-                    _booked_within_anchor_reach(Appointment, survivor.create_date),
-                )
-            )
-        )
-    if factual_at is not None:
-        visit_filters.append(appointment_factual_at_condition(factual_at))
-    visits_stmt = (
-        select(
-            Appointment.company_id,
-            Appointment.client_id,
-            Appointment.staff_id,
-            Appointment.date,
-            Appointment.datetime,
-            Appointment.id,
-        )
-        .where(*visit_filters)
-    )
-    visits = (await db.execute(visits_stmt)).all()
-    events = _match_opz_events(candidates, visits, timezone, start)
-
-    if events:
-        # Only the events' own clients: most candidates never qualify.
-        history_filters = [Appointment.company_id == company_id]
-        if len(events) <= OPZ_SURVIVOR_ID_LIMIT:
-            history_filters.append(Appointment.client_id.in_({event.client_id for event in events}))
-        first_visit_days: dict[int, date] = {
-            int(row.client_id): coerce_date(row.first_day)
-            for row in await db.execute(_first_visit_days(end, *history_filters))
-        }
-        events = [
-            replace(event, first_visit=event.last_visit_date <= first_visit_days.get(event.client_id, date.max))
-            for event in events
-        ]
-    cache[cache_key] = events
-    return events
-
-
-async def _company_timezone_names(
-    db: AsyncSession,
-    company_ids: list[int],
-) -> dict[int, str | None]:
-    cache: dict[int, str | None] = db.info.setdefault('company_timezone_names', {})
-    missing = sorted({int(company_id) for company_id in company_ids} - cache.keys())
-    if missing:
-        rows = (
-            await db.execute(
-                select(Company.id, Company.timezone).where(Company.id.in_(missing))
-            )
-        ).all()
-        loaded = {int(row.id): row.timezone for row in rows}
-        cache.update({company_id: loaded.get(company_id) for company_id in missing})
-    return {int(company_id): cache.get(int(company_id)) for company_id in company_ids}
-
-
-async def _scope_opz_events(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_ids: list[int],
-    staff_id: Optional[StaffSelection],
-    factual_at: Optional[datetime],
-) -> list[tuple[int, OpzEvent]]:
-    """`(company_id, event)` of the scope's calculated OPZ; a staff selection keeps events of its barbers' visits."""
-    # One query for the whole scope: `_opz_events` would otherwise look the zone up per branch.
-    await _company_timezone_names(db, company_ids)
-    scoped: list[tuple[int, OpzEvent]] = []
-    for item_company_id in company_ids:
-        for event in await _opz_events(db, start, end, item_company_id, factual_at=factual_at):
-            if staff_id is None or staff_in(staff_id, event.barber_staff_id):
-                scoped.append((item_company_id, event))
-    return scoped
-
-
 async def _opz_split_scope(
     db: AsyncSession,
     start: date,
@@ -2399,45 +2020,12 @@ async def _opz_split_scope(
 ) -> tuple[float, float]:
     """Calculated OPZ of the scope as (after a first visit, after a repeat visit)."""
     first = repeat = 0.0
-    for _, event in await _scope_opz_events(db, start, end, company_ids, staff_id, factual_at):
+    for _, event in await scope_opz_events(db, start, end, company_ids, staff_id, factual_at):
         if event.first_visit:
             first += 1.0
         else:
             repeat += 1.0
     return first, repeat
-
-
-async def _first_visit_count(
-    db: AsyncSession,
-    dr: DateRange,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection],
-    company_ids: Optional[list[int]],
-    factual_at: Optional[datetime],
-) -> int:
-    """Completed visits of the period that were their client's first in the branch.
-
-    A subset of `_completed_visit_counts`, so the rest of those visits are repeat ones.
-    """
-    first_days, on_first_day = _first_visit_join(dr, company_id, company_ids)
-    count = (
-        await db.execute(
-            select(func.count(func.distinct(Appointment.id)))
-            .select_from(Appointment)
-            .join(first_days, on_first_day)
-            .where(
-                appt_revenue_filters(
-                    dr.start,
-                    dr.end,
-                    company_id,
-                    staff_id,
-                    allowed_company_ids=company_ids,
-                    factual_at=factual_at,
-                )
-            )
-        )
-    ).scalar_one()
-    return int(count or 0)
 
 
 def _opz_rate(qty: float, visits: float) -> Optional[float]:
@@ -2507,10 +2095,10 @@ async def _opz_split_metrics(
     for dr, period_visits in zip((current_dr, prev_dr), visits):
         if administrator_company_id is None:
             first, repeat = await _opz_split_scope(db, dr.start, dr.end, staff_id, company_ids, factual_at=factual_at)
-            first_visits = await _first_visit_count(db, dr, company_id, staff_id, company_ids, factual_at)
+            first_visits = await first_visit_count(db, dr, company_id, staff_id, company_ids, factual_at)
         else:
             # `administrator_company_id` is set only for an administrator, i.e. `staff_id` is an int.
-            plan_start, plan_end = await _resolve_plan_period(db, dr.start, dr.end, [administrator_company_id])
+            plan_start, plan_end = await resolve_plan_period(db, dr.start, dr.end, [administrator_company_id])
             first, repeat, period_visits, first_visits = await _staff_opz_window_facts(
                 db, dr.start, dr.end, plan_start, plan_end, administrator_company_id, int(staff_id), factual_at
             )
@@ -2535,7 +2123,7 @@ async def _admin_event_context(
     Returns the CACHED structure itself, not a copy — read the buckets, or copy before
     changing them (_admin_event_assignments does `list(...)` for exactly this reason). Appending
     to a bucket in place would corrupt every later caller in the same request. Same
-    read-only contract as _opz_events, stated because a dict of lists cannot enforce it.
+    read-only contract as fetch_opz_events, stated because a dict of lists cannot enforce it.
 
     _admin_assigned_records and _admin_opz_events_by_created_appointments both
     call _admin_event_assignments for the same (company, staff segment, period) but with
@@ -2551,8 +2139,8 @@ async def _admin_event_context(
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
-    timezone_name = (await _company_timezone_names(db, [company_id])).get(company_id)
-    timezone = _branch_timezone(timezone_name)
+    timezone_name = (await company_timezone_names(db, [company_id])).get(company_id)
+    timezone = branch_timezone(timezone_name)
     schedule_rows = (
         await db.execute(
             select(
@@ -2611,7 +2199,7 @@ async def _admin_event_assignments(
     )
 
     for event in sorted(events, key=lambda item: (item.event_date, item.event_moment or datetime.min, item.event_id)):
-        local_moment = _local_event_moment(event.event_moment, timezone)
+        local_moment = local_event_moment(event.event_moment, timezone)
         local_date = local_moment.date() if local_moment is not None else event.event_date
         creator_staff_id = (
             user_to_staff.get(int(event.created_user_id))
@@ -2629,7 +2217,7 @@ async def _admin_event_assignments(
             for schedule in candidate_schedules
             # Without a timestamp there is no slot to test: anyone scheduled that day qualifies.
             if local_moment is None
-            or _schedule_slot_covers_local_moment(
+            or schedule_slot_covers_local_moment(
                 coerce_date(schedule.date),
                 schedule.slot_from,
                 schedule.slot_to,
@@ -2653,36 +2241,6 @@ async def _admin_event_assignments(
     return assignments
 
 
-def _branch_timezone(value: str | None) -> ZoneInfo:
-    try:
-        return ZoneInfo(value or DEFAULT_BRANCH_TIMEZONE)
-    except ZoneInfoNotFoundError:
-        return ZoneInfo(DEFAULT_BRANCH_TIMEZONE)
-
-
-def _local_event_moment(value: Optional[datetime], timezone: ZoneInfo) -> datetime | None:
-    if value is None:
-        return None
-    source = value.replace(tzinfo=UTC) if value.tzinfo is None else value
-    return source.astimezone(timezone).replace(tzinfo=None)
-
-
-def _schedule_slot_covers_local_moment(
-    schedule_date: date,
-    slot_from: Any,
-    slot_to: Any,
-    local_moment: datetime,
-) -> bool:
-    start_time = _coerce_time(slot_from)
-    end_time = _coerce_time(slot_to)
-    if start_time is None or end_time is None:
-        return False
-    start_moment = datetime.combine(schedule_date, start_time)
-    end_day = schedule_date + timedelta(days=1) if end_time <= start_time else schedule_date
-    end_moment = datetime.combine(end_day, end_time)
-    return start_moment <= local_moment < end_moment
-
-
 def _scheduled_staff_ids_by_appointment(
     appointment_rows: list[Any],
     schedule_rows: list[Any],
@@ -2694,8 +2252,8 @@ def _scheduled_staff_ids_by_appointment(
         (
             int(row.staff_id),
             coerce_date(row.date),
-            _coerce_time(row.slot_from),
-            _coerce_time(row.slot_to),
+            coerce_time(row.slot_from),
+            coerce_time(row.slot_to),
         )
         for row in schedule_rows
     }
@@ -2707,7 +2265,7 @@ def _scheduled_staff_ids_by_appointment(
 
     result: dict[int, set[int]] = {}
     for appointment in appointment_rows:
-        local_moment = _local_event_moment(appointment.datetime, timezone)
+        local_moment = local_event_moment(appointment.datetime, timezone)
         if local_moment is None or not start <= local_moment.date() <= end:
             continue
         local_date = local_moment.date()
@@ -2718,7 +2276,7 @@ def _scheduled_staff_ids_by_appointment(
         covered_staff_ids = {
             staff_id
             for staff_id, schedule_date, slot_from, slot_to in candidate_slots
-            if _schedule_slot_covers_local_moment(
+            if schedule_slot_covers_local_moment(
                 schedule_date,
                 slot_from,
                 slot_to,
@@ -2730,50 +2288,11 @@ def _scheduled_staff_ids_by_appointment(
     return result
 
 
-def _month_slices(start: date, end: date) -> list[tuple[date, date]]:
-    slices = []
-    cursor = date(start.year, start.month, 1)
-    while cursor <= end:
-        month_end = date(cursor.year, cursor.month, monthrange(cursor.year, cursor.month)[1])
-        slices.append((max(start, cursor), min(end, month_end)))
-        cursor = month_end + timedelta(days=1)
-    return slices
-
-
 def _date_period_condition(column: Any, periods: list[tuple[date, date]]) -> Any:
     return or_(*[
         and_(column >= period_start, column <= period_end)
         for period_start, period_end in periods
     ])
-
-
-def _staff_role_segments(
-    start: date,
-    end: date,
-    role_periods_by_staff: dict[
-        int,
-        tuple[list[tuple[date, date]], list[tuple[date, date]]],
-    ],
-) -> list[tuple[date, date, dict[int, str]]]:
-    """Merge adjacent months whose complete staff-role map is identical."""
-    segments: list[tuple[date, date, dict[int, str]]] = []
-    for slice_start, slice_end in _month_slices(start, end):
-        categories = {
-            staff_id: (
-                'administrator'
-                if any(
-                    period_start <= slice_end and period_end >= slice_start
-                    for period_start, period_end in periods[0]
-                )
-                else 'barber'
-            )
-            for staff_id, periods in role_periods_by_staff.items()
-        }
-        if segments and segments[-1][2] == categories:
-            segments[-1] = (segments[-1][0], slice_end, categories)
-        else:
-            segments.append((slice_start, slice_end, categories))
-    return segments
 
 
 def _merge_date_periods(periods: list[tuple[date, date]]) -> list[tuple[date, date]]:
@@ -2786,291 +2305,15 @@ def _merge_date_periods(periods: list[tuple[date, date]]) -> list[tuple[date, da
     return merged
 
 
-async def _administrator_role_periods_by_company(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_ids: list[int],
-) -> dict[int, dict[int, list[tuple[date, date]]]]:
-    # One request asks for the same window several times (overview, branch fact, network
-    # fact), and every miss costs a Staff query plus the role-period queries. Safe while nothing writes the
-    # tables the roles come from (`PlanMetric`, `PlanStaffInput`, `Staff`) and then re-reads
-    # roles in the same session — a save that starts doing so must drop this entry.
-    cache: dict[Any, Any] = db.info.setdefault('administrator_role_periods', {})
-    cache_key = (start, end, tuple(sorted(int(company_id) for company_id in company_ids)))
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-    plan_start, plan_end = _month_window(start, end)
-    staff_rows = (
-        await db.execute(
-            select(Staff.id, Staff.name, Staff.position, Staff.company_id).where(
-                Staff.company_id.in_(company_ids),
-                _period_relevant_staff_clause(
-                    start,
-                    end,
-                    plan_start,
-                    plan_end,
-                ),
-            )
-        )
-    ).all()
-    rows_by_company: dict[int, list[Any]] = defaultdict(list)
-    for row in staff_rows:
-        if is_service_staff_name(row.name):
-            continue
-        rows_by_company[int(row.company_id)].append(row)
-
-    role_periods_by_company = await _staff_role_periods_by_company(
-        db,
-        start,
-        end,
-        {
-            int(company_id): {
-                int(row.id): row.position for row in rows_by_company.get(int(company_id), [])
-            }
-            for company_id in company_ids
-        },
-    )
-    result: dict[int, dict[int, list[tuple[date, date]]]] = {
-        company_id: {
-            staff_id: admin_periods
-            for staff_id, (admin_periods, _) in role_periods.items()
-            if admin_periods
-        }
-        for company_id, role_periods in role_periods_by_company.items()
-    }
-    cache[cache_key] = result
-    return result
-
-
-RolePeriods = tuple[list[tuple[date, date]], list[tuple[date, date]]]
-
-
-def _drop_role_period_caches(db: AsyncSession) -> None:
-    db.info.pop('administrator_role_periods', None)
-    db.info.pop('staff_role_periods', None)
-    db.info.pop('staff_opz_segments', None)
-    db.info.pop('current_month_administrator_keys', None)
-
-
-async def _staff_role_periods_by_company(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    positions_by_company: dict[int, dict[int, Optional[str]]],
-) -> dict[int, dict[int, RolePeriods]]:
-    """Resolve monthly administrator/master periods for staff of several branches in two queries.
-
-    A member's periods depend only on their own plan rows and position, so each answer is kept in
-    `db.info` per `(start, end, company, staff, position)` and a request that asks again — the
-    network, branch and row views of Plan/fact all do — reads no tables. Safe while nothing
-    writes `PlanMetric`/`PlanStaffInput` and then re-reads roles in the same session: a save that
-    does so must drop `staff_role_periods`, as `save_plan_settings` does.
-    """
-    cache: dict[Any, RolePeriods] = db.info.setdefault('staff_role_periods', {})
-    requested = {
-        int(company_id): {int(staff_id): position for staff_id, position in current_positions.items()}
-        for company_id, current_positions in positions_by_company.items()
-    }
-    unresolved = {
-        company_id: {
-            staff_id: position
-            for staff_id, position in current_positions.items()
-            if (start, end, company_id, staff_id, position) not in cache
-        }
-        for company_id, current_positions in requested.items()
-    }
-    unresolved = {company_id: staff for company_id, staff in unresolved.items() if staff}
-    if unresolved:
-        resolved = await _resolve_staff_role_periods(db, start, end, unresolved)
-        for company_id, current_positions in unresolved.items():
-            for staff_id, position in current_positions.items():
-                cache[(start, end, company_id, staff_id, position)] = resolved[(company_id, staff_id)]
-    # Copies: callers own what they get back, the cache keeps its own lists.
-    return {
-        company_id: {
-            staff_id: tuple(list(periods) for periods in cache[(start, end, company_id, staff_id, position)])
-            for staff_id, position in current_positions.items()
-        }
-        for company_id, current_positions in requested.items()
-    }
-
-
-async def _staff_role_periods_by_staff(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: int,
-    current_positions: dict[int, Optional[str]],
-) -> dict[int, RolePeriods]:
-    """`_staff_role_periods_by_company` for one branch."""
-    resolved = await _staff_role_periods_by_company(
-        db, start, end, {int(company_id): current_positions}
-    )
-    return resolved[int(company_id)]
-
-
-async def _fired_staff_active_months(
-    db: AsyncSession,
-    months: list[tuple[date, date]],
-    company_ids: list[int],
-    staff_ids: list[int],
-) -> dict[tuple[int, int], set[int]]:
-    """Month indexes in which each fired employee of the request still belongs to the period.
-
-    Same rule as everywhere (`_period_relevant_staff_clause`), asked per month; a fired employee is absent from
-    the roles of the months after he left (or before he came) instead of taking a share of them. Employees who
-    are not fired are not in the result: they keep a role in every month.
-    """
-    fired_rows = (
-        await db.execute(
-            select(Staff.company_id, Staff.id).where(
-                Staff.id.in_(staff_ids), Staff.company_id.in_(company_ids), Staff.fired != 0
-            )
-        )
-    ).all()
-    if not fired_rows:
-        return {}
-    # No id list inside the branches: it would be bound once per month, and a window of the whole history
-    # against a few hundred fired employees would run into the driver's limit on query parameters.
-    active: dict[tuple[int, int], set[int]] = {(int(row.company_id), int(row.id)): set() for row in fired_rows}
-    indexed_months = list(enumerate(months))
-    for offset in range(0, len(indexed_months), FIRED_STAFF_MONTHS_PER_QUERY):
-        traced = union_all(*[
-            select(Staff.company_id, Staff.id, literal(index).label('month_index')).where(
-                Staff.fired != 0,
-                Staff.company_id.in_(company_ids),
-                _period_relevant_staff_clause(month_start, month_end, *_month_window(month_start, month_end)),
-            )
-            for index, (month_start, month_end) in indexed_months[offset:offset + FIRED_STAFF_MONTHS_PER_QUERY]
-        ])
-        for row in (await db.execute(traced)).all():
-            key = (int(row.company_id), int(row.id))
-            if key in active:
-                active[key].add(int(row.month_index))
-    return active
-
-
-async def _resolve_staff_role_periods(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    positions_by_company: dict[int, dict[int, Optional[str]]],
-) -> dict[tuple[int, int], RolePeriods]:
-    plan_start, plan_end = _month_window(start, end)
-    company_ids = sorted(positions_by_company)
-    staff_ids = sorted({staff_id for positions in positions_by_company.values() for staff_id in positions})
-    input_rows = (
-        await db.execute(
-            select(
-                PlanStaffInput.company_id,
-                PlanStaffInput.staff_id,
-                PlanStaffInput.period_start,
-                PlanStaffInput.period_end,
-                PlanStaffInput.staff_category,
-                PlanStaffInput.updated_at,
-            ).where(
-                PlanStaffInput.staff_id.in_(staff_ids),
-                PlanStaffInput.company_id.in_(company_ids),
-                PlanStaffInput.period_start <= plan_end,
-                PlanStaffInput.period_end >= plan_start,
-            )
-        )
-    ).all()
-    metric_rows = (
-        await db.execute(
-            select(
-                PlanMetric.company_id,
-                PlanMetric.staff_id,
-                PlanMetric.period_start,
-                PlanMetric.period_end,
-                PlanMetric.staff_category,
-                PlanMetric.updated_at,
-            ).where(
-                PlanMetric.staff_id.in_(staff_ids),
-                PlanMetric.company_id.in_(company_ids),
-                PlanMetric.period_start <= plan_end,
-                PlanMetric.period_end >= plan_start,
-                PlanMetric.staff_category.in_(STAFF_CATEGORIES),
-            )
-        )
-    ).all()
-    # Keyed by branch too: a plan row filed under another branch than the one the staff row
-    # belongs to must not count for it.
-    input_by_staff: dict[tuple[int, int], list[Any]] = defaultdict(list)
-    metric_by_staff: dict[tuple[int, int], list[Any]] = defaultdict(list)
-    for row in input_rows:
-        input_by_staff[(int(row.company_id), int(row.staff_id))].append(row)
-    for row in metric_rows:
-        metric_by_staff[(int(row.company_id), int(row.staff_id))].append(row)
-
-    months = _month_slices(start, end)
-    active_months = await _fired_staff_active_months(db, months, company_ids, staff_ids)
-
-    resolved: dict[tuple[int, int], RolePeriods] = {}
-    for company_id, current_positions in positions_by_company.items():
-        for staff_id, position in current_positions.items():
-            fallback = normalize_staff_category(position) or 'barber'
-            categorized: list[tuple[date, date, str]] = []
-            traced_months = active_months.get((company_id, staff_id))
-            for month_index, (slice_start, slice_end) in enumerate(months):
-                if traced_months is not None and month_index not in traced_months:
-                    continue
-                input_candidates = [
-                    row for row in input_by_staff.get((company_id, staff_id), [])
-                    if row.period_start <= slice_end and row.period_end >= slice_start
-                    and row.staff_category in STAFF_CATEGORIES
-                ]
-                metric_candidates = [
-                    row for row in metric_by_staff.get((company_id, staff_id), [])
-                    if row.period_start <= slice_end and row.period_end >= slice_start
-                ]
-                candidates = metric_candidates or input_candidates
-                selected = max(
-                    candidates,
-                    key=lambda row: row.updated_at,
-                    default=None,
-                )
-                category = selected.staff_category if selected is not None else fallback
-                if (
-                    categorized
-                    and categorized[-1][2] == category
-                    # A month the fired employee sat out is a gap, not part of the run.
-                    and categorized[-1][1] + timedelta(days=1) == slice_start
-                ):
-                    categorized[-1] = (categorized[-1][0], slice_end, category)
-                else:
-                    categorized.append((slice_start, slice_end, category))
-            resolved[(company_id, staff_id)] = (
-                [
-                    (period_start, period_end)
-                    for period_start, period_end, category in categorized
-                    if category == 'administrator'
-                ],
-                [
-                    (period_start, period_end)
-                    for period_start, period_end, category in categorized
-                    if category != 'administrator'
-                ],
-            )
-    return resolved
-
-
-def _local_moment(appointment_datetime: Any, timezone_name: str) -> Any:
-    """The visit's wall-clock moment in the branch's own timezone."""
-    return func.timezone(timezone_name, func.timezone('UTC', appointment_datetime))
-
-
 def _postgres_administrator_schedule_condition(staff_id: int, timezone_name: str) -> Any:
     """Whether the administrator's shift covers the visit (an EXISTS over `StaffSchedule`). PostgreSQL only.
 
-    SQL mirror of `_schedule_slot_covers_local_moment`; change both together. An overnight shift is matched by the
+    SQL mirror of `schedule_slot_covers_local_moment`; change both together. An overnight shift is matched by the
     morning it runs into, so the shift's day is pinned up front with `IN (day, day - 1)`: leaving the date inside
     the `OR` of the match made the predicate unusable for the planner.
     """
     schedule = StaffSchedule
-    local_moment = _local_moment(Appointment.datetime, timezone_name)
+    local_moment = branch_local_moment(Appointment.datetime, timezone_name)
     local_date = cast(local_moment, SQLDate)
     local_time = cast(local_moment, SQLTime)
     same_day = schedule.date == local_date
@@ -3147,7 +2390,7 @@ async def _administrator_service_scope(
 
     company_id = int(staff.company_id)
     admin_periods, master_periods = (
-        await _staff_role_periods_by_staff(
+        await staff_role_periods_by_staff(
             db,
             start,
             end,
@@ -3187,7 +2430,7 @@ async def _administrator_service_scope(
         return result
 
     timezone_name = (
-        await _company_timezone_names(db, [company_id])
+        await company_timezone_names(db, [company_id])
     ).get(company_id) or DEFAULT_BRANCH_TIMEZONE
     base_filters = appt_revenue_filters(
         start,
@@ -3210,7 +2453,7 @@ async def _administrator_service_scope(
     if dialect_name == 'postgresql':
         schedule_filter = _postgres_administrator_schedule_condition(
             int(staff_id),
-            _branch_timezone(timezone_name).key,
+            branch_timezone(timezone_name).key,
         )
         appointment_condition = or_(
             and_(admin_date_filter, schedule_filter),
@@ -3263,7 +2506,7 @@ async def _administrator_service_scope(
     scheduled = _scheduled_staff_ids_by_appointment(
         appointment_rows,
         schedule_rows,
-        _branch_timezone(timezone_name),
+        branch_timezone(timezone_name),
         start,
         end,
     )
@@ -3597,7 +2840,7 @@ async def _admin_assigned_records(
     columns = [Appointment.id, Appointment.date, Appointment.datetime, Appointment.created_user_id]
     stmt = select(*columns)
     if with_first_visits:
-        first_days, on_first_day = _first_visit_join(DateRange(start, end), company_id, [company_id])
+        first_days, on_first_day = first_visit_join(DateRange(start, end), company_id, [company_id])
         stmt = select(*columns, first_days.c.client_id.is_not(None).label('is_first_visit')).outerjoin(
             first_days, on_first_day
         )
@@ -3843,7 +3086,7 @@ def _with_derived_extras_plan(values: dict[str, float], catalog: MetricCatalog) 
     return out
 
 
-async def _group_plan_pcts(
+async def group_plan_pcts(
     db: AsyncSession,
     start: date,
     end: date,
@@ -3929,7 +3172,7 @@ async def _plan_rules_for_branch(
 ) -> dict[str, float] | None:
     """Percent rules the branch plan was generated from, keyed by the metric code each one produces."""
     setting = await _plan_branch_setting(db, start, end, company_id)
-    group_pcts = (await _group_plan_pcts(db, start, end, [company_id])).get(company_id, {})
+    group_pcts = (await group_plan_pcts(db, start, end, [company_id])).get(company_id, {})
     window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
     if window is not None and not window.covers(end):
         return None
@@ -3939,7 +3182,7 @@ async def _plan_rules_for_branch(
             if is_active and group_code == code:
                 rules[code] = round_optional(fraction * 100.0)
     for field, code in PLAN_RULE_METRIC_CODES.items():
-        if (value := _setting_display_value(setting, field)) is not None:
+        if (value := setting_display_value(setting, field)) is not None:
             rules[code] = value
     return rules or None
 
@@ -3985,7 +3228,7 @@ async def _plan_metric_components_by_staff(
     }
     branch_values['group_pcts'] = {
         code: fraction
-        for code, is_active, fraction in (await _group_plan_pcts(db, start, end, [company_id])).get(
+        for code, is_active, fraction in (await group_plan_pcts(db, start, end, [company_id])).get(
             company_id, {}
         ).values()
         if is_active
@@ -3997,7 +3240,7 @@ async def _plan_metric_components_by_staff(
         for row in input_rows:
             staff_id = int(row.staff_id)
             out.setdefault(staff_id, {}).update(
-                _staff_metric_values_from_input(
+                staff_metric_values_from_input(
                     {
                         'staff_category': row.staff_category,
                         **{
@@ -4030,288 +3273,7 @@ async def _plan_metric_components_by_staff(
     }, categories
 
 
-def _countable_manual_months(
-    start: date,
-    end: date,
-    factual_at: Optional[datetime] = None,
-) -> set[date]:
-    """Legacy month rows the period is allowed to count, keyed by the month's 1st day.
-
-    Daily rows need no such set (see `_manual_row_counts`). A whole-month value cannot be split,
-    so it counts only where a whole month is the honest answer: the period covers the
-    month, or it reaches today while starting no later than the 1st of that month — the
-    month-to-date view the dashboard opens with. A past week would otherwise import a whole
-    month of top-ups into seven days; early in a month, month-to-date is genuinely a few days long.
-    """
-    today = factual_branch_date(factual_at)
-    countable: set[date] = set()
-    for month_start, month_end in _month_slices(*_month_window(start, end)):
-        covers_month = start <= month_start and end >= month_end
-        month_to_date = (
-            start <= month_start
-            and month_start <= today <= month_end
-            and end >= today
-        )
-        if covers_month or month_to_date:
-            countable.add(month_start)
-    return countable
-
-
-def _manual_row_counts_clause(start: date, end: date, legacy_months: set[date]) -> Any:
-    """SQL form of `_manual_row_counts`."""
-    daily = and_(
-        ManualFactMetric.period_start == ManualFactMetric.period_end,
-        ManualFactMetric.period_start >= start,
-        ManualFactMetric.period_start <= end,
-    )
-    if not legacy_months:
-        return daily
-    return or_(
-        daily,
-        and_(
-            ManualFactMetric.period_start != ManualFactMetric.period_end,
-            ManualFactMetric.period_start.in_(sorted(legacy_months)),
-        ),
-    )
-
-
-def _manual_row_counts(row: Any, start: date, end: date, legacy_months: set[date]) -> bool:
-    """Whether a stored manual value counts for the window [start, end].
-
-    Editors write one row per day, so a daily row counts when its day lies in the window. Rows
-    entered before that are whole months (`period_start != period_end`) and are indivisible, so
-    they count only for the months in `legacy_months` (`_countable_manual_months`). The rule is
-    the same for `reviews_qty` and `opz_qty`; the SQL twin is `_manual_row_counts_clause`.
-    """
-    period_start = coerce_date(row.period_start)
-    if period_start == coerce_date(row.period_end):
-        return start <= period_start <= end
-    return period_start in legacy_months
-
-
-async def _manual_fact_values_by_staff(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: int,
-    staff_ids: list[int],
-    metric_code: str,
-    legacy_months: set[date],
-) -> dict[int, float]:
-    """Manual facts of one branch's staff that count for the window (`_manual_row_counts`).
-
-    `legacy_months` is decided once for the whole period, while the window here is a role segment
-    of it. Segments are whole month slices, so keeping only the legacy months inside the segment
-    lands each month in exactly one segment instead of in every segment its staff appears in.
-    """
-    if not staff_ids:
-        return {}
-    window_start, window_end = _month_window(start, end)
-    segment_legacy = {month for month in legacy_months if window_start <= month <= window_end}
-    stmt = (
-        select(
-            ManualFactMetric.staff_id,
-            func.coalesce(func.sum(ManualFactMetric.value), 0.0).label('value'),
-        )
-        .where(
-            _manual_row_counts_clause(start, end, segment_legacy),
-            tuple_(ManualFactMetric.company_id, ManualFactMetric.staff_id).in_(
-                [(company_id, staff_id) for staff_id in staff_ids]
-            ),
-            ManualFactMetric.metric_code == metric_code,
-            reporting_window_clause(ManualFactMetric.company_id, ManualFactMetric.period_end),
-        )
-        .group_by(ManualFactMetric.company_id, ManualFactMetric.staff_id)
-    )
-    return {int(row.staff_id): float(row.value or 0.0) for row in (await db.execute(stmt)).all()}
-
-
-async def _manual_fact_rows_for_role_periods(
-    db: AsyncSession,
-    role_periods_by_company: dict[int, dict[int, list[tuple[date, date]]]],
-    metric_code: str,
-    start: date,
-    end: date,
-    legacy_months: set[date],
-) -> list[Any]:
-    """Stored rows that count for the window, in periods in which the staff member was an administrator.
-
-    Every surface that shows a manual fact reads it through this filter, so a value left
-    behind by someone who stopped being an administrator cannot count on one screen and
-    be missing on another.
-    """
-    pairs = [
-        (company_id, staff_id)
-        for company_id, staff_periods in role_periods_by_company.items()
-        for staff_id in staff_periods
-    ]
-    if not pairs:
-        return []
-    rows = (
-        await db.execute(
-            select(
-                ManualFactMetric.company_id,
-                ManualFactMetric.staff_id,
-                ManualFactMetric.period_start,
-                ManualFactMetric.period_end,
-                ManualFactMetric.value,
-            ).where(
-                _manual_row_counts_clause(start, end, legacy_months),
-                tuple_(ManualFactMetric.company_id, ManualFactMetric.staff_id).in_(pairs),
-                ManualFactMetric.metric_code == metric_code,
-                reporting_window_clause(
-                    ManualFactMetric.company_id,
-                    ManualFactMetric.period_end,
-                ),
-            )
-        )
-    ).all()
-    return [
-        row for row in rows
-        if _manual_row_counts(row, start, end, legacy_months)
-        and any(
-            role_start <= row.period_end and role_end >= row.period_start
-            for role_start, role_end in role_periods_by_company
-            .get(int(row.company_id), {})
-            .get(int(row.staff_id), [])
-        )
-    ]
-
-
-async def _manual_fact_values_for_role_periods(
-    db: AsyncSession,
-    role_periods_by_company: dict[int, dict[int, list[tuple[date, date]]]],
-    metric_code: str,
-    start: date,
-    end: date,
-    legacy_months: set[date],
-) -> dict[int, float]:
-    """Sum counting manual facts per branch over the administrator months only."""
-    totals = {company_id: 0.0 for company_id in role_periods_by_company}
-    for row in await _manual_fact_rows_for_role_periods(
-        db, role_periods_by_company, metric_code, start, end, legacy_months
-    ):
-        totals[int(row.company_id)] = totals.get(int(row.company_id), 0.0) + float(row.value or 0.0)
-    return totals
-
-
-async def _manual_opz_scope_keys(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_ids: list[int],
-    legacy_months: set[date],
-) -> list[tuple[int, int]]:
-    """(branch, staff) pairs that carry a counting top-up in the window.
-
-    Resolving administrator role periods costs queries per branch, so the dashboard first
-    asks who has anything at all — an empty top-up then stays a single query, and a filled
-    one only resolves the branches that actually hold a value.
-    """
-    if not company_ids:
-        return []
-    rows = (
-        await db.execute(
-            select(ManualFactMetric.company_id, ManualFactMetric.staff_id)
-            .where(
-                _manual_row_counts_clause(start, end, legacy_months),
-                ManualFactMetric.company_id.in_(company_ids),
-                ManualFactMetric.metric_code == OPZ_QTY_CODE,
-                # A stored zero adds nothing, and the editor keeps writing them: counting it as a
-                # value would make every branch resolve role periods to add 0.0.
-                ManualFactMetric.value != 0,
-            )
-            .distinct()
-        )
-    ).all()
-    return [(int(row.company_id), int(row.staff_id)) for row in rows]
-
-
-async def _administrator_role_periods_for_keys(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    keys: list[tuple[int, int]],
-) -> dict[int, dict[int, list[tuple[date, date]]]]:
-    """Administrator months of exactly the (branch, staff) pairs that hold a stored value."""
-    selected_by_company: dict[int, set[int]] = {}
-    for company_id, staff_id in keys:
-        selected_by_company.setdefault(int(company_id), set()).add(int(staff_id))
-    role_periods = await _administrator_role_periods_by_company(
-        db, start, end, sorted(selected_by_company)
-    )
-    return {
-        company_id: {
-            sid: periods
-            for sid, periods in staff_periods.items()
-            if sid in selected_by_company.get(company_id, set())
-        }
-        for company_id, staff_periods in role_periods.items()
-    }
-
-
-async def _manual_opz_by_month(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_ids: list[int],
-    factual_at: Optional[datetime] = None,
-) -> dict[date, float]:
-    """Counting manual OPZ of the window, keyed by the 1st day of the month each row belongs to."""
-    if not company_ids:
-        return {}
-    legacy_months = _countable_manual_months(start, end, factual_at)
-    keys = await _manual_opz_scope_keys(db, start, end, company_ids, legacy_months)
-    if not keys:
-        return {}
-    role_periods = await _administrator_role_periods_for_keys(db, start, end, keys)
-    totals: dict[date, float] = {}
-    for row in await _manual_fact_rows_for_role_periods(
-        db, role_periods, OPZ_QTY_CODE, start, end, legacy_months
-    ):
-        month_start = coerce_date(row.period_start).replace(day=1)
-        totals[month_start] = totals.get(month_start, 0.0) + float(row.value or 0.0)
-    return totals
-
-
-async def _manual_opz_scope_total(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_ids: list[int],
-    staff_id: Optional[StaffSelection] = None,
-    factual_at: Optional[datetime] = None,
-) -> float:
-    """Manual OPZ of a window, counted the way Plan/fact counts it for a branch.
-
-    Administrator roles are resolved over the same window Plan/fact uses: the staff set depends
-    on the window, and two windows would let the same row admit different administrators on the
-    two screens. The Overview's baseline calls this with its previous window.
-
-    A staff filter is left out on purpose: the calculated half of a filtered overview is
-    attributed to the barber of the visit, so adding the administrator's top-up would
-    produce a number that reconciles with neither their Plan/fact row nor the branch.
-    """
-    if staff_id is not None:
-        return 0.0
-    return float(sum((await _manual_opz_by_month(db, start, end, company_ids, factual_at)).values()))
-
-
-def _apply_manual_opz(fact: dict[str, float], manual_value: float) -> None:
-    """Add the manual OPZ top-up to a fact block and re-derive its percentage.
-
-    `_fact_metric_components()` derives `opz_pct` before the manual part is known, so the
-    percentage has to follow the summed numerator — otherwise the branch shows a grown
-    quantity next to the old share.
-    """
-    if not manual_value:
-        return
-    fact['opz_qty'] = float(fact.get('opz_qty') or 0.0) + float(manual_value)
-    clients = float(fact.get('clients') or 0.0)
-    fact['opz_pct'] = 100.0 * fact['opz_qty'] / clients if clients else 0.0
-
-
-async def _resolve_plan_period(
+async def resolve_plan_period(
     db: AsyncSession,
     start: date,
     end: date,
@@ -4321,7 +3283,7 @@ async def _resolve_plan_period(
         return start, end
 
     if start.year == end.year and start.month == end.month:
-        month_start, month_end = _month_window(start, start)
+        month_start, month_end = month_window(start, start)
         month_count = await db.scalar(
             select(func.count())
             .select_from(PlanMetric)
@@ -4337,183 +3299,6 @@ async def _resolve_plan_period(
     return start, end
 
 
-def _staff_category(staff_row: Any, plan_category: str | None, plan_values: dict[str, float] | None = None) -> str:
-    if plan_category in STAFF_CATEGORIES:
-        return plan_category
-    category = normalize_staff_category(getattr(staff_row, 'position', None))
-    if category in STAFF_CATEGORIES:
-        return category
-    return 'barber' if plan_values else 'unknown'
-
-
-async def _admin_staff_ids_by_company(
-    db: AsyncSession,
-    plan_start: date,
-    plan_end: date,
-    company_ids: list[int],
-) -> dict[int, list[int]]:
-    """Administrators as Plan/fact sees them — the plan category wins over the position.
-
-    This set drives the manual-fact editors and validates what they write. The reported
-    numbers go through the monthly roles instead (`_administrator_role_periods_by_company`),
-    which is what keeps a value out of the reports once its owner stops being an
-    administrator; while plans are monthly the two agree.
-    """
-    if not company_ids:
-        return {}
-    staff_rows = (
-        await db.execute(
-            select(Staff.id, Staff.name, Staff.position, Staff.company_id)
-            .where(
-                Staff.company_id.in_(company_ids),
-                _period_relevant_staff_clause(
-                    plan_start,
-                    plan_end,
-                    plan_start,
-                    plan_end,
-                ),
-            )
-        )
-    ).all()
-    plan_metric_codes = {metric['code'] for metric in (await metric_catalog(db, company_ids)).metrics}
-    plan_rows = (
-        await db.execute(
-            select(PlanMetric.staff_id, PlanMetric.staff_category)
-            .where(
-                PlanMetric.period_start == plan_start,
-                PlanMetric.period_end == plan_end,
-                PlanMetric.company_id.in_(company_ids),
-                PlanMetric.staff_id.is_not(None),
-                PlanMetric.metric_code.in_(plan_metric_codes),
-            )
-            .distinct()
-        )
-    ).all()
-    input_rows = (
-        await db.execute(
-            select(PlanStaffInput.staff_id, PlanStaffInput.staff_category).where(
-                PlanStaffInput.period_start == plan_start,
-                PlanStaffInput.period_end == plan_end,
-                PlanStaffInput.company_id.in_(company_ids),
-                PlanStaffInput.staff_id.is_not(None),
-            )
-        )
-    ).all()
-    plan_category_by_staff = {
-        int(row.staff_id): row.staff_category
-        for row in input_rows
-        if row.staff_category in STAFF_CATEGORIES
-    }
-    plan_category_by_staff.update({
-        int(row.staff_id): row.staff_category
-        for row in plan_rows
-        if row.staff_category in STAFF_CATEGORIES
-    })
-
-    out: dict[int, list[int]] = {int(company_id): [] for company_id in company_ids}
-    for row in staff_rows:
-        if is_service_staff_name(row.name):
-            continue
-        if _staff_category(row, plan_category_by_staff.get(int(row.id))) != 'administrator':
-            continue
-        out.setdefault(int(row.company_id), []).append(int(row.id))
-    return {company_id: sorted(staff_ids) for company_id, staff_ids in out.items()}
-
-
-def _counts_as_staff():
-    """SQL for a `Staff` row that is a person of the branch, not a portal account's mirror.
-
-    Portal owners, branch admins and managers get a synthetic `staff` row per branch
-    (`portal_staff_sync`); it is an account, not a chair or a stand. Rows of `admin` and `barber`
-    accounts stay staff by design.
-    """
-    return or_(Staff.position.is_(None), Staff.position.notin_(sorted(PORTAL_MIRROR_POSITIONS)))
-
-
-def _period_relevant_staff_clause(
-    start: date,
-    end: date,
-    plan_start: date,
-    plan_end: date,
-):
-    """Staff the plan, the roles and the editors enumerate for a period: mirror rows never qualify.
-
-    The one definition of «belongs to the period». `staff.fired` is the current flag, not history, so a fired
-    employee belongs to every period he still left traces in (shift, plan, plan input, a completed visit or a non-zero
-    manual fact)
-    and to none after. A booking that never took place does not count:
-    leftover future records of a fired employee must not keep him listed.
-    """
-    has_visit_in_period = exists(
-        select(1).where(
-            Appointment.staff_id == Staff.id,
-            Appointment.company_id == Staff.company_id,
-            Appointment.attendance == COMPLETED_ATTENDANCE,
-            Appointment.date >= start,
-            Appointment.date <= end,
-            # Leftover test records and a later owner's visits are not this tenant's result.
-            reporting_window_clause(Appointment.company_id, Appointment.date),
-        )
-    )
-    has_schedule_in_period = exists(
-        select(1).where(
-            StaffSchedule.staff_id == Staff.id,
-            StaffSchedule.company_id == Staff.company_id,
-            StaffSchedule.date <= end,
-            # The day before the period counts only for a shift running over midnight into it.
-            or_(
-                StaffSchedule.date >= start,
-                and_(StaffSchedule.date == start - timedelta(days=1), StaffSchedule.slot_to <= StaffSchedule.slot_from),
-            ),
-        )
-    )
-    has_plan_in_period = exists(
-        select(1).where(
-            PlanMetric.staff_id == Staff.id,
-            PlanMetric.company_id == Staff.company_id,
-            PlanMetric.period_start <= plan_end,
-            PlanMetric.period_end >= plan_start,
-        )
-    )
-    has_plan_input_in_period = exists(
-        select(1).where(
-            PlanStaffInput.staff_id == Staff.id,
-            PlanStaffInput.company_id == Staff.company_id,
-            PlanStaffInput.period_start <= plan_end,
-            PlanStaffInput.period_end >= plan_start,
-        )
-    )
-    # An entered value is the employee's result and a trace of work in itself; whether it is counted is still
-    # decided by the reporting window and the manual-fact counting rule, not here.
-    has_manual_fact_in_period = exists(
-        select(1).where(
-            ManualFactMetric.staff_id == Staff.id,
-            ManualFactMetric.company_id == Staff.company_id,
-            ManualFactMetric.value != 0,
-            # A daily row by its day; a whole-month row only when the period covers the month, as it is
-            # counted (`_countable_manual_months`): a week of the month would otherwise keep him for it.
-            ManualFactMetric.period_end >= start,
-            ManualFactMetric.period_start <= end,
-            or_(
-                ManualFactMetric.period_start == ManualFactMetric.period_end,
-                and_(ManualFactMetric.period_start >= start, ManualFactMetric.period_end <= end),
-            ),
-            reporting_window_clause(ManualFactMetric.company_id, ManualFactMetric.period_end),
-        )
-    )
-    return and_(
-        _counts_as_staff(),
-        or_(
-            Staff.fired == 0,
-            has_visit_in_period,
-            has_manual_fact_in_period,
-            has_schedule_in_period,
-            has_plan_in_period,
-            has_plan_input_in_period,
-        ),
-    )
-
-
 async def _fetch_company_staff(
     db: AsyncSession,
     company_id: int,
@@ -4526,7 +3311,7 @@ async def _fetch_company_staff(
         select(Staff.id, Staff.name, Staff.position, Staff.user_id, Staff.fired)
         .where(
             Staff.company_id == company_id,
-            _period_relevant_staff_clause(start, end, plan_start, plan_end),
+            period_relevant_staff_clause(start, end, plan_start, plan_end),
         )
         # Staff.id as the final tiebreaker: two staff can share a position and name.
         .order_by(Staff.position.asc(), Staff.name.asc(), Staff.id.asc())
@@ -4570,9 +3355,9 @@ async def _branch_staff_role_context(
     for staff in staff_rows:
         sid = int(staff.id)
         plan_values = plans_by_staff.get(sid, {})
-        categories_by_staff_id[sid] = _staff_category(staff, categories_by_staff.get(sid), plan_values)
+        categories_by_staff_id[sid] = staff_row_category(staff, categories_by_staff.get(sid), plan_values)
 
-    role_periods_by_staff = await _staff_role_periods_by_staff(
+    role_periods_by_staff = await staff_role_periods_by_staff(
         db,
         start,
         end,
@@ -4595,7 +3380,7 @@ def _segment_staff_by_category(
     return admin_staff_ids, barber_staff_ids
 
 
-async def _admin_opz_by_staff_for_period(
+async def admin_opz_by_staff_for_period(
     db: AsyncSession,
     start: date,
     end: date,
@@ -4619,9 +3404,9 @@ async def _admin_opz_by_staff_for_period(
     user_id_by_staff: dict[int, Optional[int]] = {
         int(staff.id): getattr(staff, 'user_id', None) for staff in staff_rows
     }
-    opz_events = await _opz_events(db, start, end, branch_id, factual_at=factual_at)
+    opz_events = await fetch_opz_events(db, start, end, branch_id, factual_at=factual_at)
     totals: dict[int, float] = {}
-    for segment_start, segment_end, segment_categories in _staff_role_segments(
+    for segment_start, segment_end, segment_categories in staff_role_segments(
         start,
         end,
         role_periods_by_staff,
@@ -4707,9 +3492,9 @@ async def _compute_staff_opz_segments(
     user_id_by_staff: dict[int, Optional[int]] = {
         int(staff.id): getattr(staff, 'user_id', None) for staff in staff_rows
     }
-    opz_events = await _opz_events(db, start, end, branch_id, factual_at=factual_at)
+    opz_events = await fetch_opz_events(db, start, end, branch_id, factual_at=factual_at)
     segments = []
-    for segment_start, segment_end, segment_categories in _staff_role_segments(start, end, role_periods_by_staff):
+    for segment_start, segment_end, segment_categories in staff_role_segments(start, end, role_periods_by_staff):
         segment_events = [event for event in opz_events if segment_start <= event.event_date <= segment_end]
         if segment_categories.get(staff_id) != 'administrator':
             segments.append(_StaffOpzSegment(
@@ -4777,7 +3562,7 @@ async def _staff_opz_window_facts(
             db, segment_range, branch_id, staff_id, [branch_id], factual_at
         )
         visits += segment_visits
-        first_visits += await _first_visit_count(db, segment_range, branch_id, staff_id, [branch_id], factual_at)
+        first_visits += await first_visit_count(db, segment_range, branch_id, staff_id, [branch_id], factual_at)
     return first, repeat, visits, first_visits
 
 
@@ -4799,7 +3584,7 @@ async def _administrator_personal_block(
     """
     facts = []
     for window in (current_dr, prev_dr):
-        plan_start, plan_end = await _resolve_plan_period(db, window.start, window.end, [branch_id])
+        plan_start, plan_end = await resolve_plan_period(db, window.start, window.end, [branch_id])
         groups = await _staff_plan_groups_for_branch(
             db,
             window.start,
@@ -4853,7 +3638,7 @@ async def fetch_administrator_opz_daily(
     cards' calculated part, not to their total.
     """
     factual_at = factual_at or factual_now()
-    plan_start, plan_end = await _resolve_plan_period(db, start, end, [branch_id])
+    plan_start, plan_end = await resolve_plan_period(db, start, end, [branch_id])
     days: defaultdict[date, list[int]] = defaultdict(lambda: [0, 0])
     for segment in await _staff_opz_segments(db, start, end, plan_start, plan_end, branch_id, staff_id, factual_at):
         for event in segment.events:
@@ -4899,16 +3684,16 @@ async def _staff_plan_groups_for_branch(
         int(staff.id): getattr(staff, 'user_id', None) for staff in staff_rows
     }
     if opz_events is None:
-        opz_events = await _opz_events(
+        opz_events = await fetch_opz_events(
             db, start, end, branch_id, factual_at=factual_at
         )
     # The legacy month set is decided once for the whole period: a role segment is a slice of it,
     # and deciding per slice would let a partial period claim a whole month after all.
-    legacy_manual_months = _countable_manual_months(start, end, factual_at)
+    legacy_manual_months = countable_manual_months(start, end, factual_at)
     fact_components_by_staff: dict[int, list[dict[str, float]]] = {
         sid: [] for sid in staff_ids
     }
-    for segment_start, segment_end, segment_categories in _staff_role_segments(
+    for segment_start, segment_end, segment_categories in staff_role_segments(
         start,
         end,
         role_periods_by_staff,
@@ -4945,7 +3730,7 @@ async def _staff_plan_groups_for_branch(
             barber_staff_ids or None,
             factual_at=factual_at,
         )
-        admin_review_facts_by_staff = await _manual_fact_values_by_staff(
+        admin_review_facts_by_staff = await manual_fact_values_by_staff(
             db,
             segment_start,
             segment_end,
@@ -4954,7 +3739,7 @@ async def _staff_plan_groups_for_branch(
             REVIEWS_QTY_CODE,
             legacy_manual_months,
         )
-        admin_manual_opz_by_staff = await _manual_fact_values_by_staff(
+        admin_manual_opz_by_staff = await manual_fact_values_by_staff(
             db,
             segment_start,
             segment_end,
@@ -5092,7 +3877,7 @@ async def fetch_staff(
     The synthetic mirror rows of portal owners, branch admins and managers
     (`PORTAL_MIRROR_POSITIONS`) are never listed: they are accounts, not staff.
     """
-    allowed = await _resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
+    allowed = await resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
     stmt = (
         select(
             Staff.id,
@@ -5107,9 +3892,9 @@ async def fetch_staff(
         .select_from(Staff)
         .join(Company, Company.id == Staff.company_id)
         .where(
-            _counts_as_staff(),
+            counts_as_staff(),
             or_(
-                _period_relevant_staff_clause(start, end, *_month_window(start, end))
+                period_relevant_staff_clause(start, end, *month_window(start, end))
                 if start is not None and end is not None
                 else Staff.fired == 0,
                 Staff.id.in_(sorted(set(include_staff_ids or []))),
@@ -5205,7 +3990,7 @@ async def staff_ids_for_levels(
         return frozenset(), []
     rows = (
         await db.execute(
-            select(Staff.id, Staff.name).where(Staff.company_id.in_(scope_ids), _counts_as_staff()).order_by(Staff.id)
+            select(Staff.id, Staff.name).where(Staff.company_id.in_(scope_ids), counts_as_staff()).order_by(Staff.id)
         )
     ).all()
     people = [
@@ -5263,7 +4048,7 @@ async def _staff_label_categories(
     """`administrator` / `barber` / `mixed` for the selector label, keyed by `(company, staff)`.
 
     The period answer comes from the same monthly roles the Overview uses to pick administrator mode
-    (`_staff_role_periods_by_company`), in one batched call; without a period it is the position alone.
+    (`staff_role_periods_by_company`), in one batched call; without a period it is the position alone.
     """
     if start is None or end is None:
         return {
@@ -5275,7 +4060,7 @@ async def _staff_label_categories(
         positions[int(row.company_id)][int(row.id)] = row.position
     if not positions:
         return {}
-    resolved = await _staff_role_periods_by_company(db, start, end, positions)
+    resolved = await staff_role_periods_by_company(db, start, end, positions)
     return {
         (company_id, staff_id): (
             'mixed' if admin_periods and master_periods else 'administrator' if admin_periods else 'barber'
@@ -5283,1799 +4068,6 @@ async def _staff_label_categories(
         for company_id, by_staff in resolved.items()
         for staff_id, (admin_periods, master_periods) in by_staff.items()
     }
-
-
-def _plan_month_range(month: str) -> tuple[date, date]:
-    raw = str(month or '').strip()
-    try:
-        parsed = datetime.strptime(raw, '%Y-%m')
-    except ValueError:
-        raise ValueError('month must be in YYYY-MM format') from None
-    first = parsed.date()
-    return _month_window(first, first)
-
-
-def _month_value(period_start: date) -> str:
-    return f'{period_start.year:04d}-{period_start.month:02d}'
-
-
-def _month_window(start: date, end: date) -> tuple[date, date]:
-    """Widen a period to the full months it touches."""
-    return (
-        date(start.year, start.month, 1),
-        date(end.year, end.month, monthrange(end.year, end.month)[1]),
-    )
-
-
-def _parse_setting_number(value: Any, field: str, *, percent: bool = False) -> float | None:
-    if value is None or value == '':
-        return None
-    if isinstance(value, str):
-        normalized = value.strip().replace('\xa0', '').replace(' ', '').replace('%', '')
-        if not normalized:
-            return None
-        normalized = normalized.replace(',', '.')
-        try:
-            number = float(normalized)
-        except ValueError:
-            raise ValueError(f'{field} must be a number') from None
-    else:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise ValueError(f'{field} must be a number') from None
-    if not math.isfinite(number):
-        raise ValueError(f'{field} must be a finite number')
-    if percent:
-        if number < 1 or number > 100:
-            raise ValueError(f'{field} must be between 1 and 100')
-        return number / 100.0
-    if number < 0:
-        raise ValueError(f'{field} cannot be negative')
-    if number > MAX_INPUT_VALUE:
-        raise ValueError(f'{field} cannot exceed {MAX_INPUT_VALUE:.0f}')
-    return number
-
-
-def _plan_staff_category(position: Any, fallback: Any = None) -> str:
-    category = normalize_staff_category(fallback) or normalize_staff_category(position)
-    return category if category == 'administrator' else 'barber'
-
-
-def _setting_has_values(values: dict[str, float | None], fields: tuple[str, ...]) -> bool:
-    return any(values.get(field) is not None for field in fields)
-
-
-def _setting_display_value(setting: PlanBranchSetting | None, field: str) -> float | None:
-    """A stored branch setting as the editor shows it: percent fields as percents, not fractions."""
-    if setting is None:
-        return None
-    value = getattr(setting, field, None)
-    if field in PERCENT_SETTING_FIELDS and value is not None:
-        value = float(value) * 100.0
-    return round_optional(value)
-
-
-def _payload_branch_setting(
-    branch: dict[str, Any],
-    setting: PlanBranchSetting | None,
-    group_rows: dict[int, tuple[str, bool, float]],
-    active_groups_of_tenant: list[TenantGroup],
-) -> dict[str, Any]:
-    values = {field: _setting_display_value(setting, field) for field in BRANCH_SETTING_FIELDS}
-    group_pcts = {}
-    for group in active_groups_of_tenant:
-        row = group_rows.get(group.id)
-        group_pcts[str(group.id)] = round_optional(row[2] * 100.0) if row is not None else None
-    return {
-        'company_id': int(branch['id']),
-        'company_title': branch['title'],
-        'group_pcts': group_pcts,
-        **values,
-        'updated_at': setting.updated_at.isoformat() if setting is not None else None,
-    }
-
-
-def _payload_staff_input(staff: dict[str, Any], item: PlanStaffInput | None) -> dict[str, Any]:
-    category = (
-        item.staff_category
-        if item is not None and item.staff_category in STAFF_CATEGORIES
-        else _plan_staff_category(staff.get('position'))
-    )
-    return {
-        'company_id': int(staff['company_id']),
-        'company_title': staff.get('company_title'),
-        'staff_id': int(staff['id']),
-        'staff_name': staff.get('name'),
-        'position': staff.get('position'),
-        'user_id': staff.get('user_id'),
-        'is_active': staff.get('is_active', True),
-        'staff_category': category if category in STAFF_CATEGORIES else 'barber',
-        'clients': round_metric_value(item.clients, 'number') if item is not None else None,
-        'avg_check_total': round_optional(item.avg_check_total) if item is not None else None,
-        'reviews_qty': round_metric_value(item.reviews_qty, 'number') if item is not None else None,
-        'cosmo_qty': round_metric_value(item.cosmo_qty, 'number') if item is not None else None,
-        'extra_services_qty': (
-            round_metric_value(item.extra_services_qty, 'number') if item is not None else None
-        ),
-        'extra_services_pct': round_optional(item.extra_services_pct) if item is not None else None,
-        'updated_at': item.updated_at.isoformat() if item is not None else None,
-    }
-
-
-async def _plan_settings_snapshot(
-    db: AsyncSession,
-    period_start: date,
-    period_end: date,
-    company_ids: list[int],
-) -> tuple[dict[int, PlanBranchSetting], dict[int, PlanStaffInput], dict[int, dict[int, tuple[str, bool, float]]]]:
-    branch_conditions = [
-        PlanBranchSetting.period_start == period_start,
-        PlanBranchSetting.period_end == period_end,
-    ]
-    staff_conditions = [
-        PlanStaffInput.period_start == period_start,
-        PlanStaffInput.period_end == period_end,
-    ]
-    legacy_conditions = [
-        PlanMetric.period_start == period_start,
-        PlanMetric.period_end == period_end,
-        PlanMetric.staff_id.is_not(None),
-        PlanMetric.metric_code.in_(STAFF_INPUT_FIELDS),
-    ]
-    branch_conditions.append(PlanBranchSetting.company_id.in_(company_ids))
-    staff_conditions.append(PlanStaffInput.company_id.in_(company_ids))
-    legacy_conditions.append(PlanMetric.company_id.in_(company_ids))
-    branch_rows = (
-        await db.execute(
-            select(PlanBranchSetting).where(*branch_conditions)
-        )
-    ).scalars().all()
-    staff_rows = (
-        await db.execute(
-            select(PlanStaffInput).where(*staff_conditions)
-        )
-    ).scalars().all()
-    staff_by_id = {int(row.staff_id): row for row in staff_rows}
-    legacy_metric_rows = (
-        await db.execute(
-            select(PlanMetric).where(*legacy_conditions)
-        )
-    ).scalars().all()
-    legacy_values: dict[int, dict[str, float]] = {}
-    legacy_meta: dict[int, PlanMetric] = {}
-    for row in legacy_metric_rows:
-        staff_id = int(row.staff_id)
-        if staff_id in staff_by_id:
-            continue
-        legacy_values.setdefault(staff_id, {})[row.metric_code] = float(row.value)
-        current = legacy_meta.get(staff_id)
-        if current is None or row.updated_at > current.updated_at:
-            legacy_meta[staff_id] = row
-    position_by_staff = {
-        int(row.id): row.position
-        for row in (
-            await db.execute(
-                select(Staff.id, Staff.position).where(Staff.id.in_(list(legacy_values)))
-            )
-        ).all()
-    }
-    for staff_id, values in legacy_values.items():
-        meta = legacy_meta[staff_id]
-        staff_by_id[staff_id] = PlanStaffInput(
-            period_start=period_start,
-            period_end=period_end,
-            company_id=int(meta.company_id),
-            staff_id=staff_id,
-            staff_category=(
-                meta.staff_category
-                if meta.staff_category in STAFF_CATEGORIES
-                else _plan_staff_category(position_by_staff.get(staff_id))
-            ),
-            updated_at=meta.updated_at,
-            **values,
-        )
-    return (
-        {int(row.company_id): row for row in branch_rows},
-        staff_by_id,
-        await _group_plan_pcts(db, period_start, period_end, company_ids),
-    )
-
-
-def _staff_metric_values_from_input(
-    staff_input: dict[str, Any],
-    branch_setting: dict[str, Any],
-    catalog: MetricCatalog,
-) -> dict[str, float]:
-    """Plan values of one staff row; `branch_setting['group_pcts']` maps group code to the branch's fraction."""
-    category = staff_input.get('staff_category')
-    clients = float(staff_input.get('clients') or 0.0)
-    avg_check = float(staff_input.get('avg_check_total') or 0.0)
-    reviews_qty = float(staff_input.get('reviews_qty') or 0.0)
-    cosmo_qty_input = float(staff_input.get('cosmo_qty') or 0.0)
-    extra_services_qty = staff_input.get('extra_services_qty')
-    extra_services_pct = staff_input.get('extra_services_pct')
-    cosmo_price = float(branch_setting.get('cosmo_price') or 0.0)
-
-    if category == 'administrator':
-        values: dict[str, float] = {}
-        if clients > 0:
-            values['clients'] = round_half_up_int(clients)
-        if reviews_qty > 0:
-            values[REVIEWS_QTY_CODE] = round_half_up_int(reviews_qty)
-        if cosmo_qty_input > 0:
-            rounded_cosmo = round_half_up_int(cosmo_qty_input)
-            values['cosmo_qty'] = rounded_cosmo
-            values['cosmo_sum'] = rounded_cosmo * cosmo_price
-        if clients > 0 and branch_setting.get('opz_pct') is not None:
-            values['opz_qty'] = round_half_up_int(clients * float(branch_setting['opz_pct']))
-        if extra_services_qty is not None:
-            values['extra_services_qty'] = round_half_up_int(float(extra_services_qty))
-        if extra_services_pct is not None:
-            values['extra_services_pct'] = float(extra_services_pct)
-        return values
-
-    if clients <= 0 or avg_check <= 0:
-        return {}
-
-    # No percent, no plan: a group the branch has not planned is "—", not a plan of zero.
-    group_pcts = branch_setting.get('group_pcts') or {}
-    group_qty = {
-        code: round_half_up_int(clients * float(group_pcts[code]))
-        for code in catalog.group_codes
-        if group_pcts.get(code) is not None
-    }
-    cosmo_qty = round_half_up_int(clients * float(branch_setting.get('cosmo_pct') or 0.0))
-    opz_qty = round_half_up_int(clients * float(branch_setting.get('opz_pct') or 0.0))
-    return {
-        'revenue': clients * avg_check,
-        'avg_check_total': avg_check,
-        'clients': round_half_up_int(clients),
-        **group_qty,
-        'cosmo_qty': cosmo_qty,
-        'cosmo_sum': cosmo_qty * cosmo_price,
-        'opz_qty': opz_qty,
-        **(
-            {'extra_services_qty': sum(group_qty[code] for code in catalog.extra_codes if code in group_qty)}
-            if any(code in group_qty for code in catalog.extra_codes)
-            else {}
-        ),
-    }
-
-
-def _branch_metric_values_from_staff(
-    staff_metric_rows: list[tuple[str, dict[str, float]]],
-    catalog: MetricCatalog,
-) -> dict[str, float]:
-    values: dict[str, float] = {}
-    for category, metrics in staff_metric_rows:
-        if category == 'barber':
-            for code in (
-                'revenue',
-                'clients',
-                *catalog.group_codes,
-                'cosmo_qty',
-                'cosmo_sum',
-                'opz_qty',
-                'extra_services_qty',
-            ):
-                if code in metrics:
-                    values[code] = values.get(code, 0.0) + float(metrics[code] or 0.0)
-        elif category == 'administrator' and REVIEWS_QTY_CODE in metrics:
-            values[REVIEWS_QTY_CODE] = values.get(REVIEWS_QTY_CODE, 0.0) + float(metrics[REVIEWS_QTY_CODE] or 0.0)
-    return derive_metric_values(values, include_zero_derived=False, prefer_explicit=False)
-
-
-def _metric_preview(metrics: dict[str, float], catalog: MetricCatalog) -> list[dict[str, Any]]:
-    cells = []
-    for metric in catalog.metrics:
-        value = metrics.get(metric['code'])
-        if value is None:
-            continue
-        cells.append({
-            'code': metric['code'],
-            'label': metric['label'],
-            'format': metric['format'],
-            **({'kpi_group': True} if metric.get('kpi_group') else {}),
-            'value': round_metric_value(value, metric['format']),
-        })
-    return cells
-
-
-def _calculate_plan_settings_metrics(
-    branches: list[dict[str, Any]],
-    staff_inputs: list[dict[str, Any]],
-    catalog: MetricCatalog,
-) -> tuple[dict[int, dict[str, float]], dict[int, dict[str, float]]]:
-    branch_settings = {int(branch['company_id']): branch for branch in branches}
-    staff_metrics: dict[int, dict[str, float]] = {}
-    staff_rows_by_company: dict[int, list[tuple[str, dict[str, float]]]] = {}
-    for item in staff_inputs:
-        company_id = int(item['company_id'])
-        staff_id = int(item['staff_id'])
-        values = _staff_metric_values_from_input(item, branch_settings.get(company_id, {}), catalog)
-        if not values:
-            continue
-        category = item.get('staff_category') if item.get('staff_category') in STAFF_CATEGORIES else 'barber'
-        staff_metrics[staff_id] = derive_metric_values(values, include_zero_derived=False)
-        staff_rows_by_company.setdefault(company_id, []).append((category, values))
-
-    branch_metrics = {
-        int(branch['company_id']): _branch_metric_values_from_staff(
-            staff_rows_by_company.get(int(branch['company_id']), []),
-            catalog,
-        )
-        for branch in branches
-    }
-    return branch_metrics, staff_metrics
-
-
-async def fetch_plan_settings(
-    db: AsyncSession,
-    month: str,
-    copy_from: Optional[str] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-) -> dict[str, Any]:
-    period_start, period_end = _plan_month_range(month)
-    source_start, source_end = _plan_month_range(copy_from) if copy_from else (period_start, period_end)
-    branches = await fetch_branches(db, allowed_company_ids, force_allowed=force_allowed)
-    # A branch that left the tenant has no plan to set for the months after it went; a month
-    # before it opened stays editable, like any value the `counted` flag marks as ignored.
-    branches = await branches_not_yet_left(db, branches, period_start)
-    company_ids = [int(branch['id']) for branch in branches]
-    branch_settings, staff_inputs, group_settings = await _plan_settings_snapshot(
-        db,
-        source_start,
-        source_end,
-        company_ids,
-    )
-    groups = [group for group in await tenant_groups(db, company_ids) if group.is_active]
-    catalog = await metric_catalog(db, company_ids)
-    tenant_by_company = dict(
-        (await db.execute(select(Company.id, Company.portal_account_id).where(Company.id.in_(company_ids)))).all()
-    ) if company_ids else {}
-    groups_by_company = {
-        company_id: [group for group in groups if group.portal_account_id == tenant_id]
-        for company_id, tenant_id in tenant_by_company.items()
-    }
-    # No period here: the payload below already keeps only staff of the branches that
-    # survived the cut above, and a period would disagree with it on months before opening.
-    staff_rows = await fetch_staff(
-        db,
-        allowed_company_ids=allowed_company_ids,
-        force_allowed=force_allowed,
-        include_staff_ids=list(staff_inputs),
-    )
-
-    payload_branches = [
-        _payload_branch_setting(
-            branch,
-            branch_settings.get(int(branch['id'])),
-            group_settings.get(int(branch['id']), {}),
-            groups_by_company.get(int(branch['id']), []),
-        )
-        for branch in branches
-    ]
-    payload_staff = [
-        _payload_staff_input(staff, staff_inputs.get(int(staff['id'])))
-        for staff in staff_rows
-        if (
-            any(int(branch['id']) == int(staff['company_id']) for branch in branches)
-            and (copy_from is None or staff.get('is_active', True))
-        )
-    ]
-    code_by_group_id = {str(group.id): group.code for group in groups}
-    calculation_branches = [
-        {
-            **branch,
-            **{
-                field: (
-                    float(branch[field]) / 100.0
-                    if branch.get(field) is not None
-                    else None
-                )
-                for field in PERCENT_SETTING_FIELDS
-            },
-            'group_pcts': {
-                code_by_group_id[group_id]: float(pct) / 100.0
-                for group_id, pct in branch['group_pcts'].items()
-                if pct is not None
-            },
-        }
-        for branch in payload_branches
-    ]
-    branch_metrics, staff_metrics = _calculate_plan_settings_metrics(
-        calculation_branches,
-        payload_staff,
-        catalog,
-    )
-    saved_at_candidates = [
-        value
-        for row in [*branch_settings.values(), *staff_inputs.values()]
-        if (value := getattr(row, 'updated_at', None)) is not None
-    ]
-    last_saved_at = max(saved_at_candidates).isoformat() if saved_at_candidates and not copy_from else None
-
-    return {
-        'month': _month_value(period_start),
-        'period': {'start': period_start.isoformat(), 'end': period_end.isoformat()},
-        'copy_from': _month_value(source_start) if copy_from else None,
-        'last_saved_at': last_saved_at,
-        'groups': [
-            {'id': group.id, 'code': group.code, 'title': group.title, 'counts_as_extra': group.counts_as_extra}
-            for group in groups
-        ],
-        'branches': [
-            {
-                **branch,
-                'preview': _metric_preview(branch_metrics.get(int(branch['company_id']), {}), catalog),
-            }
-            for branch in payload_branches
-        ],
-        'staff': [
-            {
-                **staff,
-                'preview': _metric_preview(staff_metrics.get(int(staff['staff_id']), {}), catalog),
-            }
-            for staff in payload_staff
-        ],
-    }
-
-
-def _normalize_plan_settings_payload(
-    month: str,
-    branches: list[dict[str, Any]],
-    staff: list[dict[str, Any]],
-) -> tuple[date, date, list[dict[str, Any]], list[dict[str, Any]]]:
-    period_start, period_end = _plan_month_range(month)
-    normalized_branches: list[dict[str, Any]] = []
-    seen_branches: set[int] = set()
-    for row in branches:
-        try:
-            company_id = int(row.get('company_id'))
-        except (TypeError, ValueError):
-            raise ValueError('company_id is required for every branch setting') from None
-        if company_id in seen_branches:
-            raise ValueError(f'duplicate branch setting for company {company_id}')
-        seen_branches.add(company_id)
-        values = {
-            field: _parse_setting_number(row.get(field), field, percent=field in PERCENT_SETTING_FIELDS)
-            for field in BRANCH_SETTING_FIELDS
-        }
-        raw_group_pcts = row.get('group_pcts') or {}
-        group_pcts: dict[int, float | None] = {}
-        for raw_id, raw_value in raw_group_pcts.items():
-            try:
-                group_id = int(raw_id)
-            except (TypeError, ValueError):
-                raise ValueError(f'group_pcts key must be a group id: {raw_id}') from None
-            if isinstance(raw_value, bool):
-                raise ValueError(f'group_pcts[{group_id}] must be a number')
-            group_pcts[group_id] = _parse_setting_number(raw_value, f'group_pcts[{group_id}]', percent=True)
-        normalized_branches.append({'company_id': company_id, 'group_pcts': group_pcts, **values})
-
-    normalized_staff: list[dict[str, Any]] = []
-    seen_staff: set[tuple[int, int]] = set()
-    for row in staff:
-        try:
-            company_id = int(row.get('company_id'))
-            staff_id = int(row.get('staff_id'))
-        except (TypeError, ValueError):
-            raise ValueError('company_id and staff_id are required for every staff input') from None
-        if (company_id, staff_id) in seen_staff:
-            raise ValueError(f'duplicate staff input for staff {staff_id}')
-        seen_staff.add((company_id, staff_id))
-        category = str(row.get('staff_category') or '').strip()
-        if category not in STAFF_CATEGORIES:
-            raise ValueError(f'invalid staff category for staff {staff_id}')
-        values = {
-            field: _parse_setting_number(row.get(field), field)
-            for field in STAFF_INPUT_FIELDS
-        }
-        if values.get('extra_services_pct') is not None and values['extra_services_pct'] > 100:
-            raise ValueError(f'extra_services_pct must be between 0 and 100 for staff {staff_id}')
-        if category == 'barber' and values.get('clients') and not values.get('avg_check_total'):
-            raise ValueError(f'avg_check_total is required for barber {staff_id} when clients is greater than zero')
-        normalized_staff.append({
-            'company_id': company_id,
-            'staff_id': staff_id,
-            'staff_category': category,
-            **values,
-        })
-    return period_start, period_end, normalized_branches, normalized_staff
-
-
-PLAN_SETTINGS_CONFLICT_DETAIL = 'Plan was changed by someone else; reload and try again'
-# First key of the two-int advisory lock form, a key space of its own next to the sync's single bigint lock.
-PLAN_SETTINGS_LOCK_NAMESPACE = 7301
-
-
-class PlanSettingsConflict(Exception):
-    """A concurrent save of the same month wrote rows this one was about to insert."""
-
-
-def _staff_keys(rows: list[dict[str, Any]]) -> set[tuple[int, int]]:
-    return {(int(row['company_id']), int(row['staff_id'])) for row in rows}
-
-
-def _submitted_group_pcts(row: dict[str, Any]) -> dict[int, float]:
-    return {group_id: pct for group_id, pct in row['group_pcts'].items() if pct is not None}
-
-
-def _saved_active_group_pcts(
-    row: dict[str, Any],
-    saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
-) -> dict[int, float]:
-    # Only the groups the editor listed: a group it never showed (created in another tab) is not an edit.
-    return {
-        group_id: pct
-        for group_id, (_, is_active, pct) in saved_group_settings.get(int(row['company_id']), {}).items()
-        if is_active and group_id in row['group_pcts']
-    }
-
-
-def _branch_row_has_values(row: dict[str, Any]) -> bool:
-    return _setting_has_values(row, BRANCH_SETTING_FIELDS) or bool(_submitted_group_pcts(row))
-
-
-def _detect_plan_edits(
-    normalized_branches: list[dict[str, Any]],
-    normalized_staff: list[dict[str, Any]],
-    *,
-    saved_branch_settings: dict[int, PlanBranchSetting],
-    saved_staff_inputs: dict[int, PlanStaffInput],
-    saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
-    replace_existing_plan: bool,
-    branch_ids: list[int],
-) -> tuple[set[int], set[tuple[int, int]]]:
-    """Branches and staff rows whose typed values differ from the stored month: their foreign plan rows are replaced.
-
-    A new row with nothing typed is not an edit. An edited staff row makes its branch edited too, and
-    `replace_existing_plan` makes everything submitted edited.
-
-    Returns:
-        `(edited_branch_ids, edited_staff_keys)`, the keys being `(company_id, staff_id)`.
-    """
-    edited_staff_keys: set[tuple[int, int]] = set()
-    for row in normalized_staff:
-        saved = saved_staff_inputs.get(int(row['staff_id']))
-        if saved is None:
-            edited = _setting_has_values(row, STAFF_INPUT_FIELDS)
-        else:
-            edited = row['staff_category'] != saved.staff_category or any(
-                row.get(field) != getattr(saved, field, None) for field in STAFF_INPUT_FIELDS
-            )
-        if edited:
-            edited_staff_keys.add((int(row['company_id']), int(row['staff_id'])))
-    if replace_existing_plan:
-        edited_staff_keys.update(_staff_keys(normalized_staff))
-
-    edited_branch_ids: set[int] = set()
-    for row in normalized_branches:
-        company_id = int(row['company_id'])
-        saved = saved_branch_settings.get(company_id)
-        if saved is None:
-            edited = _branch_row_has_values(row)
-        else:
-            edited = any(row.get(field) != getattr(saved, field, None) for field in BRANCH_SETTING_FIELDS)
-        if edited or _submitted_group_pcts(row) != _saved_active_group_pcts(row, saved_group_settings):
-            edited_branch_ids.add(company_id)
-    edited_branch_ids.update(company for company, _ in edited_staff_keys)
-    if replace_existing_plan:
-        edited_branch_ids.update(branch_ids)
-    return edited_branch_ids, edited_staff_keys
-
-
-def _fired_staff_carry_over(
-    saved_staff_inputs: dict[int, PlanStaffInput],
-    fired_by_staff: dict[int, bool],
-    submitted_keys: set[tuple[int, int]],
-) -> list[dict[str, Any]]:
-    """Stored inputs of fired staff the save was not given, in the shape of a submitted row.
-
-    A fired employee belongs to the months he worked in, so a save that no longer lists him must not drop his plan.
-    """
-    return [
-        {
-            'company_id': int(item.company_id),
-            'staff_id': int(item.staff_id),
-            'staff_category': item.staff_category,
-            **{field: getattr(item, field) for field in STAFF_INPUT_FIELDS},
-        }
-        for item in saved_staff_inputs.values()
-        if fired_by_staff.get(int(item.staff_id), False)
-        and (int(item.company_id), int(item.staff_id)) not in submitted_keys
-    ]
-
-
-def _plan_row_edited(
-    company_id: int,
-    staff_id: Optional[int],
-    edited_branch_ids: set[int],
-    edited_staff_keys: set[tuple[int, int]],
-) -> bool:
-    if staff_id is None:
-        return company_id in edited_branch_ids
-    return (company_id, staff_id) in edited_staff_keys
-
-
-def _generated_plan_rows(
-    *,
-    normalized_branches: list[dict[str, Any]],
-    normalized_staff: list[dict[str, Any]],
-    all_groups: list[TenantGroup],
-    group_by_id: dict[int, TenantGroup],
-    saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
-    legacy_plan_values: list[dict[str, Any]],
-    edited_branch_ids: set[int],
-    edited_staff_keys: set[tuple[int, int]],
-    replace_existing_plan: bool,
-    now: datetime,
-) -> list[dict[str, Any]]:
-    """`PlanMetric` fields (the period aside) a save writes: branch rows, staff rows, then the foreign rows it keeps.
-
-    A foreign row (not written by this editor) survives unless its branch or staff member was edited, or a row was
-    generated for the same key, so the generated rows come first. `replace_existing_plan` keeps no foreign rows.
-    The generated-key guard is a guard only: today an edited key has no foreign row left to collide with.
-    """
-    # Plan values are generated for every group, archived ones too (their saved percents stay), so that restoring
-    # a group finds its branch plan; reads only show the active groups.
-    generation_catalog = MetricCatalog(
-        list({group.code: (group.code, group.title, group.counts_as_extra) for group in reversed(all_groups)}.values())
-    )
-    calculation_branches = []
-    for row in normalized_branches:
-        company_id = int(row['company_id'])
-        pcts_by_code = {
-            group_by_id[group_id].code: pct for group_id, pct in _submitted_group_pcts(row).items()
-        }
-        for group_id, (code, is_active, pct) in saved_group_settings.get(company_id, {}).items():
-            if not is_active or group_id not in row['group_pcts']:
-                pcts_by_code[code] = pct
-        calculation_branches.append({**row, 'group_pcts': pcts_by_code})
-    branch_metric_values, staff_metric_values = _calculate_plan_settings_metrics(
-        calculation_branches, normalized_staff, generation_catalog
-    )
-    staff_rows = {int(row['staff_id']): row for row in normalized_staff}
-    entities = [(company_id, None, None, values) for company_id, values in branch_metric_values.items()]
-    entities += [
-        (int(staff_rows[staff_id]['company_id']), staff_id, staff_rows[staff_id]['staff_category'], values)
-        for staff_id, values in staff_metric_values.items()
-    ]
-
-    legacy_metric_keys = {(row['company_id'], row['staff_id'], row['metric_code']) for row in legacy_plan_values}
-    generated_metric_keys: set[tuple[int, int | None, str]] = set()
-    rows: list[dict[str, Any]] = []
-    for company_id, staff_id, staff_category, values in entities:
-        edited = _plan_row_edited(company_id, staff_id, edited_branch_ids, edited_staff_keys)
-        for metric_code, value in values.items():
-            key = (company_id, staff_id, metric_code)
-            if key in legacy_metric_keys and not edited:
-                continue
-            generated_metric_keys.add(key)
-            rows.append({
-                'company_id': company_id,
-                'staff_id': staff_id,
-                'staff_category': staff_category,
-                'metric_code': metric_code,
-                'value': value,
-                'source': PLAN_SETTINGS_SOURCE,
-                'updated_at': now,
-            })
-
-    if not replace_existing_plan:
-        for row in legacy_plan_values:
-            key = (row['company_id'], row['staff_id'], row['metric_code'])
-            if key not in generated_metric_keys and not _plan_row_edited(
-                row['company_id'], row['staff_id'], edited_branch_ids, edited_staff_keys
-            ):
-                rows.append(row)
-    return rows
-
-
-async def _validate_plan_branches(
-    db: AsyncSession,
-    period_start: date,
-    normalized_branches: list[dict[str, Any]],
-    branch_ids: list[int],
-    allowed_company_ids: Optional[list[int]],
-    force_allowed: bool,
-) -> tuple[list[TenantGroup], dict[int, TenantGroup]]:
-    """Refuse branches outside the scope, unknown ones, ones gone from the tenant, and a KPI group that is gone.
-
-    Returns:
-        Every group (archived too) of the branches' tenants, as a list and by id.
-    """
-    allowed = await _resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
-    if allowed is not None:
-        invalid = sorted(set(branch_ids) - set(allowed))
-        if invalid:
-            raise ValueError(f'company is not allowed: {invalid[0]}')
-
-    company_rows = (
-        await db.execute(select(Company.id, Company.portal_account_id).where(Company.id.in_(branch_ids)))
-    ).all()
-    existing_company_ids = {int(row.id) for row in company_rows}
-    missing_company_ids = sorted(set(branch_ids) - existing_company_ids)
-    if missing_company_ids:
-        raise ValueError(f'company does not exist: {missing_company_ids[0]}')
-    tenant_by_company = {int(row.id): row.portal_account_id for row in company_rows}
-    all_groups = await tenant_groups(db, branch_ids)
-    group_by_id = {group.id: group for group in all_groups}
-    for row in normalized_branches:
-        for group_id, pct in row['group_pcts'].items():
-            group = group_by_id.get(group_id)
-            if pct is None:
-                continue  # an empty cell asks for nothing, even of a group archived since the editor loaded
-            if group is None or not group.is_active or group.portal_account_id != tenant_by_company[row['company_id']]:
-                raise ValueError(PLAN_KPI_GROUP_GONE_DETAIL.format(group_id=group_id, company_id=row['company_id']))
-    # Same upper cut as the editor's own listing (`branches_not_yet_left`): a plan for months after the
-    # branch left the tenant could never be shown again.
-    windows = await fetch_reporting_windows(db, branch_ids)
-    for branch_id in branch_ids:
-        window = windows.get(branch_id)
-        if window is not None and window.left_before(period_start):
-            raise ValueError(f'company {branch_id} left the tenant before {period_start:%Y-%m}')
-    return all_groups, group_by_id
-
-
-async def _validate_plan_staff(
-    db: AsyncSession,
-    normalized_staff: list[dict[str, Any]],
-    saved_staff_inputs: dict[int, PlanStaffInput],
-    period_start: date,
-    period_end: date,
-) -> None:
-    """Refuse a staff row that is unrelated to the period, to its branch, or has a category the plan does not allow.
-
-    Runs after the fired staff of the stored month are carried over: they are checked by the same rule, and a month
-    holding one the rule refuses could never be saved again.
-    """
-    staff_ids = sorted({int(row['staff_id']) for row in normalized_staff})
-    if not staff_ids:
-        return
-    existing_category_by_staff = {int(item.staff_id): item.staff_category for item in saved_staff_inputs.values()}
-    staff_rows = (
-        await db.execute(
-            select(Staff.id, Staff.company_id, Staff.name, Staff.position, Staff.fired)
-            .where(
-                Staff.id.in_(staff_ids),
-                _period_relevant_staff_clause(period_start, period_end, period_start, period_end),
-            )
-        )
-    ).all()
-    valid_staff: dict[int, Any] = {int(row.id): row for row in staff_rows}
-    for row in normalized_staff:
-        staff_row = valid_staff.get(int(row['staff_id']))
-        if staff_row is None:
-            raise ValueError(f'staff does not exist or is unrelated to this period: {row["staff_id"]}')
-        if int(staff_row.company_id) != int(row['company_id']):
-            raise ValueError(f'staff {row["staff_id"]} does not belong to company {row["company_id"]}')
-        expected_category = _plan_staff_category(
-            staff_row.position,
-            existing_category_by_staff.get(int(row['staff_id'])),
-        )
-        if row['staff_category'] != expected_category:
-            raise ValueError(f'staff {row["staff_id"]} category must be {expected_category}')
-
-
-async def _foreign_plan_metrics(
-    db: AsyncSession,
-    period_start: date,
-    period_end: date,
-    branch_ids: list[int],
-) -> list[dict[str, Any]]:
-    """Plan rows of the month written by anything but this editor (the imported sheet), as plain dicts.
-
-    Dicts, read before the month's rows are deleted: ORM objects would expire with the delete.
-    """
-    rows = (
-        await db.execute(
-            select(PlanMetric).where(
-                PlanMetric.period_start == period_start,
-                PlanMetric.period_end == period_end,
-                PlanMetric.company_id.in_(branch_ids),
-                or_(
-                    PlanMetric.source.is_(None),
-                    PlanMetric.source != PLAN_SETTINGS_SOURCE,
-                ),
-            )
-        )
-    ).scalars().all()
-    return [
-        {
-            'company_id': int(row.company_id),
-            'staff_id': int(row.staff_id) if row.staff_id is not None else None,
-            'staff_category': row.staff_category,
-            'metric_code': row.metric_code,
-            'value': float(row.value),
-            'source': row.source,
-            'updated_at': row.updated_at,
-        }
-        for row in rows
-    ]
-
-
-async def save_plan_settings(
-    db: AsyncSession,
-    month: str,
-    branches: list[dict[str, Any]],
-    staff: list[dict[str, Any]],
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    replace_existing_plan: bool = False,
-    *,
-    actor_user_id: Optional[int],
-    portal_account_id: Optional[int],
-) -> dict[str, Any]:
-    period_start, period_end, normalized_branches, normalized_staff = _normalize_plan_settings_payload(
-        month, branches, staff
-    )
-    # Staff categories come from the plan, so anything cached from before this write is stale.
-    _drop_role_period_caches(db)
-    branch_ids = sorted({int(row['company_id']) for row in normalized_branches})
-    if not branch_ids:
-        raise ValueError('at least one branch setting is required')
-    staff_company_ids = sorted({int(row['company_id']) for row in normalized_staff})
-    unlisted_staff_company_ids = sorted(set(staff_company_ids) - set(branch_ids))
-    if unlisted_staff_company_ids:
-        raise ValueError(f'staff company is not included in branches: {unlisted_staff_company_ids[0]}')
-
-    all_groups, group_by_id = await _validate_plan_branches(
-        db, period_start, normalized_branches, branch_ids, allowed_company_ids, force_allowed
-    )
-
-    # Saving is delete-all + insert, so two saves of one month must queue up: the second would
-    # otherwise delete nothing and collide with the first one's rows on the unique indexes.
-    # Taken before the snapshot is read, so the second save plans on what the first one wrote.
-    if db.get_bind().dialect.name == 'postgresql':
-        month_key = period_start.year * 12 + period_start.month
-        await db.execute(select(func.pg_advisory_xact_lock(PLAN_SETTINGS_LOCK_NAMESPACE, month_key)))
-
-    saved_branch_settings, saved_staff_inputs, saved_group_settings = await _plan_settings_snapshot(
-        db,
-        period_start,
-        period_end,
-        branch_ids,
-    )
-    saved_staff_rows = (
-        await db.execute(
-            select(Staff.id, Staff.fired, Staff.position).where(Staff.id.in_(list(saved_staff_inputs)))
-        )
-    ).all()
-    # A fired mirror row is carried over like any fired employee below, but it is not staff and would be refused.
-    fired_by_staff = {
-        int(row.id): bool(row.fired) and row.position not in PORTAL_MIRROR_POSITIONS for row in saved_staff_rows
-    }
-    edited_branch_ids, edited_staff_keys = _detect_plan_edits(
-        normalized_branches,
-        normalized_staff,
-        saved_branch_settings=saved_branch_settings,
-        saved_staff_inputs=saved_staff_inputs,
-        saved_group_settings=saved_group_settings,
-        replace_existing_plan=replace_existing_plan,
-        branch_ids=branch_ids,
-    )
-    if not replace_existing_plan:
-        # After the edits are detected: a carried-over row is not something the save was asked to change.
-        normalized_staff.extend(
-            _fired_staff_carry_over(saved_staff_inputs, fired_by_staff, _staff_keys(normalized_staff))
-        )
-
-    await _validate_plan_staff(db, normalized_staff, saved_staff_inputs, period_start, period_end)
-    # Before the deletes below: afterwards there is nothing left to read.
-    legacy_plan_values = await _foreign_plan_metrics(db, period_start, period_end, branch_ids)
-    # factual_now(), not datetime.now(): updated_at feeds the newest-wins tie-break that
-    # decides a staff member's category (admin vs barber), and must use the same clock
-    # as the rest of the dashboard rather than the host's local time.
-    now = factual_now()
-    await db.execute(
-        delete(PlanBranchSetting).where(
-            PlanBranchSetting.period_start == period_start,
-            PlanBranchSetting.period_end == period_end,
-            PlanBranchSetting.company_id.in_(branch_ids),
-        )
-    )
-    active_group_ids = {group.id for group in all_groups if group.is_active}
-    for row in normalized_branches:
-        # Percents of archived groups and of groups the editor did not list stay (a stale tab never showed them).
-        replaced = active_group_ids & set(row['group_pcts'])
-        if replaced:
-            await db.execute(
-                delete(PlanBranchGroupSetting).where(
-                    PlanBranchGroupSetting.period_start == period_start,
-                    PlanBranchGroupSetting.period_end == period_end,
-                    PlanBranchGroupSetting.company_id == int(row['company_id']),
-                    PlanBranchGroupSetting.group_id.in_(replaced),
-                )
-            )
-    await db.execute(
-        delete(PlanStaffInput).where(
-            PlanStaffInput.period_start == period_start,
-            PlanStaffInput.period_end == period_end,
-            PlanStaffInput.company_id.in_(branch_ids),
-        )
-    )
-    await db.execute(
-        delete(PlanMetric).where(
-            PlanMetric.period_start == period_start,
-            PlanMetric.period_end == period_end,
-            PlanMetric.company_id.in_(branch_ids),
-        )
-    )
-
-    for row in normalized_branches:
-        if not _branch_row_has_values(row):
-            continue
-        for group_id, pct in _submitted_group_pcts(row).items():
-            db.add(
-                PlanBranchGroupSetting(
-                    period_start=period_start,
-                    period_end=period_end,
-                    company_id=row['company_id'],
-                    group_id=group_id,
-                    pct=pct,
-                    updated_at=now,
-                )
-            )
-        db.add(
-            PlanBranchSetting(
-                period_start=period_start,
-                period_end=period_end,
-                company_id=row['company_id'],
-                cosmo_pct=row.get('cosmo_pct'),
-                opz_pct=row.get('opz_pct'),
-                cosmo_price=row.get('cosmo_price'),
-                updated_at=now,
-            )
-        )
-
-    for row in normalized_staff:
-        db.add(
-            PlanStaffInput(
-                period_start=period_start,
-                period_end=period_end,
-                company_id=row['company_id'],
-                staff_id=row['staff_id'],
-                staff_category=row['staff_category'],
-                clients=row.get('clients'),
-                avg_check_total=row.get('avg_check_total'),
-                reviews_qty=row.get('reviews_qty'),
-                cosmo_qty=row.get('cosmo_qty'),
-                extra_services_qty=row.get('extra_services_qty'),
-                extra_services_pct=row.get('extra_services_pct'),
-                updated_at=now,
-            )
-        )
-
-    plan_rows = _generated_plan_rows(
-        normalized_branches=normalized_branches,
-        normalized_staff=normalized_staff,
-        all_groups=all_groups,
-        group_by_id=group_by_id,
-        saved_group_settings=saved_group_settings,
-        legacy_plan_values=legacy_plan_values,
-        edited_branch_ids=edited_branch_ids,
-        edited_staff_keys=edited_staff_keys,
-        replace_existing_plan=replace_existing_plan,
-        now=now,
-    )
-    for row in plan_rows:
-        db.add(PlanMetric(period_start=period_start, period_end=period_end, **row))
-
-    try:
-        await db.flush()
-    except IntegrityError:
-        await db.rollback()
-        raise PlanSettingsConflict(PLAN_SETTINGS_CONFLICT_DETAIL) from None
-
-    await log_portal_audit(
-        db,
-        actor_user_id=actor_user_id,
-        portal_account_id=portal_account_id,
-        action='plan_settings.updated',
-        target_type='plan_settings',
-        target_id=_month_value(period_start),
-        metadata={
-            'company_ids': branch_ids,
-            'edited_company_ids': sorted(edited_branch_ids),
-            'edited_staff': [[company, staff_id] for company, staff_id in sorted(edited_staff_keys)],
-            'replaced_existing_plan': replace_existing_plan,
-        },
-    )
-    await db.commit()
-    # Anything the save itself resolved between the first drop and the write is stale too.
-    _drop_role_period_caches(db)
-    return await fetch_plan_settings(
-        db,
-        _month_value(period_start),
-        allowed_company_ids=allowed_company_ids,
-        force_allowed=force_allowed,
-    )
-
-
-MANUAL_DAY_FORMAT = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-
-
-def _parse_manual_day(raw: Any) -> date:
-    """The editors' day: strictly `YYYY-MM-DD`, and never later than the branch's today.
-
-    `strptime` alone also takes `2026-1-5`, and the SPA sends one canonical form.
-    """
-    text = str(raw or '').strip()
-    try:
-        if not MANUAL_DAY_FORMAT.match(text):
-            raise ValueError
-        day = datetime.strptime(text, '%Y-%m-%d').date()
-    except ValueError:
-        raise ValueError('day must be in YYYY-MM-DD format') from None
-    if day > factual_branch_date():
-        raise ValueError('day is in the future')
-    if day < MIN_REPORT_DATE:
-        raise ValueError(f'day is before {MIN_REPORT_DATE}')
-    return day
-
-
-def _not_mirror_row_clause(staff_column: Any = ManualFactMetric.staff_id) -> Any:
-    return ~exists(select(1).where(Staff.id == staff_column, ~_counts_as_staff()))
-
-
-async def _stored_manual_facts(
-    db: AsyncSession,
-    day: date,
-    company_ids: list[int],
-    metric_code: str,
-) -> dict[tuple[int, int], list[ManualFactMetric]]:
-    """Rows stored for exactly this day, without the reporting-start cut.
-
-    The editor shows everything that is stored, including values the dashboard refuses to
-    count: a value nobody can see is also a value nobody can correct. The one exception is a value
-    left on a portal account's mirror row: those rows are not staff, so they are neither shown nor
-    writable (the reports ignore them too). Other days and legacy whole-month rows are not
-    returned: a save replaces what this returns, and must never touch them.
-    """
-    if not company_ids:
-        return {}
-    rows = (
-        await db.execute(
-            select(ManualFactMetric).where(
-                ManualFactMetric.period_start == day,
-                ManualFactMetric.period_end == day,
-                ManualFactMetric.company_id.in_(company_ids),
-                ManualFactMetric.metric_code == metric_code,
-                _not_mirror_row_clause(),
-            )
-        )
-    ).scalars().all()
-    out: dict[tuple[int, int], list[ManualFactMetric]] = {}
-    for item in rows:
-        out.setdefault((int(item.company_id), int(item.staff_id)), []).append(item)
-    return out
-
-
-async def _manual_month_values(
-    db: AsyncSession,
-    day: date,
-    company_ids: list[int],
-    metric_code: str,
-) -> tuple[dict[tuple[int, int], float], dict[tuple[int, int], float]]:
-    """Per (branch, staff): the sum of daily rows over the month of `day`, and the legacy whole-month value.
-
-    Legacy rows are those of the month that span more than one day. A legacy zero adds nothing and cannot
-    double count a daily value, so it is treated as absent: a key without a non-zero one is not in the second dict.
-    """
-    if not company_ids:
-        return {}, {}
-    month_start, month_end = _month_window(day, day)
-    rows = (
-        await db.execute(
-            select(
-                ManualFactMetric.company_id,
-                ManualFactMetric.staff_id,
-                ManualFactMetric.period_start,
-                ManualFactMetric.period_end,
-                ManualFactMetric.value,
-            ).where(
-                ManualFactMetric.period_start >= month_start,
-                ManualFactMetric.period_end <= month_end,
-                ManualFactMetric.company_id.in_(company_ids),
-                ManualFactMetric.metric_code == metric_code,
-                _not_mirror_row_clause(),
-            )
-        )
-    ).all()
-    daily: dict[tuple[int, int], float] = {}
-    legacy: dict[tuple[int, int], float] = {}
-    for row in rows:
-        key = (int(row.company_id), int(row.staff_id))
-        is_daily = coerce_date(row.period_start) == coerce_date(row.period_end)
-        if not is_daily and not row.value:
-            continue
-        target = daily if is_daily else legacy
-        target[key] = target.get(key, 0.0) + float(row.value or 0.0)
-    return daily, legacy
-
-
-async def current_month_administrator_keys(
-    db: AsyncSession,
-    staff_keys: Collection[tuple[int, int]],
-) -> frozenset[tuple[int, int]]:
-    """Of these `(company, staff)` rows, the ones that are administrators in the current month.
-
-    `/auth/me` asks it for both the manual-fact tabs and the by-day Yandex Pay tab on every focus: one answer per
-    request (the roles do not change under a read-only session).
-    """
-    owned = frozenset(staff_keys)
-    month_start, month_end = _plan_month_range(_month_value(factual_branch_date()))
-    cache: dict[Any, Any] = db.info.setdefault('current_month_administrator_keys', {})
-    cached = cache.get((month_start, owned))
-    if cached is not None:
-        return cached
-    admin_ids_by_company = await _admin_staff_ids_by_company(
-        db, month_start, month_end, sorted({company_id for company_id, _ in owned})
-    )
-    keys = frozenset(
-        key
-        for company_id, staff_ids in admin_ids_by_company.items()
-        for staff_id in staff_ids
-        if (key := (company_id, staff_id)) in owned
-    )
-    cache[(month_start, owned)] = keys
-    return keys
-
-
-async def manual_fact_entry_keys(
-    db: AsyncSession,
-    staff_keys: Collection[tuple[int, int]],
-) -> frozenset[tuple[int, int]]:
-    """Own rows the manual-fact editors would show for the current month.
-
-    Answers the single question the portal asks before drawing the tabs: has this staff
-    member anything to enter at all. A barber has not — both manual metrics are
-    administrator ones.
-    """
-    if not staff_keys:
-        return frozenset()
-    # One answer for both editors: a leftover value of either metric keeps the tabs open,
-    # and the tab that has nothing to show renders its own empty state.
-    owned = frozenset(staff_keys)
-    editable = set(await current_month_administrator_keys(db, owned))
-    # A value left behind by someone who stopped being an administrator keeps their tabs open.
-    # Deliberately unbounded by month and metric, unlike the `stored` lookup in
-    # `_write_manual_facts`: this one only answers whether there is anything to enter at all, and
-    # the widest answer can still only open a tab — which rows a month shows is decided again.
-    stored = (
-        await db.execute(
-            select(ManualFactMetric.company_id, ManualFactMetric.staff_id)
-            .where(
-                tuple_(ManualFactMetric.company_id, ManualFactMetric.staff_id).in_(sorted(owned)),
-                _not_mirror_row_clause(),
-            )
-            .distinct()
-        )
-    ).all()
-    editable |= {(int(row.company_id), int(row.staff_id)) for row in stored}
-    return owned & editable
-
-
-async def _attach_manual_fact_authors(
-    db: AsyncSession,
-    rows: list[dict[str, Any]],
-    portal_account_id: Optional[int],
-) -> None:
-    """Fill `updated_by_name` so the editor shows who entered the value last.
-
-    Names are read with their own SELECT instead of a join: manual facts live in the
-    tenant schema and portal users in `system`. `updated_by_user_id` is a bare integer with
-    no FK, so the tenant filter is what keeps a stale id from rendering a foreign name — hence
-    `portal_account_id` has no default anywhere on the way in: omitting it is a TypeError, not a
-    silently unscoped lookup. `None` is the API-key principal, which has no tenant to scope to.
-    """
-    user_ids = {int(row['updated_by']) for row in rows if row.get('updated_by') is not None}
-    names: dict[int, str] = {}
-    if user_ids:
-        stmt = select(PortalUser.id, PortalUser.full_name).where(PortalUser.id.in_(sorted(user_ids)))
-        if portal_account_id is not None:
-            # A platform admin editing a tenant holds no tenant of their own
-            # (`ck_portal_users_platform_admin_no_tenant`), so the filter has to admit them
-            # explicitly or their own save comes back unsigned.
-            stmt = stmt.where(
-                or_(
-                    PortalUser.portal_account_id == portal_account_id,
-                    and_(
-                        PortalUser.portal_account_id.is_(None),
-                        PortalUser.role == PLATFORM_ADMIN_ROLE,
-                    ),
-                )
-            )
-        names = {
-            int(user.id): (user.full_name or '').strip()
-            for user in (await db.execute(stmt)).all()
-        }
-    for row in rows:
-        author_id = row.get('updated_by')
-        # No email fallback: the editors are open to rank-and-file staff now.
-        row['updated_by_name'] = (names.get(int(author_id)) or None) if author_id is not None else None
-
-
-async def _fetch_manual_facts(
-    db: AsyncSession,
-    day: str,
-    metric_code: str,
-    company_id: Optional[int] = None,
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
-    *,
-    portal_account_id: Optional[int],
-) -> dict[str, Any]:
-    """Editor rows for one day; the month of that day supplies the roster and the month totals.
-
-    Plans are monthly, so who is an administrator is answered for the calendar month, not for
-    the day. `value` is the day's own stored value; `month_value` sums the daily rows of the
-    whole month; `legacy_month_value` is a whole-month row from before daily entry, and a row
-    that has one cannot be entered by day (`editable: false`).
-    """
-    target = _parse_manual_day(day)
-    month_start, month_end = _month_window(target, target)
-    branches = await fetch_branches(db, allowed_company_ids, force_allowed=force_allowed)
-    # A branch that left the tenant is not ours to enter facts for; a day before it opened
-    # still is, and its stored value keeps showing with `counted: false` so it can be fixed.
-    branches = await branches_not_yet_left(db, branches, target)
-    if company_id is not None:
-        branches = [branch for branch in branches if int(branch['id']) == company_id]
-    if allowed_staff_keys is not None:
-        # Resolving administrators of branches whose rows are discarded a few lines below is
-        # pure waste, and this path is now reachable by every employee, not only by admins.
-        owned_company_ids = {company for company, _ in allowed_staff_keys}
-        branches = [branch for branch in branches if int(branch['id']) in owned_company_ids]
-    company_ids = [int(branch['id']) for branch in branches]
-    empty_payload = {
-        'day': target.isoformat(),
-        'month': _month_value(month_start),
-        'period': {'start': target.isoformat(), 'end': target.isoformat()},
-        'metric_code': metric_code,
-        'total_value': 0.0,
-        'month_total_value': 0.0,
-        'rows': [],
-    }
-    if not company_ids:
-        return empty_payload
-
-    admin_ids_by_company = await _admin_staff_ids_by_company(db, month_start, month_end, company_ids)
-    stored = await _stored_manual_facts(db, target, company_ids, metric_code)
-    keys = {
-        (company, staff)
-        for company, staff_ids in admin_ids_by_company.items()
-        for staff in staff_ids
-    } | set(stored)
-    if staff_id is not None:
-        keys = {key for key in keys if staff_in(staff_id, key[1])}
-    if allowed_staff_keys is not None:
-        keys &= allowed_staff_keys
-    if not keys:
-        return empty_payload
-
-    month_daily, month_legacy = await _manual_month_values(db, target, company_ids, metric_code)
-    titles = {int(branch['id']): branch['title'] for branch in branches}
-    staff_info = {
-        int(row.id): row
-        for row in (
-            await db.execute(
-                select(Staff.id, Staff.name, Staff.position)
-                .where(Staff.id.in_(sorted({staff for _, staff in keys})))
-            )
-        ).all()
-    }
-
-    payload_rows = []
-    for company, staff in keys:
-        info = staff_info.get(staff)
-        if info is None:
-            continue
-        items = stored.get((company, staff), [])
-        latest = max(items, key=lambda item: item.updated_at, default=None)
-        legacy = month_legacy.get((company, staff))
-        payload_rows.append({
-            'company_id': company,
-            'company_title': titles.get(company),
-            'staff_id': staff,
-            'staff_name': info.name,
-            'position': info.position,
-            'is_active': staff in admin_ids_by_company.get(company, []),
-            # `None`, not `0`: the editor posts back every row it renders, so an empty cell
-            # returning a zero would read as an edit and take the author of every untouched
-            # row on the first save of the day. Nothing entered is not a value of zero.
-            'value': round_half_up_int(sum(float(item.value or 0.0) for item in items)) if items else None,
-            # What a whole-month Plan/fact counts for the person: the legacy value stands in for the days.
-            'month_value': round_half_up_int(month_daily.get((company, staff), 0.0) + (legacy or 0.0)),
-            'legacy_month_value': round_half_up_int(legacy) if legacy is not None else None,
-            'editable': legacy is None,
-            'updated_at': latest.updated_at.isoformat() if latest is not None else None,
-            'updated_by': latest.updated_by_user_id if latest is not None else None,
-        })
-    await _attach_manual_fact_authors(db, payload_rows, portal_account_id)
-    branch_position = {company: position for position, company in enumerate(company_ids)}
-    payload_rows.sort(
-        key=lambda row: (branch_position[row['company_id']], row['staff_name'] or '', row['staff_id'])
-    )
-    return {
-        **empty_payload,
-        'total_value': round_half_up_int(sum(float(row['value'] or 0.0) for row in payload_rows)),
-        'month_total_value': round_half_up_int(sum(row['month_value'] for row in payload_rows)),
-        'rows': payload_rows,
-    }
-
-
-async def fetch_manual_review_facts(
-    db: AsyncSession,
-    day: str,
-    company_id: Optional[int] = None,
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
-    *,
-    portal_account_id: Optional[int],
-) -> dict[str, Any]:
-    return await _fetch_manual_facts(
-        db,
-        day,
-        REVIEWS_QTY_CODE,
-        company_id,
-        staff_id,
-        allowed_company_ids=allowed_company_ids,
-        force_allowed=force_allowed,
-        allowed_staff_keys=allowed_staff_keys,
-        portal_account_id=portal_account_id,
-    )
-
-
-async def _admin_opz_current_values(
-    db: AsyncSession,
-    day: date,
-    company_ids: list[int],
-) -> dict[tuple[int, int], float]:
-    """Calculated OPZ of one day per administrator, taken from the Plan/fact distribution itself.
-
-    Same call chain as a single-branch Plan/fact over the window day..day, plan period included.
-    The whole staff set of the branch takes part even when the editor is filtered down to
-    one row: narrowing it earlier would hand the remaining administrators events that are
-    not theirs.
-    """
-    values: dict[tuple[int, int], float] = {}
-    for company_id in company_ids:
-        plan_start, plan_end = await _resolve_plan_period(db, day, day, [company_id])
-        totals = await _admin_opz_by_staff_for_period(db, day, day, plan_start, plan_end, company_id)
-        for staff_id, value in totals.items():
-            values[(int(company_id), int(staff_id))] = float(value)
-    return values
-
-
-async def _countable_manual_opz_keys(
-    db: AsyncSession,
-    day: date,
-    company_ids: list[int],
-) -> set[tuple[int, int]]:
-    """(branch, staff) pairs whose value for this day would reach the reports.
-
-    Answered from the roles and the reporting window alone, without looking at what is
-    stored: the editor has to warn before a value is typed, not after it is saved.
-    """
-    if not company_ids:
-        return set()
-    # Same cut as `reporting_window_clause(company_id, period_end)` applied to a daily row
-    # (its end is the day), in Python: the flag is answered before a row exists.
-    reporting_windows = await fetch_reporting_windows(db, company_ids)
-    role_periods = await _administrator_role_periods_by_company(db, day, day, company_ids)
-    keys: set[tuple[int, int]] = set()
-    for company_id, staff_periods in role_periods.items():
-        window = reporting_windows.get(int(company_id))
-        if window is not None and not window.covers(day):
-            continue
-        for staff_id, periods in staff_periods.items():
-            if any(period_start <= day <= period_end for period_start, period_end in periods):
-                keys.add((int(company_id), int(staff_id)))
-    return keys
-
-
-async def fetch_manual_opz_facts(
-    db: AsyncSession,
-    day: str,
-    company_id: Optional[int] = None,
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
-    *,
-    portal_account_id: Optional[int],
-) -> dict[str, Any]:
-    """Editor payload for additional OPZ of one day: calculated value, manual top-up and their sum."""
-    payload = await _fetch_manual_facts(
-        db,
-        day,
-        OPZ_QTY_CODE,
-        company_id,
-        staff_id,
-        allowed_company_ids=allowed_company_ids,
-        force_allowed=force_allowed,
-        allowed_staff_keys=allowed_staff_keys,
-        portal_account_id=portal_account_id,
-    )
-    target = _parse_manual_day(day)
-    company_ids = sorted({int(row['company_id']) for row in payload['rows']})
-    # Only the branches actually rendered: a staff filter or a branch without
-    # administrators must not drag the whole network through the distribution.
-    current_values = await _admin_opz_current_values(db, target, company_ids)
-    # A value only reaches the reports through the administrator months and the
-    # reporting window. The flag answers "would a value entered here count?", so the
-    # editor can say so before the value is typed, not after it is saved and dropped.
-    counted_keys = await _countable_manual_opz_keys(db, target, company_ids)
-    for row in payload['rows']:
-        key = (int(row['company_id']), int(row['staff_id']))
-        current = current_values.get(key, 0.0)
-        row['current_value'] = round_half_up_int(current)
-        counted = key in counted_keys
-        row['counted'] = counted
-        row['total_value'] = round_half_up_int(
-            current + (float(row['value'] or 0.0) if counted else 0.0)
-        )
-    counted_rows = [row for row in payload['rows'] if row['counted']]
-    payload['manual_total'] = round_half_up_int(
-        sum(float(row['value'] or 0.0) for row in counted_rows)
-    )
-    payload['current_total'] = round_half_up_int(
-        sum(float(row['current_value'] or 0.0) for row in payload['rows'])
-    )
-    # `total_value` keeps the meaning it has in the shared payload (the manual sum); the
-    # combined number this editor shows gets its own name.
-    payload['total_value'] = payload['manual_total']
-    payload['combined_total'] = round_half_up_int(
-        sum(float(row['total_value'] or 0.0) for row in payload['rows'])
-    )
-    return payload
-
-
-MANUAL_FACT_CONFLICT_DETAIL = 'Value was changed by someone else; reload and try again'
-
-# `(company_id, staff_id)` -> `(value, previous_value)` of one editor row.
-_ManualRows = dict[tuple[int, int], tuple[float | None, float | None]]
-
-
-class ManualFactConflict(Exception):
-    """The stored value differs from the one the editor was showing when the user edited it."""
-
-
-class ManualFactRowNotOpen(ValueError):
-    """The row exists but is not open for entry on the requested day.
-
-    Its own type because the editors are reachable by rank-and-file staff now: the detailed
-    reason belongs in the log, not in the sentence the SPA prints to whoever pressed Save.
-    """
-
-
-def _stored_manual_value(
-    stored: dict[tuple[int, int], list[ManualFactMetric]],
-    key: tuple[int, int],
-) -> float | None:
-    """What the editor currently shows for one row — `None` when nothing is stored."""
-    items = stored.get(key)
-    if not items:
-        return None
-    return round_half_up_int(sum(float(item.value or 0.0) for item in items))
-
-
-def _parse_manual_value(raw: Any, metric_code: str, staff_id: int) -> float | None:
-    """A posted cell as the editor shows it: `None` (nothing entered) or a whole count for the day."""
-    if raw in (None, ''):
-        return None
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        raise ValueError(f'invalid {metric_code} fact for staff {staff_id}') from None
-    if not math.isfinite(value):
-        raise ValueError(f'invalid {metric_code} fact for staff {staff_id}')
-    if value < 0:
-        raise ValueError(f'{metric_code} fact cannot be negative for staff {staff_id}')
-    if value > MAX_INPUT_VALUE:
-        raise ValueError(f'{metric_code} fact cannot exceed {MAX_INPUT_VALUE:.0f} for staff {staff_id}')
-    return round_half_up_int(value)
-
-
-def _parse_manual_items(
-    items: list[dict[str, Any]],
-    scoped_company_id: Optional[int],
-    staff_id: Optional[StaffSelection],
-    metric_code: str,
-) -> tuple[_ManualRows, set[tuple[int, int]]]:
-    """Posted rows keyed by `(company_id, staff_id)` as `(value, previous_value)`.
-
-    The second result holds the keys of rows that carry no `previous_value` field at all
-    (an editor that predates it), which is not the same as an explicit null.
-
-    Raises:
-        ValueError: a row without ids, outside the selected branch or staff, repeated, or with a bad number.
-    """
-    normalized_items: _ManualRows = {}
-    unversioned: set[tuple[int, int]] = set()
-    for item in items:
-        try:
-            item_company_id = int(item.get('company_id'))
-            item_staff_id = int(item.get('staff_id'))
-        except (TypeError, ValueError):
-            raise ValueError('company_id and staff_id are required for every row') from None
-        if scoped_company_id is not None and item_company_id != scoped_company_id:
-            raise ValueError(f'staff {item_staff_id} does not belong to selected company {scoped_company_id}')
-        if staff_id is not None and not staff_in(staff_id, item_staff_id):
-            raise ValueError(f'staff {item_staff_id} is not among the selected staff')
-        if (item_company_id, item_staff_id) in normalized_items:
-            raise ValueError(f'duplicate row for staff {item_staff_id} in company {item_company_id}')
-        normalized_items[(item_company_id, item_staff_id)] = (
-            _parse_manual_value(item.get('value'), metric_code, item_staff_id),
-            _parse_manual_value(item.get('previous_value'), metric_code, item_staff_id),
-        )
-        if 'previous_value' not in item:
-            unversioned.add((item_company_id, item_staff_id))
-    return normalized_items, unversioned
-
-
-def _select_changed_rows(
-    normalized_items: _ManualRows,
-    unversioned: set[tuple[int, int]],
-    stored: dict[tuple[int, int], list[ManualFactMetric]],
-) -> _ManualRows:
-    """The rows of a save that are real edits, as `(value, previous_value)`; the rest write nothing.
-
-    The editor posts every row it renders, not just the edited one. A row is an edit only when
-    its value differs from `previous_value` — what the last GET showed — and never because it
-    differs from what is stored now: that difference is someone else's save, and writing the
-    stale value back would silently undo it and re-sign the row to whoever pressed Save.
-    Comparison is on the rounded sum the editor shows. A legacy row whose raw value merely
-    rounds to the submitted one therefore keeps its raw value — resaving is not a
-    normalisation pass, and every value written since `0040` is already a whole month integer.
-
-    Raises:
-        ManualFactConflict: an edited row no longer holds what the editor showed for it. Nothing is
-            returned then: one stale row refuses the whole batch.
-    """
-    changed_items: _ManualRows = {}
-    for key, (value, previous) in normalized_items.items():
-        if value == previous:
-            # An editor that predates `previous_value` clears a cell with null, which here would
-            # read as "untouched" and drop the clear without a word.
-            if key in unversioned and _stored_manual_value(stored, key) is not None:
-                raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
-            continue
-        current = _stored_manual_value(stored, key)
-        # The same client posts the rows it did not touch with their stored value; that is no edit.
-        if key in unversioned and value == current:
-            continue
-        if current != previous:
-            raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
-        changed_items[key] = (value, previous)
-    return changed_items
-
-
-async def _assert_changed_rows_open(
-    db: AsyncSession,
-    target: date,
-    metric_code: str,
-    changed_items: _ManualRows,
-) -> None:
-    """Refuse an edit to a row that is closed for entry on `target` by its branch's window or a monthly value.
-
-    Raises:
-        ManualFactRowNotOpen: the branch left the tenant before `target`, or the row's month holds a legacy value.
-    """
-    # Same upper cut as the editor's own listing (`branches_not_yet_left`): days after a branch
-    # left the tenant are not ours to enter, and a value written there could never be shown again.
-    windows = await fetch_reporting_windows(db, sorted({company for company, _ in changed_items}))
-    for company, staff in sorted(changed_items):
-        window = windows.get(company)
-        if window is not None and window.left_before(target):
-            raise ManualFactRowNotOpen(f'company {company} left the tenant before {target.isoformat()}, staff {staff}')
-    # A whole-month value from before daily entry still covers this month: a day value next to it
-    # would be counted on top. The editor shows such a row as closed;
-    # an untouched one is ignored by `_select_changed_rows`.
-    changed_company_ids = sorted({company for company, _ in changed_items})
-    _, legacy_values = await _manual_month_values(db, target, changed_company_ids, metric_code)
-    for company, staff in sorted(changed_items):
-        if (company, staff) in legacy_values:
-            raise ManualFactRowNotOpen(
-                f'staff {staff} in company {company} holds a whole-month value for {target:%Y-%m}'
-            )
-
-
-async def _write_manual_facts(
-    db: AsyncSession,
-    day: str,
-    metric_code: str,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection],
-    items: list[dict[str, Any]],
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
-    *,
-    actor_user_id: Optional[int],
-    portal_account_id: Optional[int],
-) -> None:
-    """Write the changed rows of one day in one transaction, or refuse the whole batch.
-
-    Each row carries `previous_value`, the value the editor showed when it loaded; it is the
-    optimistic lock. Rows whose value equals it are not touched, so the author column keeps
-    meaning "who last changed this" even though the editor posts every row it renders.
-
-    Only rows of exactly this day are read and replaced; other days and legacy whole-month rows are
-    never touched. A row whose month still holds a legacy value cannot be edited by day (the two
-    would add up), and a branch whose reporting window ended before the day is closed.
-
-    Raises:
-        ValueError: invalid day, row or value (`ManualFactRowNotOpen` for a closed row).
-        ManualFactConflict: a row was changed by someone else since the editor loaded it.
-    """
-    target = _parse_manual_day(day)
-    month_start, _ = _month_window(target, target)
-    normalized_items, unversioned = _parse_manual_items(
-        items, int(company_id) if company_id is not None else None, staff_id, metric_code
-    )
-    if not normalized_items:
-        return
-
-    allowed = await _resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
-    item_company_ids = sorted({company for company, _ in normalized_items})
-    if allowed is not None:
-        invalid_company_ids = sorted(set(item_company_ids) - set(allowed))
-        if invalid_company_ids:
-            raise ValueError(f'company is not allowed: {invalid_company_ids[0]}')
-
-    month_end = _month_window(target, target)[1]
-    admin_ids_by_company = await _admin_staff_ids_by_company(
-        db, month_start, month_end, item_company_ids
-    )
-    stored = await _stored_manual_facts(db, target, item_company_ids, metric_code)
-    # Staff who already have a value that day stay editable even after they stop being administrators —
-    # otherwise their value would keep counting in the branch total with no way to clear it.
-    valid_staff_keys = {
-        (company, staff)
-        for company, staff_ids in admin_ids_by_company.items()
-        for staff in staff_ids
-    } | set(stored)
-    invalid_keys = sorted(set(normalized_items) - valid_staff_keys)
-    if any(normalized_items[key][1] is not None for key in invalid_keys):
-        # The editor showed a value for this row and it is gone: someone cleared it since.
-        # That is a stale editor to reload, not a row that was never open.
-        raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
-    # An untouched empty row writes nothing, so its being closed since the editor loaded
-    # (a staff member fired by the sync) must not refuse the rows that were actually edited.
-    invalid_keys = [key for key in invalid_keys if normalized_items[key][0] is not None]
-    if invalid_keys:
-        invalid_company_id, invalid_staff_id = invalid_keys[0]
-        raise ManualFactRowNotOpen(
-            f'staff {invalid_staff_id} is not an active administrator in company {invalid_company_id}'
-        )
-    # A staff member reporting for themselves may only touch their own rows; branch-level
-    # roles pass `None` and keep the whole branch.
-    if allowed_staff_keys is not None:
-        foreign_keys = sorted(set(normalized_items) - allowed_staff_keys)
-        if foreign_keys:
-            foreign_company_id, foreign_staff_id = foreign_keys[0]
-            raise ValueError(
-                f'staff {foreign_staff_id} in company {foreign_company_id} is not editable by this user'
-            )
-
-    changed_items = _select_changed_rows(normalized_items, unversioned, stored)
-    if not changed_items:
-        return
-
-    await _assert_changed_rows_open(db, target, metric_code, changed_items)
-
-    # Rewritten as delete + insert, not update, so the new value replaces whatever the day holds.
-    # Each deleted row is guarded by the exact value
-    # read above, so a concurrent save that slipped in after the read leaves the count short.
-    # Keys go in sorted order: two saves over the same rows then wait on each other in one
-    # direction only, where payload order (the editor's row order) could cross the waits into
-    # a PostgreSQL deadlock.
-    now = factual_now()
-    for (item_company_id, item_staff_id), (value, _) in sorted(changed_items.items()):
-        replaced = stored.get((item_company_id, item_staff_id), [])
-        if replaced:
-            result = await db.execute(
-                delete(ManualFactMetric)
-                .where(or_(*(
-                    and_(ManualFactMetric.id == item.id, ManualFactMetric.value == item.value)
-                    for item in sorted(replaced, key=lambda item: item.id)
-                )))
-            )
-            if result.rowcount != len(replaced):
-                await db.rollback()
-                raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
-        if value is None:
-            continue
-        db.add(
-            ManualFactMetric(
-                period_start=target,
-                period_end=target,
-                company_id=item_company_id,
-                staff_id=item_staff_id,
-                metric_code=metric_code,
-                value=value,
-                source='dashboard',
-                updated_at=now,
-                updated_by_user_id=actor_user_id,
-            )
-        )
-        try:
-            await db.flush()
-        except IntegrityError:
-            # Someone inserted the same (day, branch, staff) row between our read and our write.
-            await db.rollback()
-            raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL) from None
-
-    await log_portal_audit(
-        db,
-        actor_user_id=actor_user_id,
-        portal_account_id=portal_account_id,
-        action='manual_fact.updated',
-        target_type='manual_fact',
-        target_id=target.isoformat(),
-        metadata={
-            'metric_code': metric_code,
-            'day': target.isoformat(),
-            'company_ids': sorted({company for company, _ in changed_items}),
-            # Pairs, not bare staff ids: one save may span branches.
-            'rows': [[company, staff] for company, staff in sorted(changed_items)],
-            'cleared': [
-                [company, staff]
-                for (company, staff), (value, _) in sorted(changed_items.items())
-                if value is None
-            ],
-        },
-    )
-    await db.commit()
-
-
-async def save_manual_facts(
-    db: AsyncSession,
-    day: str,
-    metric_code: str,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection],
-    items: list[dict[str, Any]],
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    allowed_staff_keys: Optional[frozenset[tuple[int, int]]] = None,
-    *,
-    actor_user_id: Optional[int],
-    portal_account_id: Optional[int],
-) -> dict[str, Any]:
-    """Save one metric's editor rows and return the editor as the next GET would show it."""
-    await _write_manual_facts(
-        db,
-        day,
-        metric_code,
-        company_id,
-        staff_id,
-        items,
-        allowed_company_ids=allowed_company_ids,
-        force_allowed=force_allowed,
-        allowed_staff_keys=allowed_staff_keys,
-        actor_user_id=actor_user_id,
-        portal_account_id=portal_account_id,
-    )
-    fetch_editor = fetch_manual_opz_facts if metric_code == OPZ_QTY_CODE else fetch_manual_review_facts
-    return await fetch_editor(
-        db,
-        day,
-        int(company_id) if company_id is not None else None,
-        staff_id,
-        allowed_company_ids=allowed_company_ids,
-        force_allowed=force_allowed,
-        allowed_staff_keys=allowed_staff_keys,
-        portal_account_id=portal_account_id,
-    )
 
 
 async def _branch_row_and_diagnostics(
@@ -7099,9 +4091,9 @@ async def _branch_row_and_diagnostics(
         opz_override=float(len(branch_opz_events)),
         factual_at=factual_at,
     )
-    role_periods_by_company = await _administrator_role_periods_by_company(db, start, end, [branch_id])
-    legacy_manual_months = _countable_manual_months(start, end, factual_at)
-    branch_review_facts = await _manual_fact_values_for_role_periods(
+    role_periods_by_company = await administrator_role_periods_by_company(db, start, end, [branch_id])
+    legacy_manual_months = countable_manual_months(start, end, factual_at)
+    branch_review_facts = await manual_fact_values_for_role_periods(
         db,
         role_periods_by_company,
         REVIEWS_QTY_CODE,
@@ -7110,7 +4102,7 @@ async def _branch_row_and_diagnostics(
         legacy_manual_months,
     )
     branch_fact[REVIEWS_QTY_CODE] = branch_review_facts.get(branch_id, 0.0)
-    branch_manual_opz = await _manual_fact_values_for_role_periods(
+    branch_manual_opz = await manual_fact_values_for_role_periods(
         db,
         role_periods_by_company,
         OPZ_QTY_CODE,
@@ -7118,7 +4110,7 @@ async def _branch_row_and_diagnostics(
         end,
         legacy_manual_months,
     )
-    _apply_manual_opz(branch_fact, branch_manual_opz.get(branch_id, 0.0))
+    apply_manual_opz(branch_fact, branch_manual_opz.get(branch_id, 0.0))
     parent_group = {
         'company_id': branch_id,
         'title': branch['title'],
@@ -7261,7 +4253,7 @@ async def fetch_plan_fact(
         branches = [branch for branch in branches if branch['id'] == company_id]
 
     company_ids = [int(branch['id']) for branch in branches]
-    plan_start, plan_end = await _resolve_plan_period(db, start, end, company_ids)
+    plan_start, plan_end = await resolve_plan_period(db, start, end, company_ids)
     catalog = await metric_catalog(db, company_ids)
     plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids, catalog)
 
@@ -7290,7 +4282,7 @@ async def fetch_plan_fact(
 
         branch_id = company_ids[0]
         branch = branches[0]
-        branch_opz_events = await _opz_events(
+        branch_opz_events = await fetch_opz_events(
             db, start, end, branch_id, factual_at=factual_at
         )
         groups = await _staff_plan_groups_for_branch(
@@ -7368,7 +4360,7 @@ async def fetch_plan_fact(
     facts_by_company: dict[int, dict[str, float]] = {}
     opz_events_by_company: dict[int, list[OpzEvent]] = {}
     staff_groups_by_company: dict[int, list[dict[str, Any]]] = {}
-    await _company_timezone_names(db, company_ids)
+    await company_timezone_names(db, company_ids)
     # A group only has rows in the branches its members work in; the others would be computed to be thrown away.
     staff_company_ids = company_ids
     if staff_group:
@@ -7377,7 +4369,7 @@ async def fetch_plan_fact(
         )).scalars().all())
         staff_company_ids = [branch_id for branch_id in company_ids if branch_id in member_branches]
     for branch_id in staff_company_ids:
-        opz_events_by_company[branch_id] = await _opz_events(
+        opz_events_by_company[branch_id] = await fetch_opz_events(
             db, start, end, branch_id, factual_at=factual_at
         )
         if not staff_view:
@@ -7392,14 +4384,14 @@ async def fetch_plan_fact(
     # The level and staff views return staff rows only: branch facts and the administrator diagnostics are never shown.
     role_periods_by_company: dict[int, dict[int, list[tuple[date, date]]]] = {}
     if not staff_view:
-        role_periods_by_company = await _administrator_role_periods_by_company(
+        role_periods_by_company = await administrator_role_periods_by_company(
             db,
             start,
             end,
             company_ids,
         )
-        legacy_manual_months = _countable_manual_months(start, end, factual_at)
-        review_facts_by_company = await _manual_fact_values_for_role_periods(
+        legacy_manual_months = countable_manual_months(start, end, factual_at)
+        review_facts_by_company = await manual_fact_values_for_role_periods(
             db,
             role_periods_by_company,
             REVIEWS_QTY_CODE,
@@ -7407,7 +4399,7 @@ async def fetch_plan_fact(
             end,
             legacy_manual_months,
         )
-        manual_opz_by_company = await _manual_fact_values_for_role_periods(
+        manual_opz_by_company = await manual_fact_values_for_role_periods(
             db,
             role_periods_by_company,
             OPZ_QTY_CODE,
@@ -7418,7 +4410,7 @@ async def fetch_plan_fact(
     for branch_id in staff_company_ids:
         if not staff_view:
             facts_by_company[branch_id][REVIEWS_QTY_CODE] = review_facts_by_company.get(branch_id, 0.0)
-            _apply_manual_opz(facts_by_company[branch_id], manual_opz_by_company.get(branch_id, 0.0))
+            apply_manual_opz(facts_by_company[branch_id], manual_opz_by_company.get(branch_id, 0.0))
         staff_groups_by_company[branch_id] = await _staff_plan_groups_for_branch(
             db,
             start,
@@ -7540,122 +4532,3 @@ async def fetch_plan_fact(
     return payload
 
 
-def branch_order_by() -> tuple:
-    """ORDER BY keys of the one branch order every list uses.
-
-    The owner's `portal_branches.sort_order` comes first (branches without a choice go last), then the
-    opening date and id, which is also the whole order for a tenant that never set one. A correlated
-    subquery instead of a join: `Company` is already in the FROM of every caller, and `company_id` is
-    unique in `portal_branches`, so it yields at most one value.
-    """
-    chosen = (
-        select(PortalBranch.sort_order)
-        .where(PortalBranch.company_id == Company.id)
-        .correlate_except(PortalBranch)
-        .scalar_subquery()
-    )
-    return chosen.asc().nulls_last(), Company.reporting_start_date.asc().nulls_last(), Company.id.asc()
-
-
-async def branch_company_ids(db: AsyncSession) -> Optional[list[int]]:
-    """If portal_branches has rows, return allowed company ids; else None (all companies).
-
-    A failing lookup must propagate: two of this function's callers are POST paths that treat `None` as
-    "no restriction" and skip their own allow-check entirely, so swallowing an error would silently turn a
-    write-path authorization check off.
-    """
-    rows = await db.execute(select(PortalBranch.company_id).order_by(PortalBranch.id.asc()))
-    company_ids = [row[0] for row in rows.all()]
-    return company_ids or None
-
-
-async def _resolve_allowed_company_ids(
-    db: AsyncSession,
-    allowed_company_ids: Optional[list[int]],
-    force_allowed: bool,
-) -> Optional[list[int]]:
-    """Branches a caller may touch: `None` is unrestricted, and write paths skip their allow-check on it.
-
-    `force_allowed` (a portal principal) makes the given list final, even when empty. Without it an explicit list
-    stands, and no list falls back to the tenant-wide `portal_branches`.
-    """
-    if force_allowed:
-        return allowed_company_ids or []
-    if allowed_company_ids is not None:
-        return allowed_company_ids
-    return await branch_company_ids(db)
-
-
-async def fetch_tenant_branch_order(db: AsyncSession, portal_account_id: int) -> list[dict[str, Any]]:
-    """The tenant's branches in the effective order, with whether the owner fixed that order.
-
-    A branch that left the tenant is not listed: there is nothing to order, and its `portal_branches` row stays.
-    """
-    rows = (
-        await db.execute(
-            select(Company.id, Company.title, PortalBranch.sort_order)
-            .select_from(PortalBranch)
-            .join(Company, Company.id == PortalBranch.company_id)
-            .where(PortalBranch.portal_account_id == portal_account_id)
-            .order_by(*branch_order_by())
-        )
-    ).all()
-    branches = [{'id': row.id, 'title': row.title, 'sort_order': row.sort_order} for row in rows]
-    return await branches_not_yet_left(db, branches, factual_branch_date())
-
-
-async def save_branch_order(db: AsyncSession, portal_account_id: int, company_ids: list[int]) -> list[int]:
-    """Store the owner's branch order; an empty list drops it and restores the default order.
-
-    Raises:
-        ValueError: the list is not exactly the branches the tenant has not left, each once. A partial list
-            would leave the rest on the default order and interleave unpredictably with the chosen ones.
-            Branches that left get no position and sort last.
-    """
-    # FOR UPDATE: two owners saving at once queue up instead of interleaving into a mixed order. By id, so
-    # both lock the rows in the same sequence and cannot wait for each other crosswise.
-    branches = (
-        await db.execute(
-            select(PortalBranch)
-            .where(PortalBranch.portal_account_id == portal_account_id)
-            .order_by(PortalBranch.id)
-            .with_for_update()
-        )
-    ).scalars().all()
-    current = await branches_not_yet_left(
-        db, [{'id': branch.company_id} for branch in branches], factual_branch_date()
-    )
-    if company_ids and sorted(company_ids) != sorted(int(branch['id']) for branch in current):
-        raise ValueError('company_ids must list each branch the tenant has not left exactly once')
-    position = {company_id: index for index, company_id in enumerate(company_ids)}
-    for branch in branches:
-        branch.sort_order = position.get(branch.company_id)
-    return list(company_ids)
-
-
-async def fetch_branches(
-    db: AsyncSession,
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-) -> list[dict[str, Any]]:
-    allowed = await _resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
-    stmt = select(Company).order_by(*branch_order_by())
-    if allowed is not None:
-        stmt = stmt.where(Company.id.in_(allowed))
-    rows = (await db.execute(stmt)).scalars().all()
-    # Both dates are read-only here, but without them a trimmed branch looks identical to
-    # an untrimmed one and the cutoff is only visible in the database.
-    return [
-        {
-            'id': c.id,
-            'title': c.title,
-            'group_id': c.group_id,
-            'reporting_start_date': (
-                c.reporting_start_date.isoformat() if c.reporting_start_date else None
-            ),
-            'reporting_end_date': (
-                c.reporting_end_date.isoformat() if c.reporting_end_date else None
-            ),
-        }
-        for c in rows
-    ]

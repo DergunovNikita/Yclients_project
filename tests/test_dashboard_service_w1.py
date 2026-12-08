@@ -7,6 +7,8 @@ from sqlalchemy import insert, select
 
 import dashboard_routes
 import dashboard_service
+import manual_fact_editor
+import plan_settings
 from api import app
 from auth_scope import AccessContext
 from kpi_group_admin import save_service_management
@@ -163,7 +165,7 @@ async def test_plan_settings_refuse_a_month_after_the_branch_left(async_session)
     await _seed_departed_branch(async_session)
 
     async def save(month, branch_id):
-        return await dashboard_service.save_plan_settings(
+        return await plan_settings.save_plan_settings(
             async_session, month, [{'company_id': branch_id, 'cosmo_pct': 10}], [],
             allowed_company_ids=[1, 2], actor_user_id=None, portal_account_id=None,
         )
@@ -189,7 +191,7 @@ async def test_plan_settings_accept_a_month_the_branch_ended_in_or_on_the_first_
     (await async_session.get(Company, 2)).reporting_end_date = end
     await async_session.commit()
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session, month, [{'company_id': 2, 'cosmo_pct': 10}], [],
         allowed_company_ids=[1, 2], actor_user_id=None, portal_account_id=None,
     )
@@ -207,7 +209,7 @@ async def test_duplicate_plan_rows_are_a_validation_error_not_a_conflict(async_s
         ([{'company_id': 1, 'cosmo_pct': 10}], [staff_row, dict(staff_row)], 'duplicate staff input'),
     ):
         with pytest.raises(ValueError, match=message):
-            await dashboard_service.save_plan_settings(
+            await plan_settings.save_plan_settings(
                 async_session, '2025-01', branches, staff,
                 allowed_company_ids=[1], actor_user_id=None, portal_account_id=None,
             )
@@ -218,7 +220,7 @@ async def test_duplicate_manual_fact_rows_are_refused(async_session):
     await _seed_departed_branch(async_session)
 
     with pytest.raises(ValueError, match='duplicate row for staff 11'):
-        await dashboard_service.save_manual_facts(
+        await manual_fact_editor.save_manual_facts(
             async_session, '2025-01-15', 'reviews_qty', None, None,
             [
                 {'company_id': 1, 'staff_id': 11, 'value': 3, 'previous_value': None},

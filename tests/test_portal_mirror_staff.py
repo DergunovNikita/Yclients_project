@@ -5,6 +5,8 @@ import pytest
 from sqlalchemy import delete
 
 import dashboard_service
+import manual_fact_editor
+import plan_settings
 from models import (
     Appointment,
     Company,
@@ -130,21 +132,21 @@ async def test_mirror_row_is_not_in_the_editors_and_cannot_be_written(async_sess
     await _seed(async_session, mirror=True)
 
     for code, fetch in (
-        ('reviews_qty', dashboard_service.fetch_manual_review_facts),
-        ('opz_qty', dashboard_service.fetch_manual_opz_facts),
+        ('reviews_qty', manual_fact_editor.fetch_manual_review_facts),
+        ('opz_qty', manual_fact_editor.fetch_manual_opz_facts),
     ):
         editor = await fetch(async_session, '2025-03-15', company_id=1, portal_account_id=None)
         assert MIRROR_ID not in {row['staff_id'] for row in editor['rows']}
         assert ADMIN_ID in {row['staff_id'] for row in editor['rows']}
-        with pytest.raises(dashboard_service.ManualFactConflict):
+        with pytest.raises(manual_fact_editor.ManualFactConflict):
             # The stored value on the mirror is not shown, so a stale editor that still shows it is a conflict.
-            await dashboard_service.save_manual_facts(
+            await manual_fact_editor.save_manual_facts(
                 async_session, '2025-03-15', code, 1, None,
                 [{'company_id': 1, 'staff_id': MIRROR_ID, 'value': 9, 'previous_value': 5}],
                 actor_user_id=None, portal_account_id=None,
             )
-        with pytest.raises(dashboard_service.ManualFactRowNotOpen):
-            await dashboard_service.save_manual_facts(
+        with pytest.raises(manual_fact_editor.ManualFactRowNotOpen):
+            await manual_fact_editor.save_manual_facts(
                 async_session, '2025-03-15', code, 1, None,
                 [{'company_id': 1, 'staff_id': MIRROR_ID, 'value': 9, 'previous_value': None}],
                 actor_user_id=None, portal_account_id=None,
@@ -155,7 +157,7 @@ async def test_mirror_row_is_not_in_the_editors_and_cannot_be_written(async_sess
 async def test_mirror_row_is_not_in_plan_settings_or_the_staff_list(async_session):
     await _seed(async_session, mirror=True)
 
-    settings = await dashboard_service.fetch_plan_settings(async_session, '2025-03')
+    settings = await plan_settings.fetch_plan_settings(async_session, '2025-03')
     listed = await dashboard_service.fetch_staff(async_session, include_staff_ids=[MIRROR_ID])
 
     assert MIRROR_ID not in {row['staff_id'] for row in settings['staff']}
@@ -184,10 +186,10 @@ async def test_saving_the_plan_survives_a_fired_mirror_row_with_a_saved_plan_inp
     mirror = await async_session.get(Staff, MIRROR_ID)
     mirror.fired = 1
     await async_session.commit()
-    settings = await dashboard_service.fetch_plan_settings(async_session, '2025-03')
+    settings = await plan_settings.fetch_plan_settings(async_session, '2025-03')
     barber = next(row for row in settings['staff'] if row['staff_id'] == 1)
 
-    await dashboard_service.save_plan_settings(
+    await plan_settings.save_plan_settings(
         async_session,
         '2025-03',
         [{'company_id': 1, 'cosmo_pct': 10}],
