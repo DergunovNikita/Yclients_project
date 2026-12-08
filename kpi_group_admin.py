@@ -16,8 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_types import INT32_MAX, INT32_MIN
 from clock import utcnow
 from dashboard_service import (
-    _iso_datetime,
-    _service_display_category,
     branch_order_by,
     branch_window_overlap_clause,
     factual_branch_date,
@@ -100,6 +98,10 @@ async def _tenant_groups(db: AsyncSession, portal_account_id: int) -> list[KpiGr
             )
         ).scalars()
     )
+
+
+def _iso_datetime(value: Any) -> str | None:
+    return value.isoformat() if value is not None else None
 
 
 def _assert_title_free(title: str, others: list[KpiGroup]) -> None:
@@ -352,7 +354,7 @@ async def fetch_dashboard_services(
             'portal_account_id': int(row.portal_account_id) if row.portal_account_id is not None else None,
             'service_id': int(row.service_id),
             'title': row.title or '',
-            'category_title': _service_display_category(row.category_title, row.title),
+            'category_title': str(row.category_title or '').strip(),
             'kpi_group_id': int(row.group_id) if row.group_id is not None else None,
             'reviewed': row.member_service_id is not None,
             'updated_at': _iso_datetime(max(stamps)) if stamps else None,

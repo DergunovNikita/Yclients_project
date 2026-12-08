@@ -83,7 +83,6 @@ from plan_config import (
     MetricCatalog,
     metric_scope_for_category,
     is_visible_staff_plan,
-    normalize_plan_text,
     normalize_staff_category,
 )
 from kpi_groups import (
@@ -1961,32 +1960,6 @@ def _round_metric_value(value: Optional[float], fmt: str) -> Optional[float]:
     if fmt == 'number':
         return _round_half_up_int(v)
     return round(v, 2)
-
-
-def _iso_datetime(value: Any) -> str | None:
-    return value.isoformat() if value is not None else None
-
-
-def _service_display_category(category_title: Any, service_title: Any) -> str:
-    existing = str(category_title or '').strip()
-    if existing:
-        return existing
-    title = normalize_plan_text(service_title)
-    if not title:
-        return ''
-    if any(part in title for part in ('лиц', 'mask', 'volcano', 'mr. q', 'волкано')):
-        return 'УХОД ЗА ЛИЦОМ'
-    if any(part in title for part in ('голов', 'волос', 'пилинг', 'мыть', 'мойка')):
-        return 'УХОД ЗА ГОЛОВОЙ'
-    if any(part in title for part in ('бород', 'усы', 'усов')):
-        return 'БОРОДА'
-    if any(part in title for part in ('брить', 'брит', 'шейвер', 'shaver')):
-        return 'БРИТЬЕ'
-    if 'стриж' in title or 'окантов' in title:
-        return 'СТРИЖКА'
-    if any(part in title for part in ('воск', 'камуфляж', 'spa', 'спа')):
-        return 'Дополнительные услуги'
-    return ''
 
 
 def _completion_status(completion_pct: Optional[float]) -> str:

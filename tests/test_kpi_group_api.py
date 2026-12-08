@@ -152,6 +152,19 @@ async def test_an_unknown_group_filter_is_a_400(client, value):
 
 
 @pytest.mark.asyncio
+async def test_a_category_is_shown_as_stored_and_a_missing_one_is_not_guessed_from_the_title(client, seeded):
+    seeded.add_all([_service(1, 14, 'Волос и борода', ' Beard '), _service(1, 15, 'Лицо и голова', '')])
+    await seeded.commit()
+
+    data = await _listed(client, company_id=1, q='и')
+
+    by_service = {row['service_id']: row['category_title'] for row in data['rows']}
+    assert by_service[14] == 'Beard'
+    assert by_service[15] == ''
+    assert data['categories'] == sorted(set(data['categories'])) and '' not in data['categories']
+
+
+@pytest.mark.asyncio
 async def test_the_listing_row_carries_group_review_state_and_the_total(client):
     data = await _listed(client, company_id=1, kpi_group='unreviewed')
 
