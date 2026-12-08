@@ -743,7 +743,6 @@ class PortalUser(Base):
     # Bumped on password change or logout-all; embedded in every JWT as the `tv`
     # claim so token comparison invalidates every live access token at once.
     token_version = Column(Integer, nullable=False, default=0)
-    email_verification_sent_at = Column(DateTime)
     password_reset_sent_at = Column(DateTime)
     onboarding_completed_at = Column(DateTime)
 

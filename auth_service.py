@@ -303,7 +303,6 @@ async def _send_token_email(
 
 
 async def send_verification_email(db: AsyncSession, user: PortalUser) -> None:
-    user.email_verification_sent_at = utcnow()
     await _send_token_email(
         db,
         user,
