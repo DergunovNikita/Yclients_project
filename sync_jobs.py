@@ -15,7 +15,7 @@ from sync_parsing import serialize_dt
 # get_active_job reports it as the current one. Retention must never delete such a row, so the
 # set lives in one place instead of being spelled out at each use.
 ACTIVE_JOB_STATUSES = ('running', 'queued')
-_RETENTION_STATE_KEY = 'last_job_retention_at'
+_JOB_RETENTION_STATE_KEY = 'last_job_retention_at'
 
 
 class SyncJobService:
@@ -221,7 +221,7 @@ class SyncJobService:
         """
         return SyncControlService().run_if_due(
             db,
-            _RETENTION_STATE_KEY,
+            _JOB_RETENTION_STATE_KEY,
             interval_hours,
             now,
             lambda moment: self.purge_old_jobs(db, retention_days=retention_days, now=moment),

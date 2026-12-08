@@ -477,6 +477,8 @@ class _AuthResponse:
         ({'success': True, 'data': []}, False),
         ({'success': True}, False),
         ({'success': False, 'data': {'user_token': 'abc'}}, False),
+        # The ETL reads any truthy `success`; the analytics layer insists on `is True` (see its own test).
+        ({'success': 1, 'data': {'user_token': 'abc'}}, True),
         (['not', 'a', 'dict'], False),
     ],
 )

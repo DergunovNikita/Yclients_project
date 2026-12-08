@@ -2881,6 +2881,10 @@ def test_a_catalog_step_whose_commit_fails_rolls_back_and_reports_failure(monkey
 
 @pytest.mark.parametrize('step, model, key', CATALOG_STEPS)
 def test_a_catalog_step_with_an_empty_answer_declines_and_leaves_the_catalog_alone(capsys, step, model, key):
+    """An empty catalog answer is a refusal, not 'the branch has no rows': saved rows must survive it.
+
+    Catches the shared catalog skeleton deleting or overwriting the stored catalog on an empty (or failed) reply.
+    """
     class EmptyAPI:
         def __getattr__(self, name):
             return lambda *_args, **_kwargs: []
@@ -2919,6 +2923,10 @@ def test_a_catalog_step_whose_fetch_raises_lets_the_error_out_to_the_step_runner
 
 @pytest.mark.parametrize('step, model, key', CATALOG_STEPS)
 def test_a_catalog_step_saves_new_rows_and_updates_the_existing_ones(step, model, key):
+    """One skeleton serves all four catalogs: a new row is inserted and a stored row of the same branch is updated.
+
+    Catches the key column, the branch scoping or the field mapping of one catalog drifting from the shared code.
+    """
     with sqlite_session_with_system([Group.__table__, Company.__table__, model.__table__]) as db:
         db.add(Group(id=1, title='G'))
         db.add_all([Company(id=1, title='Salon', group_id=1), Company(id=2, title='Other', group_id=1)])
@@ -3406,6 +3414,10 @@ def test_payments_and_goods_sales_are_attributed_to_the_master_their_row_names(s
 # ---------- run_sync_step keywords ----------
 
 def test_run_sync_step_keeps_its_own_keywords_and_hands_every_other_one_to_the_step():
+    """Progress keywords stay with the runner and everything else reaches the step unchanged.
+
+    Catches a step losing its window arguments (or the runner swallowing them) after the signature became keyword-only.
+    """
     seen = {}
     events = []
 
@@ -3427,6 +3439,10 @@ def test_run_sync_step_keeps_its_own_keywords_and_hands_every_other_one_to_the_s
 
 
 def test_run_sync_step_names_the_step_by_its_title_unless_told_otherwise():
+    """Without an explicit key the result row is keyed by the step title.
+
+    Catches checkpoint and coverage decisions, which look steps up by key, missing a step that did not name one.
+    """
     results = []
     run_sync_step(results, 'Title', lambda: True)
 

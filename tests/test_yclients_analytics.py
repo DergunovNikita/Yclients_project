@@ -341,6 +341,7 @@ def test_retry_delay_follows_retry_after_within_the_cap():
     'reply',
     [
         {'success': False, 'data': {'user_token': 'token'}},
+        {'success': 1, 'data': {'user_token': 'token'}},
         {'success': True, 'data': {}},
         {'success': True, 'data': None},
         ['not', 'a', 'dict'],
