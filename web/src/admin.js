@@ -937,7 +937,7 @@ function filterInitialPasswords(rows, query) {
 
 function resendCell(row) {
   if (!invitesDeliverable()) return `<span class="admin-card__hint">${escapeHtml(t('admin.invitesUnavailableShort'))}</span>`;
-  return `<button type="button" class="btn btn--ghost btn--small" data-resend-invite="${escapeHtml(row.user_id)}">${t('admin.resendInvite')}</button>`;
+  return `<button type="button" class="btn btn--ghost btn--sm" data-resend-invite="${escapeHtml(row.user_id)}">${t('admin.resendInvite')}</button>`;
 }
 
 function renderInitialPasswordsTable() {
@@ -1034,9 +1034,9 @@ function renderYclientsCredentialsTable() {
         <td>${escapeHtml(branchTitles(credential.company_ids))}</td>
         <td>${escapeHtml(secretStatus || '—')}</td>
         <td class="admin-table__cell-actions">
-          <button type="button" class="btn btn--ghost btn--small" data-edit-yclients-credential="${credential.id}">${t('admin.edit')}</button>
-          <button type="button" class="btn btn--ghost btn--small" data-test-yclients-credential="${credential.id}">${t('admin.test')}</button>
-          <button type="button" class="btn btn--ghost btn--small" data-delete-yclients-credential="${credential.id}">${t('admin.delete')}</button>
+          <button type="button" class="btn btn--ghost btn--sm" data-edit-yclients-credential="${credential.id}">${t('admin.edit')}</button>
+          <button type="button" class="btn btn--ghost btn--sm" data-test-yclients-credential="${credential.id}">${t('admin.test')}</button>
+          <button type="button" class="btn btn--ghost btn--sm" data-delete-yclients-credential="${credential.id}">${t('admin.delete')}</button>
         </td>
       </tr>`;
         })
