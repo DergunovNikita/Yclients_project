@@ -16,7 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import Int32Id
 from auth_deps import forbid_demo, require_roles
-from auth_hierarchy import CREDENTIAL_ADMIN_ROLES
+from auth_hierarchy import CREDENTIAL_ADMIN_ROLES, PLATFORM_ADMIN_ROLE
+from auth_scope import (
+    PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL,
+    TENANT_ACCOUNT_REQUIRED_DETAIL,
+    require_known_portal_account,
+)
 from auth_service import load_portal_account_branch_ids
 from data_sources import (
     DATA_SOURCE_FAILED_DETAIL,
@@ -25,7 +30,7 @@ from data_sources import (
     normalize_source_type,
 )
 from database import get_async_db
-from models import PortalAccount, PortalUser, YClientsCredential
+from models import PortalUser, YClientsCredential
 from portal_audit import log_portal_audit
 from yclients_credentials import (
     CREDENTIAL_STORAGE_FAILED_DETAIL,
@@ -90,9 +95,9 @@ async def _load_credential(
     ).scalar_one_or_none()
     if credential is None:
         raise HTTPException(status_code=404, detail='YClients credentials not found')
-    if actor.role == 'platform_admin':
+    if actor.role == PLATFORM_ADMIN_ROLE:
         if active_portal_account_id is None:
-            raise HTTPException(status_code=400, detail='X-Portal-Account-Id is required')
+            raise HTTPException(status_code=400, detail=PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL)
         if credential.portal_account_id != active_portal_account_id:
             raise HTTPException(status_code=404, detail='YClients credentials not found')
     elif credential.portal_account_id != actor.portal_account_id:
@@ -101,12 +106,12 @@ async def _load_credential(
 
 
 def _credential_account_id(actor: PortalUser, requested: int | None = None) -> int:
-    if actor.role == 'platform_admin':
+    if actor.role == PLATFORM_ADMIN_ROLE:
         if requested is None:
             raise HTTPException(status_code=400, detail='portal_account_id is required')
         return requested
     if actor.portal_account_id is None:
-        raise HTTPException(status_code=403, detail='Tenant account is required')
+        raise HTTPException(status_code=403, detail=TENANT_ACCOUNT_REQUIRED_DETAIL)
     if requested is not None and requested != actor.portal_account_id:
         raise HTTPException(status_code=403, detail='Cannot manage credentials for another tenant')
     return actor.portal_account_id
@@ -118,10 +123,10 @@ async def _validated_credential_account_id(
     requested: int | None = None,
 ) -> int:
     portal_account_id = _credential_account_id(actor, requested)
-    if actor.role == 'platform_admin':
-        tenant = await db.get(PortalAccount, portal_account_id)
-        if tenant is None:
-            raise HTTPException(status_code=404, detail='Portal account not found')
+    if actor.role == PLATFORM_ADMIN_ROLE:
+        await require_known_portal_account(
+            db, portal_account_id, status_code=404, detail='Portal account not found'
+        )
     return portal_account_id
 
 
@@ -183,7 +188,7 @@ async def _raise_credential_failure(
 
 
 def _credential_failure_audit_tenant_id(actor: PortalUser) -> int | None:
-    if actor.role == 'platform_admin':
+    if actor.role == PLATFORM_ADMIN_ROLE:
         return None
     return actor.portal_account_id
 
@@ -262,7 +267,7 @@ async def admin_create_yclients_credentials(
     db: AsyncSession = Depends(get_async_db),
 ):
     source_type = normalize_source_type(body.source_type)
-    if actor.role == 'platform_admin' and body.portal_account_id is not None and x_portal_account_id is not None:
+    if actor.role == PLATFORM_ADMIN_ROLE and body.portal_account_id is not None and x_portal_account_id is not None:
         if body.portal_account_id != x_portal_account_id:
             raise HTTPException(status_code=400, detail='portal_account_id does not match X-Portal-Account-Id')
     portal_account_id = await _validated_credential_account_id(db, actor, x_portal_account_id or body.portal_account_id)
@@ -344,7 +349,7 @@ async def admin_update_yclients_credentials(
         normalize_source_type(body.source_type)
     credential = await _load_credential(db, credential_id, actor, x_portal_account_id)
     if body.portal_account_id is not None and body.portal_account_id != credential.portal_account_id:
-        if actor.role != 'platform_admin':
+        if actor.role != PLATFORM_ADMIN_ROLE:
             raise HTTPException(status_code=403, detail='Cannot move credentials between tenants')
         await _validated_credential_account_id(db, actor, body.portal_account_id)
         if body.company_ids is None:

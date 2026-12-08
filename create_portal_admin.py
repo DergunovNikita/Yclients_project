@@ -12,6 +12,7 @@ from clock import utcnow
 
 from sqlalchemy import select
 
+from auth_hierarchy import PLATFORM_ADMIN_ROLE
 from auth_service import PASSWORD_MAX_BYTES, hash_password, normalize_email
 from auth_sessions import replace_password_sync
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
@@ -60,7 +61,7 @@ def main() -> int:
                 email=email,
                 password_hash=hash_password(args.password),
                 full_name=args.full_name,
-                role='platform_admin',
+                role=PLATFORM_ADMIN_ROLE,
                 is_active=True,
                 email_verified_at=utcnow(),
                 created_at=utcnow(),
@@ -73,7 +74,7 @@ def main() -> int:
             print(f'platform_admin user id={user.id} exists, skipped')
         else:
             replace_password_sync(db, user, hash_password(args.password))
-            user.role = 'platform_admin'
+            user.role = PLATFORM_ADMIN_ROLE
             user.portal_account_id = None
             user.is_active = True
             user.email_verified_at = user.email_verified_at or utcnow()

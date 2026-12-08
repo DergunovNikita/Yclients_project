@@ -18,6 +18,7 @@ from sqlalchemy import and_, case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import dashboard_service
+from auth_hierarchy import PLATFORM_ADMIN_ROLE
 from auth_scope import AccessContext
 from dashboard_reports import REPORT_REGISTRY, REPORT_USAGE_ID
 from database import get_async_session_factory
@@ -40,7 +41,7 @@ WRITE_TIMEOUT_SECONDS = 5
 MAX_PENDING_WRITES = 50
 UNUSED_WINDOW_DAYS = 60
 # The platform operator opens tenants to support them; their clicks say nothing about how the tenant works.
-EXCLUDED_ROLES = ('platform_admin',)
+EXCLUDED_ROLES = (PLATFORM_ADMIN_ROLE,)
 
 _pending: set[asyncio.Task] = set()
 

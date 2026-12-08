@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import jwt
 from api_types import Int32Id
+from auth_hierarchy import PLATFORM_ADMIN_ROLE
 from auth_scope import AccessContext, BRANCH_SCOPE_ROLES
 from auth_service import (
     decode_access_token,
@@ -59,7 +60,7 @@ async def _user_from_token(
     if claim_tv != int(user.token_version or 0):
         raise HTTPException(status_code=401, detail='Session invalidated')
 
-    if user.role == 'platform_admin':
+    if user.role == PLATFORM_ADMIN_ROLE:
         active_account_id = x_portal_account_id
         if active_account_id is not None:
             branch_ids = await load_portal_account_branch_ids(db, active_account_id)

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import Int32Id
 from auth_deps import forbid_demo, get_current_user
+from auth_hierarchy import TENANT_OWNER_ROLE
 from database import get_async_db
 from data_sources import (
     SOURCE_YCLIENTS,
@@ -54,7 +55,7 @@ class OnboardingBranchesRequest(BaseModel):
 
 
 def _require_owner(user: PortalUser) -> None:
-    if user.role != 'owner':
+    if user.role != TENANT_OWNER_ROLE:
         raise HTTPException(status_code=403, detail='Onboarding is only available to owner accounts')
 
 

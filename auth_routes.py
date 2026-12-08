@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import Int32Id
 from auth_deps import forbid_demo, get_current_user, get_dashboard_access
+from auth_hierarchy import TENANT_OWNER_ROLE
 from auth_rate_limit import AUTH_RATE_LIMIT_ROUTES, demo_login_allowed, enforce_auth_rate_limit
 from auth_scope import (
     AccessContext,
@@ -168,7 +169,7 @@ async def register(body: RegisterRequest, request: Request, db: AsyncSession = D
         email=email,
         password_hash=await asyncio.to_thread(hash_password, body.password),
         full_name=body.full_name,
-        role='owner',
+        role=TENANT_OWNER_ROLE,
         is_active=True,
         email_verified_at=None if AUTH_EMAIL_VERIFY_REQUIRED else now,
         created_at=now,
@@ -261,7 +262,7 @@ async def demo_login(
             select(PortalUser)
             .where(
                 PortalUser.is_demo.is_(True),
-                PortalUser.role == 'owner',
+                PortalUser.role == TENANT_OWNER_ROLE,
                 PortalUser.is_active.is_(True),
             )
             .order_by(PortalUser.id.asc())

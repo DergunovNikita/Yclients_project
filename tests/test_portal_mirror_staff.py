@@ -11,8 +11,10 @@ from models import (
     Group,
     ManualFactMetric,
     PlanStaffInput,
+    PortalUser,
     Staff,
 )
+from portal_staff_sync import portal_user_syncs_to_staff
 
 NOW = datetime(2025, 12, 31, 12, 0)
 MARCH = (date(2025, 3, 1), date(2025, 3, 31))
@@ -196,3 +198,20 @@ async def test_saving_the_plan_survives_a_fired_mirror_row_with_a_saved_plan_inp
         actor_user_id=7,
         portal_account_id=3,
     )
+
+
+@pytest.mark.parametrize('role, active, expected', [
+    ('platform_admin', True, False),
+    ('owner', True, False),
+    ('branch_admin', True, True),
+    ('manager', True, True),
+    ('admin', True, True),
+    ('barber', True, True),
+    ('branch_admin', False, False),
+    ('barber', False, False),
+])
+def test_only_active_users_below_the_tenant_owner_get_a_mirror_row(role, active, expected):
+    """An owner or platform admin gets no mirror row; a regression would put the owner on the staff selector."""
+    user = PortalUser(email='x@example.com', role=role, is_active=active)
+
+    assert portal_user_syncs_to_staff(user) is expected

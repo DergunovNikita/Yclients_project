@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
 from models import SOURCE_PORTAL, PortalUser, PortalUserBranch, Staff, is_service_staff_name
 
 # Attempts to claim a synthetic staff id before giving up; a retry only follows a lost race.
@@ -14,7 +15,7 @@ STAFF_ID_ATTEMPTS = 3
 
 def portal_user_syncs_to_staff(user: PortalUser) -> bool:
     """Portal users with branch-scoped roles appear in dashboard «Работник»."""
-    return user.role not in {'platform_admin', 'owner'} and bool(user.is_active)
+    return user.role not in {PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE} and bool(user.is_active)
 
 
 def staff_display_name(user: PortalUser) -> str:

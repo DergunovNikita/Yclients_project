@@ -1011,3 +1011,79 @@ async def test_the_user_list_names_the_live_staff_row_of_a_user_with_several(aut
     assert listed.status_code == 200
     manager = next(row for row in listed.json()['data'] if row.get('is_portal_user') and row['id'] == 2)
     assert manager['staff_id'] == 9500
+
+
+OWN_ACCOUNT_HERE = 'Cannot manage your own account here'
+# Every route that changes one portal account: the checks run in one order and a refusal changes nothing.
+TARGET_USER_ROUTES = [
+    ('PATCH', '/auth/admin/users/{id}', {'full_name': 'Renamed'}, OWN_ACCOUNT_HERE),
+    ('DELETE', '/auth/admin/users/{id}', None, 'Cannot delete your own account'),
+    ('GET', '/auth/admin/users/{id}/staff-links', None, OWN_ACCOUNT_HERE),
+    ('POST', '/auth/admin/users/{id}/staff-links', {'staff_id': 1}, OWN_ACCOUNT_HERE),
+    ('DELETE', '/auth/admin/users/{id}/staff-links/1', None, OWN_ACCOUNT_HERE),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'path', 'body', 'own_account'), TARGET_USER_ROUTES)
+async def test_a_target_user_is_checked_in_the_same_order_on_every_route(
+    auth_db, monkeypatch, client, method, path, body, own_account
+):
+    """Missing, yourself, another tenant, then what the actor may do — and the answers of a refusal never differ.
+
+    Another tenant's account looks missing (404), or its ids could be probed; it is answered before the rank check,
+    so a branch admin gets no 403 that confirms a foreign owner exists. Yourself comes first of the rest: an owner who
+    has not onboarded has no tenant, and would read "another tenant" on their own row. The wording for yourself
+    differs by route and is shown to the user as is.
+    """
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
+    auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
+    auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
+    for user_id, role, account in ((70, 'manager', 2), (72, 'owner', 2), (71, 'owner', None)):
+        auth_db.add(
+            PortalUser(
+                id=user_id,
+                portal_account_id=account,
+                email=f'target{user_id}@example.com',
+                password_hash=hash_password('Target12345!'),
+                full_name=f'Target {user_id}',
+                role=role,
+                is_active=True,
+                email_verified_at=utcnow(),
+                created_at=utcnow(),
+            )
+        )
+    auth_db.add(PortalUserBranch(user_id=70, company_id=3))
+    await auth_db.commit()
+
+    async def users():
+        rows = (await auth_db.execute(select(PortalUser))).scalars()
+        return sorted((row.id, row.full_name, row.role, row.is_active) for row in rows)
+
+    before = await users()
+    owner, branch_admin, unonboarded_owner = (1, 'owner'), (3, 'branch_admin'), (71, 'owner')
+
+    async def answer(actor, target):
+        headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, *actor)}'}
+        response = await client.request(method, path.format(id=target), headers=headers, json=body)
+        return response.status_code, response.json()['detail']
+
+    answers = {
+        'missing': await answer(owner, 999999),
+        'yourself': await answer(owner, 1),
+        'yourself, no tenant': await answer(unonboarded_owner, 71),
+        'another tenant': await answer(owner, 70),
+        'another tenant, above the actor': await answer(branch_admin, 72),
+        'same tenant, above the actor': await answer(branch_admin, 1),
+    }
+
+    assert answers == {
+        'missing': (404, 'User not found'),
+        'yourself': (403, own_account),
+        'yourself, no tenant': (403, own_account),
+        'another tenant': (404, 'User not found'),
+        'another tenant, above the actor': (404, 'User not found'),
+        'same tenant, above the actor': (403, 'Cannot manage this user'),
+    }
+    assert await users() == before

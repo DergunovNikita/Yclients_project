@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from sqlalchemy import select
 
 import clock
+from auth_hierarchy import TENANT_OWNER_ROLE
 from auth_service import generate_bootstrap_password, hash_password, normalize_email
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from database import init_database
@@ -155,7 +156,7 @@ def ensure_demo_user(db, account_id: int) -> PortalUser:
             email=email,
             password_hash=hash_password(generate_bootstrap_password()),
             full_name='Demo',
-            role='owner',
+            role=TENANT_OWNER_ROLE,
             is_active=True,
             is_demo=True,
             portal_account_id=account_id,
@@ -168,7 +169,7 @@ def ensure_demo_user(db, account_id: int) -> PortalUser:
         if not user.is_demo:
             raise RuntimeError(f'Cannot reuse non-demo portal user as demo owner: {email}')
         user.portal_account_id = account_id
-        user.role = 'owner'
+        user.role = TENANT_OWNER_ROLE
         user.is_active = True
         user.is_demo = True
         user.email_verified_at = user.email_verified_at or now

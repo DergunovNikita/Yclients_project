@@ -12,6 +12,7 @@ from __future__ import annotations
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth_hierarchy import PLATFORM_ADMIN_ROLE
 from models import (
     KpiGroupService,
     PlanBranchGroupSetting,
@@ -29,7 +30,7 @@ async def tenant_has_business_users(db: AsyncSession, portal_account_id: int) ->
             select(PortalUser.id)
             .where(
                 PortalUser.portal_account_id == portal_account_id,
-                PortalUser.role != 'platform_admin',
+                PortalUser.role != PLATFORM_ADMIN_ROLE,
             )
             .limit(1)
         )

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
+
 
 REVIEWS_QTY_CODE = 'reviews_qty'
 OPZ_QTY_CODE = 'opz_qty'
@@ -73,8 +75,8 @@ AVERAGE_CHECK_REVENUE_FIELDS: frozenset[str] = frozenset({
 
 # Roles allowed to configure subordinate visibility always see every money metric.
 DEFAULT_ROLE_MONEY_CODES: dict[str, frozenset[str]] = {
-    'platform_admin': ALL_MONEY_CODES,
-    'owner': ALL_MONEY_CODES,
+    PLATFORM_ADMIN_ROLE: ALL_MONEY_CODES,
+    TENANT_OWNER_ROLE: ALL_MONEY_CODES,
     'branch_admin': ALL_MONEY_CODES,
     # Средний чек менеджеру нужен для разговора со сменой, выручка филиала — нет.
     'manager': frozenset({'avg_check'}),

@@ -6,13 +6,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
+from models import PortalAccount
 from plan_config import ALL_MONEY_CODES, PAYLOAD_MONEY_CODES, default_money_codes_for_role
 
 # Roles scoped to a whole branch rather than to one staff row. The complement is what
 # `AccessContext.staff_id` / `staff_keys` are resolved for, so this decides the manual-fact
 # editors (who may enter which rows), the branch payments and the branch totals of Plan/fact.
-BRANCH_SCOPE_ROLES = ('platform_admin', 'owner', 'branch_admin', 'manager')
+BRANCH_SCOPE_ROLES = (PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE, 'branch_admin', 'manager')
 
 # Roles that are not clamped to their own staff row when reading the dashboard: the branch roles
 # and the administrator, who reads every colleague of their branches (money stays per metric).
@@ -31,7 +34,7 @@ class AccessContext:
     staff_id: int | None
     is_platform_admin: bool
     full_access: bool
-    company_ids: list[int] | None  # None = all branches; [] = none
+    company_ids: list[int] | None  # None = all branches (the API key only: `from_user` turns None into []); [] = none
     money_metrics: frozenset[str] = ALL_MONEY_CODES  # visible money metric codes
     staff_keys: tuple[tuple[int, int], ...] = ()  # (company_id, staff_id) rows the user owns
     is_demo: bool = False  # the shared read-only demo account
@@ -61,7 +64,7 @@ class AccessContext:
         staff_keys: tuple[tuple[int, int], ...] = (),
         is_demo: bool = False,
     ) -> AccessContext:
-        is_platform_admin = role == 'platform_admin'
+        is_platform_admin = role == PLATFORM_ADMIN_ROLE
         if money_metrics is None:
             money_metrics = default_money_codes_for_role(role)
         return cls(
@@ -248,7 +251,7 @@ def can_view_report_usage(ctx: AccessContext) -> bool:
     Platform operators only: tenant owners do not see it. The global API key is not a person
     and has no tenant, so it never qualifies.
     """
-    return not ctx.full_access and ctx.role == 'platform_admin'
+    return not ctx.full_access and ctx.role == PLATFORM_ADMIN_ROLE
 
 
 FINANCIALS_DENIED_DETAIL = 'Financial metrics are not allowed for this role'
@@ -262,6 +265,22 @@ def require_financial_access(ctx: AccessContext) -> None:
         raise HTTPException(status_code=403, detail=FINANCIALS_DENIED_DETAIL)
 
 
+PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL = 'X-Portal-Account-Id is required'
+TENANT_ACCOUNT_REQUIRED_DETAIL = 'Tenant account is required'
+
+
+async def require_known_portal_account(
+    db: AsyncSession, portal_account_id: int, *, status_code: int, detail: str
+) -> None:
+    """Refuse a tenant id (from a header or a body) that names no portal account.
+
+    The status and text are the caller's: the admin routes, the credential routes and the dashboard settings
+    routes answer a missing or unknown tenant differently on purpose, and the SPA prints `detail` as is.
+    """
+    if await db.get(PortalAccount, portal_account_id) is None:
+        raise HTTPException(status_code=status_code, detail=detail)
+
+
 def require_tenant_context(ctx: AccessContext, *, allow_full_access: bool = False) -> int | None:
     """Return active tenant id for tenant-scoped endpoints."""
     if ctx.full_access:
@@ -269,9 +288,9 @@ def require_tenant_context(ctx: AccessContext, *, allow_full_access: bool = Fals
             return None
         raise HTTPException(status_code=400, detail='Tenant scope is required')
     if ctx.is_platform_admin and ctx.portal_account_id is None:
-        raise HTTPException(status_code=400, detail='X-Portal-Account-Id is required')
+        raise HTTPException(status_code=400, detail=PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL)
     if ctx.portal_account_id is None:
-        raise HTTPException(status_code=403, detail='Tenant account is required')
+        raise HTTPException(status_code=403, detail=TENANT_ACCOUNT_REQUIRED_DETAIL)
     return ctx.portal_account_id
 
 

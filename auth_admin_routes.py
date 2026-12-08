@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_types import Int32Id
 from auth_deps import forbid_demo, require_roles
 from auth_hierarchy import (
+    PLATFORM_ADMIN_ROLE,
+    TENANT_OWNER_ROLE,
     USER_ADMIN_ROLES,
     assignable_roles,
     assert_can_assign_role,
@@ -25,7 +27,7 @@ from auth_hierarchy import (
     validate_company_ids_for_role,
 )
 from auth_routes import NewPassword, _unique_conflict, _user_payload
-from auth_scope import BRANCH_SCOPE_ROLES
+from auth_scope import PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL, require_known_portal_account
 from auth_service import (
     TOKEN_PURPOSE_RESET,
     email_is_deliverable,
@@ -42,7 +44,16 @@ from auth_service import (
 from auth_sessions import bump_user_token_version, revoke_user_sessions
 from clock import utcnow
 from database import get_async_db
-from models import Company, PortalAccount, PortalBranch, PortalUser, PortalUserBranch, Staff, is_service_staff_name
+from models import (
+    PORTAL_MIRROR_POSITIONS,
+    Company,
+    PortalAccount,
+    PortalBranch,
+    PortalUser,
+    PortalUserBranch,
+    Staff,
+    is_service_staff_name,
+)
 from portal_account_provision import (
     ProvisionConflict,
     provision_all_unlinked_staff,
@@ -77,6 +88,8 @@ router = APIRouter()
 router.include_router(credential_router)
 
 CompanyIds = Annotated[list[Int32Id], Field(max_length=200)]
+UNKNOWN_PORTAL_ACCOUNT_DETAIL = 'Unknown portal_account_id'
+OWN_ACCOUNT_DETAIL = 'Cannot manage your own account here'
 
 
 class AdminStaffCreateAccountRequest(BaseModel):
@@ -164,13 +177,13 @@ async def _active_admin_portal_account_id(
     actor: PortalUser,
     x_portal_account_id: int | None,
 ) -> int | None:
-    if actor.role != 'platform_admin':
+    if actor.role != PLATFORM_ADMIN_ROLE:
         return actor.portal_account_id
     if x_portal_account_id is None:
-        raise HTTPException(status_code=400, detail='X-Portal-Account-Id is required')
-    account = await db.get(PortalAccount, x_portal_account_id)
-    if account is None:
-        raise HTTPException(status_code=400, detail='Unknown portal_account_id')
+        raise HTTPException(status_code=400, detail=PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL)
+    await require_known_portal_account(
+        db, x_portal_account_id, status_code=400, detail=UNKNOWN_PORTAL_ACCOUNT_DETAIL
+    )
     return int(x_portal_account_id)
 
 
@@ -179,7 +192,7 @@ async def _active_admin_branch_ids(
     actor: PortalUser,
     x_portal_account_id: int | None,
 ) -> list[int]:
-    if actor.role == 'platform_admin':
+    if actor.role == PLATFORM_ADMIN_ROLE:
         portal_account_id = await _active_admin_portal_account_id(db, actor, x_portal_account_id)
         return await load_portal_account_branch_ids(db, portal_account_id)
     return await load_user_access_branch_ids(db, actor)
@@ -187,9 +200,33 @@ async def _active_admin_branch_ids(
 
 def _same_tenant(actor: PortalUser, target: PortalUser) -> bool:
     """A platform_admin reaches every tenant, others only their own."""
-    if actor.role == 'platform_admin':
+    if actor.role == PLATFORM_ADMIN_ROLE:
         return True
     return actor.portal_account_id is not None and actor.portal_account_id == target.portal_account_id
+
+
+async def _load_manageable_user(
+    db: AsyncSession, actor: PortalUser, user_id: int, *, self_detail: str
+) -> tuple[PortalUser, list[int], list[int]]:
+    """The account an admin changes, with the branches of the actor and of that account.
+
+    The checks run in one order on every route: missing, yourself, another tenant, then what the actor may do to
+    this account. Another tenant's account answers 404 exactly like a missing one (otherwise ids could be probed),
+    and before the rank check, so a refusal never confirms that a foreign account exists. Yourself comes before the
+    tenant: an owner who has not onboarded has no tenant and would read "another tenant" on their own row.
+    `self_detail` is the route's own wording of the refusal; the SPA prints it as is.
+    """
+    user = (await db.execute(select(PortalUser).where(PortalUser.id == user_id))).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=404, detail='User not found')
+    if user.id == actor.id:
+        raise HTTPException(status_code=403, detail=self_detail)
+    if not _same_tenant(actor, user):
+        raise HTTPException(status_code=404, detail='User not found')
+    actor_branch_ids = await load_user_access_branch_ids(db, actor)
+    user_branch_ids = await load_user_access_branch_ids(db, user)
+    assert_can_manage_user(actor.role, actor_branch_ids, user.role, user_branch_ids)
+    return user, actor_branch_ids, user_branch_ids
 
 
 async def _tenant_scoped_users(
@@ -254,7 +291,7 @@ async def admin_meta(
             'can_manage_users': True,
             'assignable_roles': assignable_roles(actor.role),
             'portal_account_id': actor.portal_account_id,
-            'company_ids': None if actor.role == 'platform_admin' else branch_ids,
+            'company_ids': None if actor.role == PLATFORM_ADMIN_ROLE else branch_ids,
             'invites_deliverable': email_is_deliverable(),
         },
     }
@@ -262,7 +299,7 @@ async def admin_meta(
 
 @router.get('/portal-accounts')
 async def admin_list_portal_accounts(
-    _actor: PortalUser = Depends(require_roles('platform_admin')),
+    _actor: PortalUser = Depends(require_roles(PLATFORM_ADMIN_ROLE)),
     db: AsyncSession = Depends(get_async_db),
 ):
     rows = (
@@ -329,8 +366,10 @@ async def _load_staff_links(
 async def _load_access_branch_ids_by_user(db: AsyncSession, users: list[PortalUser]) -> dict[int, list[int]]:
     """`load_user_access_branch_ids` for a whole list: one query per kind of role, not one per user."""
     result: dict[int, list[int]] = {user.id: [] for user in users}
-    owner_tenants = {user.portal_account_id for user in users if user.role == 'owner' and user.portal_account_id}
-    scoped_ids = [user.id for user in users if user.role not in ('owner', 'platform_admin')]
+    owner_tenants = {
+        user.portal_account_id for user in users if user.role == TENANT_OWNER_ROLE and user.portal_account_id
+    }
+    scoped_ids = [user.id for user in users if user.role not in (TENANT_OWNER_ROLE, PLATFORM_ADMIN_ROLE)]
     tenant_branches: dict[int, list[int]] = {tenant: [] for tenant in owner_tenants}
     if owner_tenants:
         rows = await db.execute(
@@ -349,7 +388,7 @@ async def _load_access_branch_ids_by_user(db: AsyncSession, users: list[PortalUs
         for user_id, company_id in rows.all():
             result[user_id].append(company_id)
     for user in users:
-        if user.role == 'owner':
+        if user.role == TENANT_OWNER_ROLE:
             result[user.id] = list(tenant_branches.get(user.portal_account_id, []))
     return result
 
@@ -413,7 +452,7 @@ async def admin_create_user(
 ):
     actor_branch_ids = await load_user_access_branch_ids(db, actor)
     assert_can_assign_role(actor.role, body.role)
-    if body.role not in BRANCH_SCOPE_ROLES:
+    if body.role not in PORTAL_MIRROR_POSITIONS:
         # A personal role sees only its own staff row; made here it would get an empty mirror row and read zeros.
         raise HTTPException(
             status_code=400, detail='Barber and administrator accounts are created from a YClients staff member'
@@ -424,27 +463,18 @@ async def admin_create_user(
     validate_company_ids_for_role(actor.role, actor_branch_ids, body.role, body.company_ids)
 
     portal_account_id = actor.portal_account_id
-    if actor.role == 'platform_admin':
-        if body.role == 'owner':
-            if body.portal_account_id is not None:
-                account = await db.get(PortalAccount, body.portal_account_id)
-                if account is None:
-                    raise HTTPException(status_code=400, detail='Unknown portal_account_id')
-                portal_account_id = account.id
-            else:
-                account = PortalAccount(
-                    label=(body.full_name or body.email).strip(),
-                    created_at=utcnow(),
-                )
-                db.add(account)
-                await db.flush()
-                portal_account_id = account.id
-        elif body.role == 'platform_admin':
+    if actor.role == PLATFORM_ADMIN_ROLE:
+        if body.role == PLATFORM_ADMIN_ROLE:
             portal_account_id = None
         elif body.portal_account_id is not None:
-            account = await db.get(PortalAccount, body.portal_account_id)
-            if account is None:
-                raise HTTPException(status_code=400, detail='Unknown portal_account_id')
+            await require_known_portal_account(
+                db, body.portal_account_id, status_code=400, detail=UNKNOWN_PORTAL_ACCOUNT_DETAIL
+            )
+            portal_account_id = body.portal_account_id
+        elif body.role == TENANT_OWNER_ROLE:
+            account = PortalAccount(label=(body.full_name or body.email).strip(), created_at=utcnow())
+            db.add(account)
+            await db.flush()
             portal_account_id = account.id
         else:
             raise HTTPException(status_code=400, detail='portal_account_id is required for tenant users')
@@ -499,26 +529,16 @@ async def admin_update_user(
     actor: PortalUser = Depends(require_roles(*USER_ADMIN_ROLES)),
     db: AsyncSession = Depends(get_async_db),
 ):
-    user = (await db.execute(select(PortalUser).where(PortalUser.id == user_id))).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail='User not found')
-    if user.id == actor.id:
-        raise HTTPException(status_code=403, detail='Cannot manage your own account here')
-    if not _same_tenant(actor, user):
-        # 404, not 403: matches _load_credential/_load_manageable_staff. A distinguishable
-        # status for "exists in another tenant" vs "does not exist" is an id-enumeration oracle.
-        raise HTTPException(status_code=404, detail='User not found')
-
-    actor_branch_ids = await load_user_access_branch_ids(db, actor)
-    current_branch_ids = await load_user_access_branch_ids(db, user)
-    assert_can_manage_user(actor.role, actor_branch_ids, user.role, current_branch_ids)
+    user, actor_branch_ids, current_branch_ids = await _load_manageable_user(
+        db, actor, user_id, self_detail=OWN_ACCOUNT_DETAIL
+    )
 
     next_role = body.role if body.role is not None else user.role
     next_company_ids = body.company_ids if body.company_ids is not None else current_branch_ids
 
     if body.role is not None and body.role != user.role:
         assert_can_assign_role(actor.role, body.role)
-        if user.role == 'owner' and body.company_ids is None:
+        if user.role == TENANT_OWNER_ROLE and body.company_ids is None:
             # An owner's branches are the whole tenant and are not stored per user, so they cannot carry over.
             raise HTTPException(status_code=400, detail='company_ids are required when an owner is given another role')
     if body.role is not None or body.company_ids is not None:
@@ -555,7 +575,7 @@ async def admin_update_user(
         bump_user_token_version(user)
         await revoke_user_sessions(db, user.id)
 
-    if user.role == 'platform_admin':
+    if user.role == PLATFORM_ADMIN_ROLE:
         user.portal_account_id = None
         await set_user_branches(db, user.id, [])
     elif body.company_ids is not None:
@@ -587,18 +607,9 @@ async def admin_delete_user(
     actor: PortalUser = Depends(require_roles(*USER_ADMIN_ROLES)),
     db: AsyncSession = Depends(get_async_db),
 ):
-    user = (await db.execute(select(PortalUser).where(PortalUser.id == user_id))).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail='User not found')
-    if user.id == actor.id:
-        raise HTTPException(status_code=403, detail='Cannot delete your own account')
-
-    actor_branch_ids = await load_user_access_branch_ids(db, actor)
-    if not _same_tenant(actor, user):
-        # 404, not 403: see the matching comment in admin_update_user.
-        raise HTTPException(status_code=404, detail='User not found')
-    branch_ids = await load_user_access_branch_ids(db, user)
-    assert_can_manage_user(actor.role, actor_branch_ids, user.role, branch_ids)
+    user, _, branch_ids = await _load_manageable_user(
+        db, actor, user_id, self_detail='Cannot delete your own account'
+    )
 
     await detach_portal_user_staff(db, user.id)
     await log_portal_audit(
@@ -619,20 +630,13 @@ async def _load_staff_link_target(
     db: AsyncSession, actor: PortalUser, user_id: int
 ) -> tuple[PortalUser, list[int], list[int]]:
     """The account whose staff links an admin edits, with its branches and the branches the actor may touch."""
-    user = (await db.execute(select(PortalUser).where(PortalUser.id == user_id))).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=404, detail='User not found')
-    if user.id == actor.id:
-        raise HTTPException(status_code=403, detail='Cannot manage your own account here')
-    if not _same_tenant(actor, user):
-        raise HTTPException(status_code=404, detail='User not found')
-    actor_branch_ids = await load_user_access_branch_ids(db, actor)
-    user_branch_ids = await load_user_access_branch_ids(db, user)
-    assert_can_manage_user(actor.role, actor_branch_ids, user.role, user_branch_ids)
+    user, actor_branch_ids, user_branch_ids = await _load_manageable_user(
+        db, actor, user_id, self_detail=OWN_ACCOUNT_DETAIL
+    )
     # A platform_admin has no branches of its own: the user's tenant is its scope.
     scope_branch_ids = (
         await load_portal_account_branch_ids(db, user.portal_account_id)
-        if actor.role == 'platform_admin'
+        if actor.role == PLATFORM_ADMIN_ROLE
         else actor_branch_ids
     )
     return user, user_branch_ids, scope_branch_ids

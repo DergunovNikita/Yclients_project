@@ -16,6 +16,7 @@ import jwt
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
 from clock import utcnow
 from config import (
     APP_PUBLIC_URL,
@@ -196,9 +197,9 @@ async def load_portal_account_branch_ids(db: AsyncSession, portal_account_id: in
 
 
 async def load_user_access_branch_ids(db: AsyncSession, user: PortalUser) -> list[int]:
-    if user.role == 'platform_admin':
+    if user.role == PLATFORM_ADMIN_ROLE:
         return []
-    if user.role == 'owner':
+    if user.role == TENANT_OWNER_ROLE:
         return await load_portal_account_branch_ids(db, user.portal_account_id)
     return await load_user_branch_ids(db, user.id)
 

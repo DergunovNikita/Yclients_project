@@ -19,10 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import INT32_MAX, INT32_MIN, MAX_BODY_ITEMS, Int32Id
 from auth_deps import forbid_demo, get_dashboard_access
-from auth_hierarchy import USER_ADMIN_ROLES
+from auth_hierarchy import CREDENTIAL_ADMIN_ROLES, USER_ADMIN_ROLES
 from auth_scope import (
     AccessContext,
     PAYMENT_TOTALS_DENIED_DETAIL,
+    PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL,
     STAFF_VIEW_ROLES,
     YANDEX_PAY_DENIED_DETAIL,
     can_view_branch_payments,
@@ -33,6 +34,7 @@ from auth_scope import (
     manual_fact_staff_keys,
     query_scope,
     require_financial_access,
+    require_known_portal_account,
     require_tenant_context,
     user_branch_ids,
 )
@@ -86,7 +88,7 @@ from kpi_group_admin import (
 )
 from kpi_groups import KPI_GROUP_NOT_FOUND_DETAIL, KPI_GROUPS_CONFLICT_DETAIL
 from models import (
-    Company, PortalAccount, PortalMetricVisibility, Staff, SyncState, YClientsCredential, YClientsCredentialCompany,
+    Company, PortalMetricVisibility, Staff, SyncState, YClientsCredential, YClientsCredentialCompany,
 )
 from plan_config import (
     ALL_MONEY_CODES,
@@ -682,10 +684,11 @@ async def _require_visibility_portal_account_id(
     portal_account_id = x_portal_account_id if ctx.full_access else ctx.portal_account_id
     if portal_account_id is not None and (ctx.full_access or ctx.is_platform_admin):
         # The id came from the header: an unknown one would surface as a misleading FK conflict on save.
-        if await db.get(PortalAccount, portal_account_id) is None:
-            raise HTTPException(status_code=400, detail='unknown X-Portal-Account-Id')
+        await require_known_portal_account(
+            db, portal_account_id, status_code=400, detail='unknown X-Portal-Account-Id'
+        )
     if portal_account_id is None:
-        raise HTTPException(status_code=400, detail='X-Portal-Account-Id is required')
+        raise HTTPException(status_code=400, detail=PORTAL_ACCOUNT_HEADER_REQUIRED_DETAIL)
     return portal_account_id
 
 
@@ -1416,7 +1419,7 @@ async def dashboard_yandex_pay_daily_save(
 
 
 def _require_visibility_admin(ctx: AccessContext, action: str = 'configure metric visibility') -> None:
-    if not (ctx.full_access or ctx.role in ('owner', 'platform_admin')):
+    if not (ctx.full_access or ctx.role in CREDENTIAL_ADMIN_ROLES):
         raise HTTPException(status_code=403, detail=f'Not allowed to {action}')
 
 

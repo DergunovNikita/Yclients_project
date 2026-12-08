@@ -25,7 +25,8 @@ PLATFORM_ADMIN_ROLE = 'platform_admin'
 TENANT_OWNER_ROLE = 'owner'
 USER_ADMIN_ROLES = (PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE, 'branch_admin')
 # Narrower than USER_ADMIN_ROLES: YClients credentials are tenant-level secrets, so a
-# branch_admin (scoped to a subset of branches) may not administer them.
+# branch_admin (scoped to a subset of branches) may not administer them. The same two roles
+# set the tenant-wide dashboard settings (metric visibility, branch order, KPI groups).
 CREDENTIAL_ADMIN_ROLES = (PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE)
 
 
