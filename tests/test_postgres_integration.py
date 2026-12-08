@@ -25,6 +25,7 @@ from models import (
     Client,
     Company,
     Group,
+    ManualFactMetric,
     PlanBranchSetting,
     PlanStaffInput,
     PortalAccount,
@@ -32,6 +33,7 @@ from models import (
     PortalBranch,
     PortalRefreshToken,
     PortalUser,
+    PortalUserBranch,
     ServiceCatalog,
     Staff,
     StaffSchedule,
@@ -1161,3 +1163,128 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
                 assert len(via_sql) < len(visits), 'and leave something out'
     finally:
         await engine.dispose()
+
+
+def _count(session, table):
+    return session.execute(text(f'SELECT count(*) FROM {table}')).scalar_one()
+
+
+def test_deleting_a_branch_takes_its_dependent_rows_with_it_as_in_production(pg_session_factory):
+    """The foreign keys the metadata builds are the ON DELETE CASCADE ones production has; without them a delete test
+    would raise where the real database cascades. (`staff.company_id` is not one of them: a branch with staff cannot
+    be deleted, so the staff row here belongs to the branch that stays.)"""
+    session = pg_session_factory()
+    try:
+        now = datetime(2025, 1, 1)
+        period = {'period_start': date(2025, 1, 1), 'period_end': date(2025, 1, 31)}
+        session.add_all([Group(id=1, title='G1'), PortalAccount(id=1, label='Tenant', created_at=now)])
+        session.flush()
+        session.add_all([Company(id=1, title='Gone', group_id=1), Company(id=2, title='Stays', group_id=1)])
+        session.flush()
+        session.add_all([
+            Staff(id=1, name='Barber', position='Барбер', company_id=2),
+            PortalBranch(portal_account_id=1, company_id=1),
+            ServiceCatalog(company_id=1, service_id=1, title='Cut', updated_at=now),
+        ])
+        session.flush()
+        for company_id in (1, 2):
+            session.add_all([
+                PlanBranchSetting(**period, company_id=company_id, updated_at=now),
+                PlanStaffInput(**period, company_id=company_id, staff_id=1, staff_category='barber', updated_at=now),
+                ManualFactMetric(
+                    **period, company_id=company_id, staff_id=1, metric_code='reviews_qty', value=1, updated_at=now
+                ),
+            ])
+        session.commit()
+
+        session.execute(text('DELETE FROM companies WHERE id = 1'))
+        session.commit()
+
+        for table in ('plan_branch_settings', 'plan_staff_inputs', 'manual_fact_metrics'):
+            assert _count(session, table) == 1, table
+        for table in ('system.portal_branches', 'service_catalog'):
+            assert _count(session, table) == 0, table
+    finally:
+        session.close()
+
+
+def test_deleting_a_staff_member_takes_their_plan_inputs_and_manual_facts_with_it(pg_session_factory):
+    session = pg_session_factory()
+    try:
+        now = datetime(2025, 1, 1)
+        period = {'period_start': date(2025, 1, 1), 'period_end': date(2025, 1, 31), 'company_id': 1}
+        session.add(Group(id=1, title='G1'))
+        session.flush()
+        session.add(Company(id=1, title='Salon', group_id=1))
+        session.flush()
+        session.add_all([
+            Staff(id=1, name='Gone', position='Барбер', company_id=1),
+            Staff(id=2, name='Stays', position='Барбер', company_id=1),
+        ])
+        session.flush()
+        for staff_id in (1, 2):
+            session.add_all([
+                PlanStaffInput(**period, staff_id=staff_id, staff_category='barber', updated_at=now),
+                ManualFactMetric(**period, staff_id=staff_id, metric_code='reviews_qty', value=1, updated_at=now),
+            ])
+        session.commit()
+
+        session.execute(text('DELETE FROM staff WHERE id = 1'))
+        session.commit()
+
+        assert _count(session, 'plan_staff_inputs') == 1
+        assert _count(session, 'manual_fact_metrics') == 1
+    finally:
+        session.close()
+
+
+def test_deleting_a_tenant_takes_its_branch_links_with_it(pg_session_factory):
+    session = pg_session_factory()
+    try:
+        now = datetime(2025, 1, 1)
+        session.add_all([
+            Group(id=1, title='G1'),
+            PortalAccount(id=1, label='Gone', created_at=now),
+            PortalAccount(id=2, label='Stays', created_at=now),
+        ])
+        session.flush()
+        session.add_all([Company(id=1, title='A', group_id=1), Company(id=2, title='B', group_id=1)])
+        session.flush()
+        session.add_all([
+            PortalBranch(portal_account_id=1, company_id=1),
+            PortalBranch(portal_account_id=2, company_id=2),
+        ])
+        session.commit()
+
+        session.execute(text('DELETE FROM system.portal_accounts WHERE id = 1'))
+        session.commit()
+
+        assert session.execute(text('SELECT portal_account_id FROM system.portal_branches')).scalars().all() == [2]
+    finally:
+        session.close()
+
+
+def test_a_branch_cannot_be_linked_twice_to_the_same_tenant_or_a_user_given_twice(pg_session_factory):
+    """The two unique constraints production carries (`uq_portal_branch_account_company`, `uq_portal_user_branch`)."""
+    session = pg_session_factory()
+    try:
+        now = datetime(2025, 1, 1)
+        session.add_all([Group(id=1, title='G1'), PortalAccount(id=1, label='Tenant', created_at=now)])
+        session.flush()
+        session.add(Company(id=1, title='A', group_id=1))
+        session.flush()
+        session.add(PortalUser(
+            id=1, portal_account_id=1, email='owner@example.com', password_hash='x', role='owner',
+            is_active=True, created_at=now,
+        ))
+        session.add(PortalBranch(portal_account_id=1, company_id=1))
+        session.add(PortalUserBranch(user_id=1, company_id=1))
+        session.commit()
+
+        for duplicate in (PortalBranch(portal_account_id=1, company_id=1), PortalUserBranch(user_id=1, company_id=1)):
+            session.add(duplicate)
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+    finally:
+        session.close()
