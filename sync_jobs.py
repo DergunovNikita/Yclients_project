@@ -297,7 +297,6 @@ class SyncJobService:
         elapsed_seconds: float | None = None,
         message: str | None = None,
         payload: dict[str, Any] | None = None,
-        commit: bool = True,
     ) -> SyncJobEvent | None:
         if job_id is None:
             return None
@@ -314,8 +313,7 @@ class SyncJobService:
             created_at=utcnow(),
         )
         db.add(event)
-        if commit:
-            db.commit()
+        db.commit()
         return event
 
     def update_progress(

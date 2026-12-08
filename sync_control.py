@@ -35,20 +35,17 @@ def historical_coverage_state_key(company_id: int) -> str:
 
 
 class SyncControlService:
-    def __init__(self, lock_id: int = SYNC_LOCK_ID):
-        self._lock_id = lock_id
-
     def acquire_lock(self, db) -> bool:
         result = db.execute(
             text('SELECT pg_try_advisory_lock(:lock_id)'),
-            {'lock_id': self._lock_id},
+            {'lock_id': SYNC_LOCK_ID},
         ).scalar()
         return bool(result)
 
     def release_lock(self, db) -> None:
         released = db.execute(
             text('SELECT pg_advisory_unlock(:lock_id)'),
-            {'lock_id': self._lock_id},
+            {'lock_id': SYNC_LOCK_ID},
         ).scalar()
         db.commit()
         if not released:
@@ -58,7 +55,7 @@ class SyncControlService:
             # running" until that connection is closed. Should not happen once the lock
             # lives on its own dedicated connection (see run_sync_job) — print loudly if
             # it ever does, instead of a discarded return value hiding it again.
-            print(f'⚠ pg_advisory_unlock({self._lock_id}) returned false — lock was not held on this connection')
+            print(f'⚠ pg_advisory_unlock({SYNC_LOCK_ID}) returned false — lock was not held on this connection')
 
     @contextmanager
     def probe_idle_lock(self, engine):

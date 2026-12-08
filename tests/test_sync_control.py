@@ -1351,16 +1351,6 @@ def test_an_event_for_no_job_is_not_written():
         assert session.query(SyncJobEvent).count() == 0
 
 
-def test_an_uncommitted_event_disappears_with_the_rollback():
-    with _sqlite_session(JOB_TABLES) as session:
-        job = _running_job(session)
-
-        SyncJobService().record_event(session, job.id, message='pending', commit=False)
-        session.rollback()
-
-        assert session.query(SyncJobEvent).count() == 0
-
-
 @pytest.mark.parametrize('given, stored', [(150, 100), (-5, 0), (37, 37), (0, 0)])
 def test_progress_is_clamped_to_a_percentage(given, stored):
     with _sqlite_session(JOB_TABLES) as session:
