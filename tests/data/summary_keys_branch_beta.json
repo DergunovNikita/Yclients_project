@@ -1,0 +1,122 @@
+{
+ "period": {
+  "start": null,
+  "end": null
+ },
+ "previous_period": {
+  "start": null,
+  "end": null
+ },
+ "source_status": null,
+ "missing_sources": [],
+ "service_attribution": {
+  "mode": null,
+  "source_status": null,
+  "appointment_count": null,
+  "unique_client_count": null
+ },
+ "revenue": {
+  "total": null,
+  "service_revenue": null,
+  "goods_revenue": null,
+  "topup_revenue": null,
+  "extra_service_revenue": null,
+  "change_pct": null,
+  "service_revenue_change_pct": null,
+  "goods_revenue_change_pct": null,
+  "extra_service_revenue_change_pct": null,
+  "service_count": null,
+  "service_count_change_pct": null,
+  "goods_count": null,
+  "goods_count_change_pct": null,
+  "extra_service_count": null,
+  "extra_service_count_change_pct": null,
+  "appointments": null,
+  "appointments_change_pct": null,
+  "unique_clients": null,
+  "unique_clients_change_pct": null
+ },
+ "visit_metrics": {
+  "opz_qty": null,
+  "opz_qty_change_pct": null,
+  "opz_pct": null,
+  "opz_pct_change_pct": null,
+  "opz_first_visit_qty": null,
+  "opz_first_visit_pct": null,
+  "opz_repeat_visit_qty": null,
+  "opz_repeat_visit_pct": null,
+  "first_visits": null,
+  "repeat_visits": null,
+  "opz_first_visit_qty_change_pct": null,
+  "opz_first_visit_pct_change_pct": null,
+  "opz_first_visit_pct_previous": null,
+  "opz_repeat_visit_qty_change_pct": null,
+  "opz_repeat_visit_pct_change_pct": null,
+  "opz_repeat_visit_pct_previous": null,
+  "extra_services_per_appointment_pct": null,
+  "extra_services_per_appointment_pct_change_pct": null,
+  "unique_clients": null,
+  "unique_clients_change_pct": null,
+  "visits_per_client": null,
+  "visits_per_client_change_pct": null,
+  "extra_service_clients": null,
+  "extra_service_clients_pct": null,
+  "client_visit_frequency": {
+   "total_clients": null,
+   "one_visit": {
+    "count": null,
+    "pct": null
+   },
+   "two_to_three_visits": {
+    "count": null,
+    "pct": null
+   },
+   "four_plus_visits": {
+    "count": null,
+    "pct": null
+   }
+  },
+  "new_clients": null,
+  "new_clients_change_pct": null,
+  "new_clients_pct": null,
+  "new_clients_pct_change_pct": null,
+  "repeat_clients": null,
+  "repeat_clients_change_pct": null,
+  "repeat_clients_pct": null,
+  "repeat_clients_pct_change_pct": null
+ },
+ "average_check": {
+  "source_status": null,
+  "missing_components": [
+   null
+  ],
+  "service_revenue": null,
+  "goods_revenue": null,
+  "topup_revenue": null,
+  "completed_appointments": null,
+  "unique_clients": null,
+  "numerator": null,
+  "denominator": null,
+  "total": null,
+  "services": null,
+  "goods": null,
+  "extra_services": null,
+  "total_change_pct": null,
+  "services_change_pct": null,
+  "goods_change_pct": null,
+  "extra_services_change_pct": null,
+  "appointments": null
+ },
+ "appointments_breakdown": {
+  "source_status": null,
+  "local_reason": null,
+  "total": null,
+  "cancelled": null,
+  "completed": null,
+  "incomplete": null,
+  "total_share_pct": null,
+  "cancelled_share_pct": null,
+  "completed_share_pct": null,
+  "incomplete_share_pct": null
+ }
+}

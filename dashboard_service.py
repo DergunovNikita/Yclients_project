@@ -66,6 +66,8 @@ from plan_fact_payload import (
     goods_kpi_execution_payload,
     is_visible_staff_row,
     metric_cells,
+    plan_fact_metric_keys,
+    plan_fact_period_keys,
     round_optional,
     selected_staff_plan_payload,
     staff_leaderboards_payload,
@@ -1166,6 +1168,155 @@ async def fetch_client_mix_metrics(
     }
 
 
+def _summary_payload(
+    *,
+    start: date,
+    end: date,
+    prev_dr: DateRange,
+    current_service_scope: AdministratorServiceScope,
+    cur: dict[str, Any],
+    prev: dict[str, Any],
+    cur_average_check: dict[str, Any],
+    prev_average_check: dict[str, Any],
+    cur_appointments: float,
+    prev_appointments: float,
+    cur_extra: dict[str, Optional[float]],
+    prev_extra: dict[str, Optional[float]],
+    cur_opz_qty: float,
+    prev_opz_qty: float,
+    cur_opz_visits: float,
+    prev_opz_visits: float,
+    opz_split: dict[str, Any],
+    client_frequency: dict[str, Any],
+    client_recency_metrics: dict[str, Any],
+    administrator_personal: Optional[dict[str, Any]],
+    appointments_breakdown: dict[str, Any],
+) -> dict[str, Any]:
+    """The Overview's summary answer, assembled from the blocks `fetch_summary` has already read; no I/O.
+
+    Money fields are spelled out key by key on purpose: a field added to a block is a decision made here, because
+    redaction keeps only the listed count fields of `revenue` and `average_check` takes `AVERAGE_CHECK_SUMMARY_KEYS`.
+    """
+    cur_rev = cur['revenue']
+    prev_rev = prev['revenue']
+    cur_avg_total = float(cur_average_check['total'])
+    prev_avg_total = float(prev_average_check['total'])
+    cur_avg_services = _safe_div(cur['service_revenue'], cur_appointments)
+    prev_avg_services = _safe_div(prev['service_revenue'], prev_appointments)
+    cur_avg_goods = _safe_div(cur['goods_revenue'], float(cur['goods_count'] or 0))
+    prev_avg_goods = _safe_div(prev['goods_revenue'], float(prev['goods_count'] or 0))
+    cur_opz_pct = 100.0 * _safe_div(cur_opz_qty, float(cur_opz_visits))
+    prev_opz_pct = 100.0 * _safe_div(prev_opz_qty, float(prev_opz_visits))
+
+    return {
+        'period': {'start': start.isoformat(), 'end': end.isoformat()},
+        'previous_period': {'start': prev_dr.start.isoformat(), 'end': prev_dr.end.isoformat()},
+        'source_status': current_service_scope.source_status,
+        'missing_sources': list(current_service_scope.missing_sources),
+        'service_attribution': {
+            'mode': (
+                'administrator_schedule'
+                if current_service_scope.is_administrator
+                else 'master'
+            ),
+            'source_status': current_service_scope.source_status,
+            'appointment_count': (
+                current_service_scope.appointment_count
+                if current_service_scope.is_administrator
+                and current_service_scope.source_status == 'ready'
+                else None
+            ),
+            'unique_client_count': (
+                current_service_scope.unique_client_count
+                if current_service_scope.is_administrator
+                and current_service_scope.source_status == 'ready'
+                else None
+            ),
+        },
+        'revenue': {
+            'total': cur_rev,
+            'service_revenue': cur['service_revenue'],
+            'goods_revenue': cur['goods_revenue'],
+            'topup_revenue': cur['topup_revenue'],
+            'extra_service_revenue': cur_extra['revenue'],
+            'change_pct': _pct_change(cur_rev, prev_rev),
+            'service_revenue_change_pct': _pct_change(
+                float(cur['service_revenue']), float(prev['service_revenue'])
+            ),
+            'goods_revenue_change_pct': _pct_change(
+                float(cur['goods_revenue']), float(prev['goods_revenue'])
+            ),
+            'extra_service_revenue_change_pct': _optional_pct_change(
+                cur_extra['revenue'],
+                prev_extra['revenue'],
+            ),
+            'service_count': cur['service_count'],
+            'service_count_change_pct': _pct_change(
+                float(cur['service_count']), float(prev['service_count'])
+            ),
+            'goods_count': cur['goods_count'],
+            'goods_count_change_pct': _pct_change(
+                float(cur['goods_count']), float(prev['goods_count'])
+            ),
+            'extra_service_count': cur_extra['count'],
+            'extra_service_count_change_pct': _optional_pct_change(
+                cur_extra['count'],
+                prev_extra['count'],
+            ),
+            'appointments': int(cur_appointments),
+            'appointments_change_pct': _pct_change(
+                cur_appointments, prev_appointments
+            ),
+            'unique_clients': cur['unique_clients'],
+            'unique_clients_change_pct': _pct_change(
+                float(cur['unique_clients']), float(prev['unique_clients'])
+            ),
+        },
+        'visit_metrics': {
+            'opz_qty': cur_opz_qty,
+            'opz_qty_change_pct': _pct_change(cur_opz_qty, prev_opz_qty),
+            'opz_pct': cur_opz_pct,
+            'opz_pct_change_pct': _pct_change(cur_opz_pct, prev_opz_pct),
+            **opz_split,
+            'extra_services_per_appointment_pct': cur_extra['per_appointment_pct'],
+            'extra_services_per_appointment_pct_change_pct': _optional_pct_change(
+                cur_extra['per_appointment_pct'],
+                prev_extra['per_appointment_pct'],
+            ),
+            **_visit_count_metrics(
+                cur_average_check['completed_appointments'],
+                cur_average_check['unique_clients'],
+                prev_average_check['completed_appointments'],
+                prev_average_check['unique_clients'],
+            ),
+            'extra_service_clients': cur_extra['clients'],
+            'extra_service_clients_pct': cur_extra['clients_pct'],
+            'client_visit_frequency': client_frequency,
+            **client_recency_metrics,
+        },
+        # Listed key by key: the block is gated by `avg_check`, so a field added to `_average_check_block`
+        # must be classified here (and in AVERAGE_CHECK_REVENUE_FIELDS if it is money) before it ships.
+        'average_check': {
+            **{key: cur_average_check[key] for key in AVERAGE_CHECK_SUMMARY_KEYS},
+            'total': cur_avg_total,
+            'services': cur_avg_services,
+            'goods': cur_avg_goods,
+            'extra_services': cur_extra['average'],
+            'total_change_pct': _pct_change(cur_avg_total, prev_avg_total),
+            'services_change_pct': _pct_change(cur_avg_services, prev_avg_services),
+            'goods_change_pct': _pct_change(cur_avg_goods, prev_avg_goods),
+            'extra_services_change_pct': _optional_pct_change(
+                cur_extra['average'],
+                prev_extra['average'],
+            ),
+            'appointments': int(cur_appointments),
+        },
+        'appointments_breakdown': appointments_breakdown,
+        **({'administrator_personal': administrator_personal} if administrator_personal is not None else {}),
+    }
+
+
+
 async def fetch_summary(
     db: AsyncSession,
     start: date,
@@ -1281,18 +1432,8 @@ async def fetch_summary(
         block['topup_revenue'] = average_check['topup_revenue']
         block['revenue'] = average_check['numerator']
         block['unique_clients'] = average_check['unique_clients']
-    # Awaited inline, deliberately. This used to be an asyncio.create_task() launched ~150
-    # lines above and joined here, so it ran while the revenue/average-check blocks were
-    # awaiting on the SAME AsyncSession. One AsyncSession is one connection: two coroutines
-    # using it at once raise
-    #   InvalidRequestError: this session is provisioning a new connection;
-    #   concurrent operations are not permitted
-    # — reproduced against a copy of production, where HEAD raised and this inline form did
-    # not. It bought nothing even when it did not raise: a single connection serialises the
-    # work regardless, so the "concurrent" task only absorbed the other statement's wait
-    # (measured 657ms attributed here vs 31ms run alone). The test suite runs on aiosqlite,
-    # which serialises internally, so no Python test can catch a regression here.
-    # Genuine overlap would need a second session/connection, not a task on this one.
+    # Awaited inline: one AsyncSession is one connection, a concurrent `create_task` on it raises
+    # `InvalidRequestError` (reproduced on a copy of prod); aiosqlite tests cannot catch a regression.
     appointments_breakdown = await _fetch_appointments_breakdown(
         db,
         appointment_company_ids,
@@ -1302,19 +1443,11 @@ async def fetch_summary(
         factual_at,
     )
 
-    cur_rev = cur['revenue']
-    prev_rev = prev['revenue']
     # Overview, plan/fact and reports must share one denominator. YClients
     # record_stats remains a reconciliation diagnostic, but it must not silently
     # replace the locally attributable completed visits used by all breakdowns.
     cur_appointments = float(cur_average_check['completed_appointments'])
     prev_appointments = float(prev_average_check['completed_appointments'])
-    cur_avg_total = float(cur_average_check['total'])
-    prev_avg_total = float(prev_average_check['total'])
-    cur_avg_services = _safe_div(cur['service_revenue'], cur_appointments)
-    prev_avg_services = _safe_div(prev['service_revenue'], prev_appointments)
-    cur_avg_goods = _safe_div(cur['goods_revenue'], float(cur['goods_count'] or 0))
-    prev_avg_goods = _safe_div(prev['goods_revenue'], float(prev['goods_count'] or 0))
     cur_extra = _extra_service_metrics(cur, current_service_scope, cur_appointments)
     prev_extra = _extra_service_metrics(prev, previous_service_scope, prev_appointments)
     opz_split, (cur_opz_calculated, prev_opz_calculated), (cur_opz_visits, prev_opz_visits) = (
@@ -1345,117 +1478,29 @@ async def fetch_summary(
             factual_at,
             (cur_opz_calculated, prev_opz_calculated),
         )
-    cur_opz_qty = cur_opz_calculated + cur_manual_opz
-    prev_opz_qty = prev_opz_calculated + prev_manual_opz
-    cur_opz_pct = 100.0 * _safe_div(cur_opz_qty, float(cur_opz_visits))
-    prev_opz_pct = 100.0 * _safe_div(prev_opz_qty, float(prev_opz_visits))
-
-    return {
-        'period': {'start': start.isoformat(), 'end': end.isoformat()},
-        'previous_period': {'start': prev_dr.start.isoformat(), 'end': prev_dr.end.isoformat()},
-        'source_status': current_service_scope.source_status,
-        'missing_sources': list(current_service_scope.missing_sources),
-        'service_attribution': {
-            'mode': (
-                'administrator_schedule'
-                if current_service_scope.is_administrator
-                else 'master'
-            ),
-            'source_status': current_service_scope.source_status,
-            'appointment_count': (
-                current_service_scope.appointment_count
-                if current_service_scope.is_administrator
-                and current_service_scope.source_status == 'ready'
-                else None
-            ),
-            'unique_client_count': (
-                current_service_scope.unique_client_count
-                if current_service_scope.is_administrator
-                and current_service_scope.source_status == 'ready'
-                else None
-            ),
-        },
-        'revenue': {
-            'total': cur_rev,
-            'service_revenue': cur['service_revenue'],
-            'goods_revenue': cur['goods_revenue'],
-            'topup_revenue': cur['topup_revenue'],
-            'extra_service_revenue': cur_extra['revenue'],
-            'change_pct': _pct_change(cur_rev, prev_rev),
-            'service_revenue_change_pct': _pct_change(
-                float(cur['service_revenue']), float(prev['service_revenue'])
-            ),
-            'goods_revenue_change_pct': _pct_change(
-                float(cur['goods_revenue']), float(prev['goods_revenue'])
-            ),
-            'extra_service_revenue_change_pct': _optional_pct_change(
-                cur_extra['revenue'],
-                prev_extra['revenue'],
-            ),
-            'service_count': cur['service_count'],
-            'service_count_change_pct': _pct_change(
-                float(cur['service_count']), float(prev['service_count'])
-            ),
-            'goods_count': cur['goods_count'],
-            'goods_count_change_pct': _pct_change(
-                float(cur['goods_count']), float(prev['goods_count'])
-            ),
-            'extra_service_count': cur_extra['count'],
-            'extra_service_count_change_pct': _optional_pct_change(
-                cur_extra['count'],
-                prev_extra['count'],
-            ),
-            'appointments': int(cur_appointments),
-            'appointments_change_pct': _pct_change(
-                cur_appointments, prev_appointments
-            ),
-            'unique_clients': cur['unique_clients'],
-            'unique_clients_change_pct': _pct_change(
-                float(cur['unique_clients']), float(prev['unique_clients'])
-            ),
-        },
-        'visit_metrics': {
-            'opz_qty': cur_opz_qty,
-            'opz_qty_change_pct': _pct_change(cur_opz_qty, prev_opz_qty),
-            'opz_pct': cur_opz_pct,
-            'opz_pct_change_pct': _pct_change(cur_opz_pct, prev_opz_pct),
-            **opz_split,
-            'extra_services_per_appointment_pct': cur_extra['per_appointment_pct'],
-            'extra_services_per_appointment_pct_change_pct': _optional_pct_change(
-                cur_extra['per_appointment_pct'],
-                prev_extra['per_appointment_pct'],
-            ),
-            **_visit_count_metrics(
-                cur_average_check['completed_appointments'],
-                cur_average_check['unique_clients'],
-                prev_average_check['completed_appointments'],
-                prev_average_check['unique_clients'],
-            ),
-            'extra_service_clients': cur_extra['clients'],
-            'extra_service_clients_pct': cur_extra['clients_pct'],
-            'client_visit_frequency': client_frequency,
-            **client_recency_metrics,
-        },
-        # Listed key by key: the block is gated by `avg_check`, so a field added to `_average_check_block`
-        # must be classified here (and in AVERAGE_CHECK_REVENUE_FIELDS if it is money) before it ships.
-        'average_check': {
-            **{key: cur_average_check[key] for key in AVERAGE_CHECK_SUMMARY_KEYS},
-            'total': cur_avg_total,
-            'services': cur_avg_services,
-            'goods': cur_avg_goods,
-            'extra_services': cur_extra['average'],
-            'total_change_pct': _pct_change(cur_avg_total, prev_avg_total),
-            'services_change_pct': _pct_change(cur_avg_services, prev_avg_services),
-            'goods_change_pct': _pct_change(cur_avg_goods, prev_avg_goods),
-            'extra_services_change_pct': _optional_pct_change(
-                cur_extra['average'],
-                prev_extra['average'],
-            ),
-            'appointments': int(cur_appointments),
-        },
-        'appointments_breakdown': appointments_breakdown,
-        **({'administrator_personal': administrator_personal} if administrator_personal is not None else {}),
-    }
+    return _summary_payload(
+        start=start,
+        end=end,
+        prev_dr=prev_dr,
+        current_service_scope=current_service_scope,
+        cur=cur,
+        prev=prev,
+        cur_average_check=cur_average_check,
+        prev_average_check=prev_average_check,
+        cur_appointments=cur_appointments,
+        prev_appointments=prev_appointments,
+        cur_extra=cur_extra,
+        prev_extra=prev_extra,
+        cur_opz_qty=cur_opz_calculated + cur_manual_opz,
+        prev_opz_qty=prev_opz_calculated + prev_manual_opz,
+        cur_opz_visits=cur_opz_visits,
+        prev_opz_visits=prev_opz_visits,
+        opz_split=opz_split,
+        client_frequency=client_frequency,
+        client_recency_metrics=client_recency_metrics,
+        administrator_personal=administrator_personal,
+        appointments_breakdown=appointments_breakdown,
+    )
 
 
 async def fetch_revenue_daily(
@@ -4070,6 +4115,79 @@ async def _staff_label_categories(
     }
 
 
+async def _branch_manual_facts(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    branch_ids: list[int],
+    factual_at: datetime,
+) -> tuple[dict[int, dict[int, list[tuple[date, date]]]], dict[int, float], dict[int, float]]:
+    """Administrator role periods of the branches and, by branch, the manual reviews and OPZ top-ups they carry."""
+    role_periods_by_company = await administrator_role_periods_by_company(db, start, end, branch_ids)
+    legacy_manual_months = countable_manual_months(start, end, factual_at)
+    reviews_by_company = await manual_fact_values_for_role_periods(
+        db,
+        role_periods_by_company,
+        REVIEWS_QTY_CODE,
+        start,
+        end,
+        legacy_manual_months,
+    )
+    manual_opz_by_company = await manual_fact_values_for_role_periods(
+        db,
+        role_periods_by_company,
+        OPZ_QTY_CODE,
+        start,
+        end,
+        legacy_manual_months,
+    )
+    return role_periods_by_company, reviews_by_company, manual_opz_by_company
+
+
+def _apply_branch_manual_facts(
+    fact: dict[str, float],
+    reviews_by_company: dict[int, float],
+    manual_opz_by_company: dict[int, float],
+    branch_id: int,
+) -> None:
+    """Add a branch's manual values to its fact row; the OPZ top-up last, because it re-derives `opz_pct`."""
+    fact[REVIEWS_QTY_CODE] = reviews_by_company.get(branch_id, 0.0)
+    apply_manual_opz(fact, manual_opz_by_company.get(branch_id, 0.0))
+
+
+async def _schedule_diagnostics(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    branches: list[dict[str, Any]],
+    role_periods_by_company: dict[int, dict[int, list[tuple[date, date]]]],
+    factual_at: datetime,
+) -> list[dict[str, Any]]:
+    """Schedule-coverage warnings of the branches that had an administrator in the period, in branch order."""
+    diagnostics: list[dict[str, Any]] = []
+    for branch in branches:
+        branch_id = int(branch['id'])
+        admin_periods = _merge_date_periods([
+            period
+            for periods in role_periods_by_company.get(branch_id, {}).values()
+            for period in periods
+        ])
+        if not admin_periods:
+            continue
+        schedule_diagnostic = await _staff_schedule_coverage_diagnostic(
+            db,
+            start,
+            end,
+            branch_id,
+            branch['title'],
+            factual_at=factual_at,
+            periods=admin_periods,
+        )
+        if schedule_diagnostic is not None:
+            diagnostics.append(schedule_diagnostic)
+    return diagnostics
+
+
 async def _branch_row_and_diagnostics(
     db: AsyncSession,
     start: date,
@@ -4091,50 +4209,19 @@ async def _branch_row_and_diagnostics(
         opz_override=float(len(branch_opz_events)),
         factual_at=factual_at,
     )
-    role_periods_by_company = await administrator_role_periods_by_company(db, start, end, [branch_id])
-    legacy_manual_months = countable_manual_months(start, end, factual_at)
-    branch_review_facts = await manual_fact_values_for_role_periods(
-        db,
-        role_periods_by_company,
-        REVIEWS_QTY_CODE,
-        start,
-        end,
-        legacy_manual_months,
+    role_periods_by_company, reviews_by_company, manual_opz_by_company = await _branch_manual_facts(
+        db, start, end, [branch_id], factual_at
     )
-    branch_fact[REVIEWS_QTY_CODE] = branch_review_facts.get(branch_id, 0.0)
-    branch_manual_opz = await manual_fact_values_for_role_periods(
-        db,
-        role_periods_by_company,
-        OPZ_QTY_CODE,
-        start,
-        end,
-        legacy_manual_months,
-    )
-    apply_manual_opz(branch_fact, branch_manual_opz.get(branch_id, 0.0))
+    _apply_branch_manual_facts(branch_fact, reviews_by_company, manual_opz_by_company, branch_id)
     parent_group = {
         'company_id': branch_id,
         'title': branch['title'],
         'scope': 'branch',
         'metrics': metric_cells(branch_plan, branch_fact, catalog.metrics),
     }
-    diagnostics = client_fact_diagnostics(branch_id, groups)
-    branch_admin_periods = _merge_date_periods([
-        period
-        for periods in role_periods_by_company.get(branch_id, {}).values()
-        for period in periods
-    ])
-    if branch_admin_periods:
-        schedule_diagnostic = await _staff_schedule_coverage_diagnostic(
-            db,
-            start,
-            end,
-            branch_id,
-            branch['title'],
-            factual_at=factual_at,
-            periods=branch_admin_periods,
-        )
-        if schedule_diagnostic is not None:
-            diagnostics.append(schedule_diagnostic)
+    diagnostics = client_fact_diagnostics(branch_id, groups) + await _schedule_diagnostics(
+        db, start, end, [branch], role_periods_by_company, factual_at
+    )
     return parent_group, diagnostics
 
 
@@ -4184,179 +4271,153 @@ async def _staff_without_rows(
     return [{'staff_id': int(row.id), 'name': row.name} for row in rows]
 
 
-async def fetch_plan_fact(
-    db: AsyncSession,
+def _plan_fact_empty(
+    *,
     start: date,
     end: date,
-    company_id: Optional[int] = None,
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    for_ratings: bool = False,
-    include_branch_row: bool = True,
-    factual_at: Optional[datetime] = None,
-    staff_position_ids: Optional[frozenset[int]] = None,
+    plan_start: date,
+    plan_end: date,
+    catalog: MetricCatalog,
+    selected_staff: dict[str, Any] | None,
+    staff_group: Optional[frozenset[int]],
+    staff_position_ids: Optional[frozenset[int]],
+    for_ratings: bool,
 ) -> dict[str, Any]:
-    """Plan/fact payload.
-
-    `for_ratings` is the ratings report's mode: every staff row of the branch (not just the selected
-    one), the extra-service revenue per staff, and `staff_leaderboards`, which the SPA never reads.
-
-    `include_branch_row=False` withholds the single-branch view's `parent_group` and diagnostics (whole-branch
-    totals) from a staff-clamped personal role; only that role's own rows remain.
-
-    `staff_position_ids` narrows the staff rows to barbers whose level (position id as of the period end, see
-    `_staff_positions_for_period`) is in the set. A selected `staff_id` wins and the filter is ignored. Whole-branch
-    totals would sit above a filtered list and mislead, so the branch row and diagnostics are omitted; the network
-    view then lists the staff rows of every branch (`view_scope == 'staff'`) instead of network and branch rows.
-    The payload echoes the active filter as `level_filter`.
-
-    A `staff_id` that is a group of people (`frozenset`, see `StaffSelection`) is the same kind of view as the level
-    filter, over exactly those people whatever their category: staff rows only, no branch row or diagnostics, and
-    `plan_rules` only where one branch is shown. It wins over `staff_position_ids` and is echoed as `staff_filter`.
-
-    Chosen people (the group, or the one selected `staff_id`) the period has no row for are named in
-    `staff_without_rows`; the key is present only when there are any.
-    """
-    factual_at = factual_at or factual_now()
-    staff_group = staff_id if isinstance(staff_id, frozenset) else None
+    """The answer about one branch the scope does not hold (unknown, left the tenant, or not the staff member's)."""
+    empty = {
+        **plan_fact_period_keys(start, end, plan_start, plan_end),
+        'view_scope': 'staff',
+        'selected_staff': selected_staff,
+        'selected_staff_plan': None,
+        **plan_fact_metric_keys(catalog),
+        'plan_rules': None,
+        'diagnostics': [],
+        'goods_kpi_execution': goods_kpi_execution_payload([], catalog),
+        'groups': [],
+    }
+    if staff_position_ids is not None:
+        empty['level_filter'] = {'position_ids': sorted(staff_position_ids), 'titles': []}
     if staff_group is not None:
-        staff_id = None
-    if staff_id is not None or staff_group is not None:
-        staff_position_ids = None
-    level_view = staff_position_ids is not None
-    staff_view = level_view or staff_group is not None
-    branches = await fetch_branches(db, allowed_company_ids, force_allowed=force_allowed)
-    # A branch that left the tenant contributes neither plan nor fact, so its row could only
-    # ever read "0 of nothing" under the network total. A branch that has not opened yet is
-    # left alone: its zeroes are the tenant's own history and tests pin that shape.
-    branches = await branches_not_yet_left(db, branches, start)
-    selected_staff: dict[str, Any] | None = None
-    if staff_id is not None:
-        staff_rows = await fetch_staff(
-            db,
-            allowed_company_ids=allowed_company_ids,
-            force_allowed=force_allowed,
-            include_staff_ids=[staff_id],
-            staff_id=staff_id,
-        )
-        selected_staff = staff_rows[0] if staff_rows else None
-        if selected_staff is not None:
-            if company_id is None:
-                company_id = int(selected_staff['company_id'])
-            elif int(selected_staff['company_id']) != company_id:
-                selected_staff = None
-        if selected_staff is None and company_id is None:
-            company_id = -1
+        empty['staff_filter'] = staff_filter_echo(staff_group)
+    if for_ratings:
+        empty['staff_leaderboards'] = staff_leaderboards_payload([])
+    return empty
 
-    if company_id is not None:
-        branches = [branch for branch in branches if branch['id'] == company_id]
 
-    company_ids = [int(branch['id']) for branch in branches]
-    plan_start, plan_end = await resolve_plan_period(db, start, end, company_ids)
-    catalog = await metric_catalog(db, company_ids)
-    plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids, catalog)
-
-    if company_id is not None:
-        if not company_ids:
-            empty = {
-                'period': {'start': start.isoformat(), 'end': end.isoformat()},
-                'plan_period': {'start': plan_start.isoformat(), 'end': plan_end.isoformat()},
-                'view_scope': 'staff',
-                'selected_staff': selected_staff,
-                'selected_staff_plan': None,
-                'metrics': list(catalog.metrics),
-                'metric_sets': catalog.sets_payload(),
-                'plan_rules': None,
-                'diagnostics': [],
-                'goods_kpi_execution': goods_kpi_execution_payload([], catalog),
-                'groups': [],
-            }
-            if level_view:
-                empty['level_filter'] = {'position_ids': sorted(staff_position_ids), 'titles': []}
-            if staff_group is not None:
-                empty['staff_filter'] = staff_filter_echo(staff_group)
-            if for_ratings:
-                empty['staff_leaderboards'] = staff_leaderboards_payload([])
-            return empty
-
-        branch_id = company_ids[0]
-        branch = branches[0]
-        branch_opz_events = await fetch_opz_events(
-            db, start, end, branch_id, factual_at=factual_at
-        )
-        groups = await _staff_plan_groups_for_branch(
+async def _plan_fact_single_branch(
+    db: AsyncSession,
+    *,
+    start: date,
+    end: date,
+    plan_start: date,
+    plan_end: date,
+    branch: dict[str, Any],
+    branch_plan: dict[str, float],
+    catalog: MetricCatalog,
+    staff_id: Optional[int],
+    staff_group: Optional[frozenset[int]],
+    staff_position_ids: Optional[frozenset[int]],
+    staff_view: bool,
+    selected_staff: dict[str, Any] | None,
+    for_ratings: bool,
+    include_branch_row: bool,
+    factual_at: datetime,
+) -> dict[str, Any]:
+    """The staff rows of one branch, with the branch's own row and diagnostics where the view and role allow."""
+    branch_id = int(branch['id'])
+    branch_opz_events = await fetch_opz_events(
+        db, start, end, branch_id, factual_at=factual_at
+    )
+    groups = await _staff_plan_groups_for_branch(
+        db,
+        start,
+        end,
+        plan_start,
+        plan_end,
+        branch_id,
+        staff_id,
+        include_all_staff=for_ratings,
+        company_title=branch['title'],
+        opz_events=branch_opz_events,
+        factual_at=factual_at,
+    )
+    level_filter = None
+    if staff_position_ids is not None:
+        groups, level_filter = await _filter_groups_by_level(db, groups, end, staff_position_ids)
+    elif staff_group is not None:
+        groups = [group for group in groups if group.get('staff_id') in staff_group]
+    selected_staff_plan = selected_staff_plan_payload(selected_staff, groups, catalog)
+    parent_group = None
+    diagnostics: list[dict[str, Any]] = []
+    if include_branch_row and not staff_view:
+        parent_group, diagnostics = await _branch_row_and_diagnostics(
             db,
             start,
             end,
-            plan_start,
-            plan_end,
-            branch_id,
-            staff_id,
-            include_all_staff=for_ratings,
-            company_title=branch['title'],
-            opz_events=branch_opz_events,
-            factual_at=factual_at,
+            branch,
+            groups,
+            branch_opz_events,
+            branch_plan,
+            factual_at,
+            catalog,
         )
-        level_filter = None
-        if level_view:
-            groups, level_filter = await _filter_groups_by_level(db, groups, end, staff_position_ids)
-        elif staff_group is not None:
-            groups = [group for group in groups if group.get('staff_id') in staff_group]
-        selected_staff_plan = selected_staff_plan_payload(selected_staff, groups, catalog)
-        parent_group = None
-        diagnostics: list[dict[str, Any]] = []
-        if include_branch_row and not staff_view:
-            parent_group, diagnostics = await _branch_row_and_diagnostics(
-                db,
-                start,
-                end,
-                branch,
-                groups,
-                branch_opz_events,
-                plans_by_company.get(branch_id, {}),
-                factual_at,
-                catalog,
-            )
-        extra_revenue_result = (
-            await _extra_service_revenue_by_staff(db, start, end, [branch_id], factual_at) if for_ratings else None
+    extra_revenue_result = (
+        await _extra_service_revenue_by_staff(db, start, end, [branch_id], factual_at) if for_ratings else None
+    )
+
+    payload = {
+        **plan_fact_period_keys(start, end, plan_start, plan_end),
+        'view_scope': 'staff',
+        'branch': branch,
+        'selected_staff': selected_staff,
+        'selected_staff_plan': selected_staff_plan,
+        **({'parent_group': parent_group} if parent_group is not None else {}),
+        **plan_fact_metric_keys(catalog),
+        # Not money, so personal roles keep it even without the branch row; the ratings report never reads it.
+        'plan_rules': (
+            None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id, catalog)
+        ),
+        'diagnostics': diagnostics,
+        'goods_kpi_execution': goods_kpi_execution_payload(groups, catalog),
+        'groups': groups,
+    }
+    if level_filter is not None:
+        payload['level_filter'] = level_filter
+    if staff_group is not None:
+        payload['staff_filter'] = staff_filter_echo(staff_group)
+    chosen_ids = staff_group if staff_group is not None else ([staff_id] if selected_staff is not None else [])
+    if chosen_ids and not for_ratings:
+        if without_rows := await _staff_without_rows(db, chosen_ids, groups):
+            payload['staff_without_rows'] = without_rows
+    if for_ratings:
+        payload['staff_leaderboards'] = staff_leaderboards_payload(
+            groups,
+            extra_revenue_by_staff=extra_revenue_result or {},
+            extra_revenue_available=extra_revenue_result is not None,
+            branch_groups=[parent_group] if parent_group is not None and staff_id is None else [],
         )
+    return payload
 
-        payload = {
-            'period': {'start': start.isoformat(), 'end': end.isoformat()},
-            'plan_period': {'start': plan_start.isoformat(), 'end': plan_end.isoformat()},
-            'view_scope': 'staff',
-            'branch': branch,
-            'selected_staff': selected_staff,
-            'selected_staff_plan': selected_staff_plan,
-            **({'parent_group': parent_group} if parent_group is not None else {}),
-            'metrics': list(catalog.metrics),
-            'metric_sets': catalog.sets_payload(),
-            # Not money, so personal roles keep it even without the branch row; the ratings report never reads it.
-            'plan_rules': (
-                None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id, catalog)
-            ),
-            'diagnostics': diagnostics,
-            'goods_kpi_execution': goods_kpi_execution_payload(groups, catalog),
-            'groups': groups,
-        }
-        if level_filter is not None:
-            payload['level_filter'] = level_filter
-        if staff_group is not None:
-            payload['staff_filter'] = staff_filter_echo(staff_group)
-        chosen_ids = staff_group if staff_group is not None else ([staff_id] if selected_staff is not None else [])
-        if chosen_ids and not for_ratings:
-            if without_rows := await _staff_without_rows(db, chosen_ids, groups):
-                payload['staff_without_rows'] = without_rows
-        if for_ratings:
-            payload['staff_leaderboards'] = staff_leaderboards_payload(
-                groups,
-                extra_revenue_by_staff=extra_revenue_result or {},
-                extra_revenue_available=extra_revenue_result is not None,
-                branch_groups=[parent_group] if parent_group is not None and staff_id is None else [],
-            )
-        return payload
 
+async def _plan_fact_network(
+    db: AsyncSession,
+    *,
+    start: date,
+    end: date,
+    plan_start: date,
+    plan_end: date,
+    branches: list[dict[str, Any]],
+    plans_by_company: dict[int, dict[str, float]],
+    catalog: MetricCatalog,
+    staff_group: Optional[frozenset[int]],
+    staff_position_ids: Optional[frozenset[int]],
+    staff_view: bool,
+    for_ratings: bool,
+    factual_at: datetime,
+) -> dict[str, Any]:
+    """The network row and every branch's row, or (a level or staff view) the staff rows of all branches."""
+    level_view = staff_position_ids is not None
+    company_ids = [int(branch['id']) for branch in branches]
     facts_by_company: dict[int, dict[str, float]] = {}
     opz_events_by_company: dict[int, list[OpzEvent]] = {}
     staff_groups_by_company: dict[int, list[dict[str, Any]]] = {}
@@ -4383,34 +4444,17 @@ async def fetch_plan_fact(
             )
     # The level and staff views return staff rows only: branch facts and the administrator diagnostics are never shown.
     role_periods_by_company: dict[int, dict[int, list[tuple[date, date]]]] = {}
+    review_facts_by_company: dict[int, float] = {}
+    manual_opz_by_company: dict[int, float] = {}
     if not staff_view:
-        role_periods_by_company = await administrator_role_periods_by_company(
-            db,
-            start,
-            end,
-            company_ids,
-        )
-        legacy_manual_months = countable_manual_months(start, end, factual_at)
-        review_facts_by_company = await manual_fact_values_for_role_periods(
-            db,
-            role_periods_by_company,
-            REVIEWS_QTY_CODE,
-            start,
-            end,
-            legacy_manual_months,
-        )
-        manual_opz_by_company = await manual_fact_values_for_role_periods(
-            db,
-            role_periods_by_company,
-            OPZ_QTY_CODE,
-            start,
-            end,
-            legacy_manual_months,
+        role_periods_by_company, review_facts_by_company, manual_opz_by_company = await _branch_manual_facts(
+            db, start, end, company_ids, factual_at
         )
     for branch_id in staff_company_ids:
         if not staff_view:
-            facts_by_company[branch_id][REVIEWS_QTY_CODE] = review_facts_by_company.get(branch_id, 0.0)
-            apply_manual_opz(facts_by_company[branch_id], manual_opz_by_company.get(branch_id, 0.0))
+            _apply_branch_manual_facts(
+                facts_by_company[branch_id], review_facts_by_company, manual_opz_by_company, branch_id
+            )
         staff_groups_by_company[branch_id] = await _staff_plan_groups_for_branch(
             db,
             start,
@@ -4482,34 +4526,12 @@ async def fetch_plan_fact(
     extra_revenue_result = (
         await _extra_service_revenue_by_staff(db, start, end, staff_company_ids, factual_at) if for_ratings else None
     )
-    diagnostics = []
-    branch_title_by_id = {int(branch['id']): branch['title'] for branch in branches}
-    for branch_id in company_ids:
-        admin_periods = _merge_date_periods([
-            period
-            for periods in role_periods_by_company.get(branch_id, {}).values()
-            for period in periods
-        ])
-        if not admin_periods:
-            continue
-        schedule_diagnostic = await _staff_schedule_coverage_diagnostic(
-            db,
-            start,
-            end,
-            branch_id,
-            branch_title_by_id.get(branch_id),
-            factual_at=factual_at,
-            periods=admin_periods,
-        )
-        if schedule_diagnostic is not None:
-            diagnostics.append(schedule_diagnostic)
+    diagnostics = await _schedule_diagnostics(db, start, end, branches, role_periods_by_company, factual_at)
 
     payload = {
-        'period': {'start': start.isoformat(), 'end': end.isoformat()},
-        'plan_period': {'start': plan_start.isoformat(), 'end': plan_end.isoformat()},
+        **plan_fact_period_keys(start, end, plan_start, plan_end),
         'view_scope': 'staff' if staff_view else 'branch',
-        'metrics': list(catalog.metrics),
-        'metric_sets': catalog.sets_payload(),
+        **plan_fact_metric_keys(catalog),
         'diagnostics': diagnostics,
         'goods_kpi_execution': goods_kpi_execution_payload(all_staff_groups, catalog),
         'groups': groups,
@@ -4530,5 +4552,125 @@ async def fetch_plan_fact(
             branch_groups=[group for group in groups if group.get('scope') == 'branch'],
         )
     return payload
+
+
+async def fetch_plan_fact(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: Optional[int] = None,
+    staff_id: Optional[StaffSelection] = None,
+    allowed_company_ids: Optional[list[int]] = None,
+    force_allowed: bool = False,
+    for_ratings: bool = False,
+    include_branch_row: bool = True,
+    factual_at: Optional[datetime] = None,
+    staff_position_ids: Optional[frozenset[int]] = None,
+) -> dict[str, Any]:
+    """Plan/fact payload.
+
+    `for_ratings` is the ratings report's mode: every staff row of the branch (not just the selected
+    one), the extra-service revenue per staff, and `staff_leaderboards`, which the SPA never reads.
+
+    `include_branch_row=False` withholds the single-branch view's `parent_group` and diagnostics (whole-branch
+    totals) from a staff-clamped personal role; only that role's own rows remain.
+
+    `staff_position_ids` narrows the staff rows to barbers whose level (position id as of the period end, see
+    `_staff_positions_for_period`) is in the set. A selected `staff_id` wins and the filter is ignored. Whole-branch
+    totals would sit above a filtered list and mislead, so the branch row and diagnostics are omitted; the network
+    view then lists the staff rows of every branch (`view_scope == 'staff'`) instead of network and branch rows.
+    The payload echoes the active filter as `level_filter`.
+
+    A `staff_id` that is a group of people (`frozenset`, see `StaffSelection`) is the same kind of view as the level
+    filter, over exactly those people whatever their category: staff rows only, no branch row or diagnostics, and
+    `plan_rules` only where one branch is shown. It wins over `staff_position_ids` and is echoed as `staff_filter`.
+
+    Chosen people (the group, or the one selected `staff_id`) the period has no row for are named in
+    `staff_without_rows`; the key is present only when there are any.
+    """
+    factual_at = factual_at or factual_now()
+    staff_group = staff_id if isinstance(staff_id, frozenset) else None
+    if staff_group is not None:
+        staff_id = None
+    if staff_id is not None or staff_group is not None:
+        staff_position_ids = None
+    staff_view = staff_position_ids is not None or staff_group is not None
+    branches = await fetch_branches(db, allowed_company_ids, force_allowed=force_allowed)
+    # A branch that left the tenant contributes neither plan nor fact, so its row could only
+    # ever read "0 of nothing" under the network total. A branch that has not opened yet is
+    # left alone: its zeroes are the tenant's own history and tests pin that shape.
+    branches = await branches_not_yet_left(db, branches, start)
+    selected_staff: dict[str, Any] | None = None
+    if staff_id is not None:
+        staff_rows = await fetch_staff(
+            db,
+            allowed_company_ids=allowed_company_ids,
+            force_allowed=force_allowed,
+            include_staff_ids=[staff_id],
+            staff_id=staff_id,
+        )
+        selected_staff = staff_rows[0] if staff_rows else None
+        if selected_staff is not None:
+            if company_id is None:
+                company_id = int(selected_staff['company_id'])
+            elif int(selected_staff['company_id']) != company_id:
+                selected_staff = None
+        if selected_staff is None and company_id is None:
+            company_id = -1
+
+    if company_id is not None:
+        branches = [branch for branch in branches if branch['id'] == company_id]
+
+    company_ids = [int(branch['id']) for branch in branches]
+    plan_start, plan_end = await resolve_plan_period(db, start, end, company_ids)
+    catalog = await metric_catalog(db, company_ids)
+    plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids, catalog)
+
+    if company_id is None:
+        return await _plan_fact_network(
+            db,
+            start=start,
+            end=end,
+            plan_start=plan_start,
+            plan_end=plan_end,
+            branches=branches,
+            plans_by_company=plans_by_company,
+            catalog=catalog,
+            staff_group=staff_group,
+            staff_position_ids=staff_position_ids,
+            staff_view=staff_view,
+            for_ratings=for_ratings,
+            factual_at=factual_at,
+        )
+    if not company_ids:
+        return _plan_fact_empty(
+            start=start,
+            end=end,
+            plan_start=plan_start,
+            plan_end=plan_end,
+            catalog=catalog,
+            selected_staff=selected_staff,
+            staff_group=staff_group,
+            staff_position_ids=staff_position_ids,
+            for_ratings=for_ratings,
+        )
+    return await _plan_fact_single_branch(
+        db,
+        start=start,
+        end=end,
+        plan_start=plan_start,
+        plan_end=plan_end,
+        branch=branches[0],
+        branch_plan=plans_by_company.get(company_ids[0], {}),
+        catalog=catalog,
+        staff_id=staff_id,
+        staff_group=staff_group,
+        staff_position_ids=staff_position_ids,
+        staff_view=staff_view,
+        selected_staff=selected_staff,
+        for_ratings=for_ratings,
+        include_branch_row=include_branch_row,
+        factual_at=factual_at,
+    )
 
 

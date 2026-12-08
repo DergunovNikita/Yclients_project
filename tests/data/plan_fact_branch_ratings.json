@@ -1,0 +1,1493 @@
+{
+ "period": {
+  "start": "2025-03-01",
+  "end": "2025-04-30"
+ },
+ "plan_period": {
+  "start": "2025-03-01",
+  "end": "2025-04-30"
+ },
+ "view_scope": "staff",
+ "branch": {
+  "id": 1,
+  "title": "Alpha",
+  "group_id": 1,
+  "reporting_start_date": null,
+  "reporting_end_date": null
+ },
+ "selected_staff": null,
+ "selected_staff_plan": null,
+ "parent_group": {
+  "company_id": 1,
+  "title": "Alpha",
+  "scope": "branch",
+  "metrics": [
+   {
+    "code": "revenue",
+    "plan": 300000.0,
+    "fact": 13100.0,
+    "remaining": 286900.0,
+    "completion_pct": 4.37,
+    "status": "bad"
+   },
+   {
+    "code": "avg_check_total",
+    "plan": 2142.86,
+    "fact": 1310.0,
+    "remaining": 832.86,
+    "completion_pct": 61.13,
+    "status": "bad"
+   },
+   {
+    "code": "clients",
+    "plan": 140.0,
+    "fact": 10.0,
+    "remaining": 130.0,
+    "completion_pct": 7.14,
+    "status": "bad"
+   },
+   {
+    "code": "wax_qty",
+    "plan": null,
+    "fact": 4.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "camouflage_qty",
+    "plan": null,
+    "fact": 1.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "face_care_qty",
+    "plan": null,
+    "fact": 0.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "head_care_qty",
+    "plan": null,
+    "fact": 0.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "cosmo_qty",
+    "plan": null,
+    "fact": 3.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "cosmo_sum",
+    "plan": null,
+    "fact": 750.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "opz_qty",
+    "plan": null,
+    "fact": 9.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "opz_pct",
+    "plan": null,
+    "fact": 90.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "extra_services_qty",
+    "plan": null,
+    "fact": 5.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "extra_services_pct",
+    "plan": null,
+    "fact": 50.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   },
+   {
+    "code": "reviews_qty",
+    "plan": null,
+    "fact": 11.0,
+    "remaining": null,
+    "completion_pct": null,
+    "status": "no-plan"
+   }
+  ]
+ },
+ "metrics": [
+  {
+   "code": "revenue",
+   "label": "Выручка",
+   "format": "money"
+  },
+  {
+   "code": "avg_check_total",
+   "label": "СЧ общий",
+   "format": "money"
+  },
+  {
+   "code": "clients",
+   "label": "Завершённые визиты",
+   "format": "number"
+  },
+  {
+   "code": "wax_qty",
+   "label": "Воск, шт",
+   "format": "number",
+   "kpi_group": true
+  },
+  {
+   "code": "camouflage_qty",
+   "label": "Камуфляж, шт",
+   "format": "number",
+   "kpi_group": true
+  },
+  {
+   "code": "face_care_qty",
+   "label": "Уход лицо, шт",
+   "format": "number",
+   "kpi_group": true
+  },
+  {
+   "code": "head_care_qty",
+   "label": "Уход голова, шт",
+   "format": "number",
+   "kpi_group": true
+  },
+  {
+   "code": "cosmo_qty",
+   "label": "Космо, шт",
+   "format": "number"
+  },
+  {
+   "code": "cosmo_sum",
+   "label": "Космо сумм.",
+   "format": "money"
+  },
+  {
+   "code": "opz_qty",
+   "label": "ОПЗ, шт",
+   "format": "number"
+  },
+  {
+   "code": "opz_pct",
+   "label": "ОПЗ,%",
+   "format": "percent"
+  },
+  {
+   "code": "extra_services_qty",
+   "label": "Доп. услуги, шт",
+   "format": "number"
+  },
+  {
+   "code": "extra_services_pct",
+   "label": "% доп.услуг",
+   "format": "percent"
+  },
+  {
+   "code": "reviews_qty",
+   "label": "Отзывы",
+   "format": "number"
+  }
+ ],
+ "metric_sets": {
+  "branch": [
+   {
+    "code": "revenue",
+    "label": "Выручка",
+    "format": "money"
+   },
+   {
+    "code": "avg_check_total",
+    "label": "СЧ общий",
+    "format": "money"
+   },
+   {
+    "code": "clients",
+    "label": "Завершённые визиты",
+    "format": "number"
+   },
+   {
+    "code": "wax_qty",
+    "label": "Воск, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "camouflage_qty",
+    "label": "Камуфляж, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "face_care_qty",
+    "label": "Уход лицо, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "head_care_qty",
+    "label": "Уход голова, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "cosmo_qty",
+    "label": "Космо, шт",
+    "format": "number"
+   },
+   {
+    "code": "cosmo_sum",
+    "label": "Космо сумм.",
+    "format": "money"
+   },
+   {
+    "code": "opz_qty",
+    "label": "ОПЗ, шт",
+    "format": "number"
+   },
+   {
+    "code": "opz_pct",
+    "label": "ОПЗ,%",
+    "format": "percent"
+   },
+   {
+    "code": "extra_services_qty",
+    "label": "Доп. услуги, шт",
+    "format": "number"
+   },
+   {
+    "code": "extra_services_pct",
+    "label": "% доп.услуг",
+    "format": "percent"
+   },
+   {
+    "code": "reviews_qty",
+    "label": "Отзывы",
+    "format": "number"
+   }
+  ],
+  "barber": [
+   {
+    "code": "revenue",
+    "label": "Выручка",
+    "format": "money"
+   },
+   {
+    "code": "avg_check_total",
+    "label": "СЧ общий",
+    "format": "money"
+   },
+   {
+    "code": "clients",
+    "label": "Завершённые визиты",
+    "format": "number"
+   },
+   {
+    "code": "wax_qty",
+    "label": "Воск, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "camouflage_qty",
+    "label": "Камуфляж, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "face_care_qty",
+    "label": "Уход лицо, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "head_care_qty",
+    "label": "Уход голова, шт",
+    "format": "number",
+    "kpi_group": true
+   },
+   {
+    "code": "cosmo_qty",
+    "label": "Космо, шт",
+    "format": "number"
+   },
+   {
+    "code": "cosmo_sum",
+    "label": "Космо сумм.",
+    "format": "money"
+   },
+   {
+    "code": "opz_qty",
+    "label": "ОПЗ, шт",
+    "format": "number"
+   },
+   {
+    "code": "opz_pct",
+    "label": "ОПЗ,%",
+    "format": "percent"
+   },
+   {
+    "code": "extra_services_qty",
+    "label": "Доп. услуги, шт",
+    "format": "number"
+   },
+   {
+    "code": "extra_services_pct",
+    "label": "% доп.услуг",
+    "format": "percent"
+   }
+  ],
+  "administrator": [
+   {
+    "code": "clients",
+    "label": "Завершённые визиты",
+    "format": "number"
+   },
+   {
+    "code": "cosmo_qty",
+    "label": "Космо, шт",
+    "format": "number"
+   },
+   {
+    "code": "cosmo_sum",
+    "label": "Космо сумм.",
+    "format": "money"
+   },
+   {
+    "code": "opz_qty",
+    "label": "ОПЗ, шт",
+    "format": "number"
+   },
+   {
+    "code": "opz_pct",
+    "label": "ОПЗ,%",
+    "format": "percent"
+   },
+   {
+    "code": "extra_services_qty",
+    "label": "Доп. услуги, шт",
+    "format": "number"
+   },
+   {
+    "code": "extra_services_pct",
+    "label": "% доп.услуг",
+    "format": "percent"
+   },
+   {
+    "code": "reviews_qty",
+    "label": "Отзывы",
+    "format": "number"
+   }
+  ]
+ },
+ "plan_rules": null,
+ "diagnostics": [
+  {
+   "code": "admin_barber_clients_mismatch",
+   "severity": "warning",
+   "message": "Сумма завершённых визитов в факте у администраторов не равна сумме завершённых визитов в факте у барберов",
+   "company_id": 1,
+   "barber_clients_fact": 9.0,
+   "administrator_clients_fact": 7.0
+  },
+  {
+   "code": "staff_schedule_coverage",
+   "severity": "warning",
+   "message": "Графики администраторов покрывают не весь выбранный период",
+   "company_id": 1,
+   "company_title": "Alpha",
+   "required_start": "2025-02-28",
+   "required_end": "2025-04-30",
+   "covered_start": "2025-03-01",
+   "covered_end": "2025-03-31"
+  }
+ ],
+ "goods_kpi_execution": [
+  {
+   "code": "wax_qty",
+   "label": "Воск, шт",
+   "format": "number",
+   "plan": null,
+   "fact": 3.0,
+   "remaining": null,
+   "completion_pct": null,
+   "status": "no-plan"
+  },
+  {
+   "code": "camouflage_qty",
+   "label": "Камуфляж, шт",
+   "format": "number",
+   "plan": null,
+   "fact": 1.0,
+   "remaining": null,
+   "completion_pct": null,
+   "status": "no-plan"
+  },
+  {
+   "code": "face_care_qty",
+   "label": "Уход лицо, шт",
+   "format": "number",
+   "plan": null,
+   "fact": 0.0,
+   "remaining": null,
+   "completion_pct": null,
+   "status": "no-plan"
+  },
+  {
+   "code": "head_care_qty",
+   "label": "Уход голова, шт",
+   "format": "number",
+   "plan": null,
+   "fact": 0.0,
+   "remaining": null,
+   "completion_pct": null,
+   "status": "no-plan"
+  }
+ ],
+ "groups": [
+  {
+   "company_id": 1,
+   "company_title": "Alpha",
+   "staff_id": 3,
+   "title": "Admin A",
+   "position": "Администратор",
+   "scope": "staff",
+   "category": "administrator",
+   "category_label": "Администраторы",
+   "metrics": [
+    {
+     "code": "clients",
+     "plan": 70.0,
+     "fact": 7.0,
+     "remaining": 63.0,
+     "completion_pct": 10.0,
+     "status": "bad",
+     "calculation_scope": "administrator_records"
+    },
+    {
+     "code": "cosmo_qty",
+     "plan": null,
+     "fact": 1.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_sum",
+     "plan": null,
+     "fact": 450.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_qty",
+     "plan": null,
+     "fact": 9.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "administrator_records"
+    },
+    {
+     "code": "opz_pct",
+     "plan": null,
+     "fact": 128.57,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "administrator_records"
+    },
+    {
+     "code": "extra_services_qty",
+     "plan": null,
+     "fact": 3.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "administrator_records"
+    },
+    {
+     "code": "extra_services_pct",
+     "plan": null,
+     "fact": 42.86,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "administrator_records"
+    },
+    {
+     "code": "reviews_qty",
+     "plan": null,
+     "fact": 10.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    }
+   ]
+  },
+  {
+   "company_id": 1,
+   "company_title": "Alpha",
+   "staff_id": 4,
+   "title": "Admin B",
+   "position": "Барбер",
+   "scope": "staff",
+   "category": "barber",
+   "category_label": "Барберы",
+   "metrics": [
+    {
+     "code": "revenue",
+     "plan": null,
+     "fact": 1000.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "avg_check_total",
+     "plan": null,
+     "fact": 500.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "clients",
+     "plan": null,
+     "fact": 2.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "wax_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "camouflage_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "face_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "head_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_sum",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_pct",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_qty",
+     "plan": null,
+     "fact": 1.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_pct",
+     "plan": null,
+     "fact": 50.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    }
+   ]
+  },
+  {
+   "company_id": 1,
+   "company_title": "Alpha",
+   "staff_id": 1,
+   "title": "Base barber",
+   "position": "Барбер",
+   "scope": "staff",
+   "category": "barber",
+   "category_label": "Барберы",
+   "metrics": [
+    {
+     "code": "revenue",
+     "plan": 80000.0,
+     "fact": 4700.0,
+     "remaining": 75300.0,
+     "completion_pct": 5.88,
+     "status": "bad",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "avg_check_total",
+     "plan": 2000.0,
+     "fact": 1566.67,
+     "remaining": 433.33,
+     "completion_pct": 78.33,
+     "status": "bad",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "clients",
+     "plan": 40.0,
+     "fact": 3.0,
+     "remaining": 37.0,
+     "completion_pct": 7.5,
+     "status": "bad",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "wax_qty",
+     "plan": null,
+     "fact": 1.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "camouflage_qty",
+     "plan": null,
+     "fact": 1.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "face_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "head_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_qty",
+     "plan": 0.0,
+     "fact": 2.0,
+     "remaining": -2.0,
+     "completion_pct": 100.0,
+     "status": "ok",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_sum",
+     "plan": 0.0,
+     "fact": 300.0,
+     "remaining": -300.0,
+     "completion_pct": 100.0,
+     "status": "ok",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_qty",
+     "plan": 0.0,
+     "fact": 2.0,
+     "remaining": -2.0,
+     "completion_pct": 100.0,
+     "status": "ok",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_pct",
+     "plan": 0.0,
+     "fact": 66.67,
+     "remaining": -66.67,
+     "completion_pct": 100.0,
+     "status": "ok",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_qty",
+     "plan": null,
+     "fact": 2.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_pct",
+     "plan": null,
+     "fact": 66.67,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    }
+   ]
+  },
+  {
+   "company_id": 1,
+   "company_title": "Alpha",
+   "staff_id": 5,
+   "title": "Idle barber",
+   "position": "Барбер",
+   "scope": "staff",
+   "category": "barber",
+   "category_label": "Барберы",
+   "metrics": [
+    {
+     "code": "revenue",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "avg_check_total",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "clients",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "wax_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "camouflage_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "face_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "head_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_sum",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_pct",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_pct",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    }
+   ]
+  },
+  {
+   "company_id": 1,
+   "company_title": "Alpha",
+   "staff_id": 2,
+   "title": "Top barber",
+   "position": "ТОП-барбер",
+   "scope": "staff",
+   "category": "barber",
+   "category_label": "Барберы",
+   "metrics": [
+    {
+     "code": "revenue",
+     "plan": null,
+     "fact": 6500.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "avg_check_total",
+     "plan": null,
+     "fact": 1625.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "clients",
+     "plan": 36.0,
+     "fact": 4.0,
+     "remaining": 32.0,
+     "completion_pct": 11.11,
+     "status": "bad",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "wax_qty",
+     "plan": null,
+     "fact": 2.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "camouflage_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "face_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "head_care_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_qty",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "cosmo_sum",
+     "plan": null,
+     "fact": 0.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_qty",
+     "plan": null,
+     "fact": 2.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "opz_pct",
+     "plan": null,
+     "fact": 50.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_qty",
+     "plan": null,
+     "fact": 2.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    },
+    {
+     "code": "extra_services_pct",
+     "plan": null,
+     "fact": 50.0,
+     "remaining": null,
+     "completion_pct": null,
+     "status": "no-plan",
+     "calculation_scope": "personal"
+    }
+   ]
+  }
+ ],
+ "staff_leaderboards": {
+  "extra_services_barber_rankings": {
+   "qty": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 66.67,
+     "sum": 2700.0,
+     "avg": 1350.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Top barber",
+     "staff_id": 2,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 50.0,
+     "sum": 4000.0,
+     "avg": 2000.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Admin B",
+     "staff_id": 4,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "pct": 50.0,
+     "sum": 1000.0,
+     "avg": 1000.0,
+     "share_pct": 20.0
+    }
+   ],
+   "sum": [
+    {
+     "staff": "Top barber",
+     "staff_id": 2,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 50.0,
+     "sum": 4000.0,
+     "avg": 2000.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 66.67,
+     "sum": 2700.0,
+     "avg": 1350.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Admin B",
+     "staff_id": 4,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "pct": 50.0,
+     "sum": 1000.0,
+     "avg": 1000.0,
+     "share_pct": 20.0
+    }
+   ],
+   "pct": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 66.67,
+     "sum": 2700.0,
+     "avg": 1350.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Admin B",
+     "staff_id": 4,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "pct": 50.0,
+     "sum": 1000.0,
+     "avg": 1000.0,
+     "share_pct": 20.0
+    },
+    {
+     "staff": "Top barber",
+     "staff_id": 2,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 50.0,
+     "sum": 4000.0,
+     "avg": 2000.0,
+     "share_pct": 40.0
+    }
+   ],
+   "avg": [
+    {
+     "staff": "Top barber",
+     "staff_id": 2,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 50.0,
+     "sum": 4000.0,
+     "avg": 2000.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 66.67,
+     "sum": 2700.0,
+     "avg": 1350.0,
+     "share_pct": 40.0
+    },
+    {
+     "staff": "Admin B",
+     "staff_id": 4,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "pct": 50.0,
+     "sum": 1000.0,
+     "avg": 1000.0,
+     "share_pct": 20.0
+    }
+   ]
+  },
+  "extra_services_admin": [
+   {
+    "staff": "Admin A",
+    "staff_id": 3,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "qty": 3.0,
+    "pct": 42.86
+   }
+  ],
+  "extra_services_admin_rankings": {
+   "qty": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 3.0,
+     "pct": 42.86
+    }
+   ],
+   "pct": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 3.0,
+     "pct": 42.86
+    }
+   ]
+  },
+  "cosmo_barber_rankings": {
+   "qty": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "sum": 300.0,
+     "avg": 150.0,
+     "pct": 6.38,
+     "share_pct": 100.0
+    }
+   ],
+   "sum": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "sum": 300.0,
+     "avg": 150.0,
+     "pct": 6.38,
+     "share_pct": 100.0
+    }
+   ],
+   "pct": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "sum": 300.0,
+     "avg": 150.0,
+     "pct": 6.38,
+     "share_pct": 100.0
+    }
+   ],
+   "avg": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "sum": 300.0,
+     "avg": 150.0,
+     "pct": 6.38,
+     "share_pct": 100.0
+    }
+   ]
+  },
+  "cosmo_admin_rankings": {
+   "qty": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "sum": 450.0,
+     "avg": 450.0,
+     "pct": null,
+     "share_pct": 100.0
+    }
+   ],
+   "sum": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "sum": 450.0,
+     "avg": 450.0,
+     "pct": null,
+     "share_pct": 100.0
+    }
+   ],
+   "avg": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 1.0,
+     "sum": 450.0,
+     "avg": 450.0,
+     "pct": null,
+     "share_pct": 100.0
+    }
+   ]
+  },
+  "opz_barber_rankings": {
+   "qty": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 66.67
+    },
+    {
+     "staff": "Top barber",
+     "staff_id": 2,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 50.0
+    }
+   ],
+   "pct": [
+    {
+     "staff": "Base barber",
+     "staff_id": 1,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 66.67
+    },
+    {
+     "staff": "Top barber",
+     "staff_id": 2,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 2.0,
+     "pct": 50.0
+    }
+   ]
+  },
+  "opz_admin": [
+   {
+    "staff": "Admin A",
+    "staff_id": 3,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "qty": 9.0,
+    "pct": 128.57
+   }
+  ],
+  "opz_admin_rankings": {
+   "qty": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 9.0,
+     "pct": 128.57
+    }
+   ],
+   "pct": [
+    {
+     "staff": "Admin A",
+     "staff_id": 3,
+     "company_id": 1,
+     "company_title": "Alpha",
+     "qty": 9.0,
+     "pct": 128.57
+    }
+   ]
+  },
+  "reviews_admin": [
+   {
+    "staff": "Admin A",
+    "staff_id": 3,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 10.0
+   }
+  ],
+  "revenue_barber": [
+   {
+    "staff": "Top barber",
+    "staff_id": 2,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 6500.0
+   },
+   {
+    "staff": "Base barber",
+    "staff_id": 1,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 4700.0
+   },
+   {
+    "staff": "Admin B",
+    "staff_id": 4,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 1000.0
+   }
+  ],
+  "avg_check_barber": [
+   {
+    "staff": "Top barber",
+    "staff_id": 2,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 1625.0,
+    "visits": 4.0
+   },
+   {
+    "staff": "Base barber",
+    "staff_id": 1,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 1566.67,
+    "visits": 3.0
+   },
+   {
+    "staff": "Admin B",
+    "staff_id": 4,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "value": 500.0,
+    "visits": 2.0
+   }
+  ],
+  "avg_check_plan_branch": [
+   {
+    "staff": "Alpha",
+    "staff_id": null,
+    "company_id": 1,
+    "company_title": null,
+    "plan": 2142.86,
+    "fact": 1310.0,
+    "pct": 61.13
+   }
+  ],
+  "avg_check_plan_staff": [
+   {
+    "staff": "Base barber",
+    "staff_id": 1,
+    "company_id": 1,
+    "company_title": "Alpha",
+    "plan": 2000.0,
+    "fact": 1566.67,
+    "pct": 78.33
+   }
+  ]
+ }
+}

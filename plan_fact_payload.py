@@ -8,6 +8,7 @@ of `dashboard_service`, which imports this module. The row keys and table ids of
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Any, Optional
 
 from plan_config import (
@@ -16,6 +17,20 @@ from plan_config import (
     is_visible_staff_plan,
     metric_scope_for_category,
 )
+
+
+def plan_fact_period_keys(start: date, end: date, plan_start: date, plan_end: date) -> dict[str, Any]:
+    """The first two keys of every Plan/fact answer: the window asked about and the window the plan was read for."""
+    return {
+        'period': {'start': start.isoformat(), 'end': end.isoformat()},
+        'plan_period': {'start': plan_start.isoformat(), 'end': plan_end.isoformat()},
+    }
+
+
+def plan_fact_metric_keys(catalog: MetricCatalog) -> dict[str, Any]:
+    """The metric definitions of an answer. They are a separate half because they do not sit next to the period
+    in any answer: the order of keys is part of the response, so each shape splices the halves where it always did."""
+    return {'metrics': list(catalog.metrics), 'metric_sets': catalog.sets_payload()}
 
 
 def derive_metric_values(
