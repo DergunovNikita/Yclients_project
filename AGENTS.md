@@ -25,7 +25,7 @@
 Модули в корне; фронтенд в `web/`, служебные скрипты в `scripts/`:
 ```
 # ETL / данные
-alembic/           — миграции (`0001…`); `docker/` — entrypoint; `tests/` — pytest
+alembic/           — миграции (`0001…`); `docker/` — entrypoint; `tests/` — pytest; `docs/` — тематические правила (см. таблицу ниже)
 api_types.py        — типы входа API: `INT32_MIN` / `INT32_MAX`, `Int32Id`, `MAX_BODY_ITEMS`
 api.py              — FastAPI-приложение: роутеры, health-пробы (`/health` и на `HEAD`), sync control (`/sync/*`), middleware, обработчики ошибок; без `GET /` и `__main__` (запуск через uvicorn)
 sync_pipeline.py    — основной ETL (extract → transform → load)
@@ -102,25 +102,26 @@ deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршру�
 ## Тематические документы: правишь X — читай Y
 
 Здесь только ядро: общие правила и то, что нужно в любой задаче. Инварианты по областям лежат в `docs/` и **в контекст сами не
-подгружаются** — перед правкой в области откройте её файл целиком. Разделы ссылаются друг на друга по заголовку: найти
-(`grep -rn "### <заголовок>" AGENTS.md docs/`).
+подгружаются** — перед правкой в области откройте её файл целиком; затрагивает несколько областей — все подходящие. Разделы
+ссылаются друг на друга по заголовку: найти (`grep -rnE '^#+ <заголовок>' AGENTS.md docs/`), сомневаетесь — `grep -rn "<идентификатор>" docs/`.
 
 | Правишь | Читай |
 |---|---|
-| `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, порядок филиалов, сравнение периодов | `docs/reporting.md` |
+| `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
 | ОПЗ, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
-| `manual_fact*`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики | `docs/manual-facts-and-payments.md` |
-| `auth_*.py`, `portal_*.py`, `onboarding_routes.py`, `data_sources.py`, роли, скоуп `company_ids` / `staff_ids`, скрытие денег и блоков | `docs/roles-and-access.md` |
+| `manual_fact*`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики; на фронте `manualEntryEditor.js`, `manualEditors.js`, `editorDrafts.js` | `docs/manual-facts-and-payments.md` |
+| `auth_*.py`, `portal_*.py`, `open_paths.py`, `onboarding_routes.py`, `data_sources.py`, `yclients_credential*.py`, роли и зеркальные строки `staff` (`models.py`), скоуп `company_ids` / `staff_ids`, скрытие денег и блоков; на фронте `auth.js`, `idleSession.js`, `personalScope.js`, `multiSelect.js` | `docs/roles-and-access.md` |
 | `sync_*.py`, `yclients_api.py`, `deploy/`, `.github/workflows/`, nginx | `docs/sync-and-infra.md` |
-| `web/`: разметка, стили, графики, навигация, тема, снимок таблицы | `docs/web-ui.md` |
-| `kpi_group*.py`, `plan_config.py`, вкладка «Услуги» | `docs/kpi-groups.md` |
+| `web/`: разметка, стили, графики, навигация, тема, снимок таблицы (по теме файла — см. строки выше: период и отчёты, редакторы ввода, сессия и доступ) | `docs/web-ui.md` |
+| `kpi_group*.py`, вкладка «Услуги» (`kpiGroups.js`) | `docs/kpi-groups.md` |
+| `dashboard_routes.py`, `api.py`, `plan_config.py` — по теме эндпоинта или метрики: отчёты → `reporting`, роли и скрытие денег (`MONEY_METRICS`, `PAYLOAD_MONEY_CODES`) → `roles-and-access`, ввод и план → `manual-facts-and-payments`, KPI-группы → `kpi-groups` | `docs/*.md` |
 
 Сквозные инварианты, которые нарушают чаще всего:
 - Окно отчётности филиала стоит на **каждом** пути, считающем факты; новый запрос по фактам обязан добавить и его.
 - Правило с SQL- и Python-близнецом правится в обоих местах сразу.
-- Английские `detail` ошибок — контракт с фронтом (SPA печатает их дословно): правка строки требует правки `web/`.
+- Английские `detail` ошибок, на которые ветвится фронт (KPI-группы, редакторы ввода), — контракт: SPA печатает их дословно, правка строки требует правки `web/`.
 - Роль не должна получить то, что скрыто, — лишнее вычищается на сервере, а не прячется на клиенте.
-- Ручной ввод пишется с оптимистичной блокировкой: чужое значение — 409 на весь пакет, ничего не пишется.
+- Ручные факты и Яндекс Пэй пишутся с оптимистичной блокировкой: чужое значение — 409 на весь пакет, ничего не пишется (План сохраняется без неё: побеждает последнее сохранение).
 - Тесты не проверяют текст интерфейса, CSS и магические числа; тест называет поломку, которую ловит.
 
 ## Code Style & Quality
@@ -297,6 +298,7 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
 ```
 
 ## Security
+Раздел «API Authentication» (сессии, `X-Proxy-Secret`, refresh-cookie) лежит в `docs/roles-and-access.md`, «Фронтенд на VM: nginx, same-origin» — в `docs/sync-and-infra.md`.
 
 ### Credentials & Secrets
 - Все секреты через `.env` — НИКОГДА не коммитить
@@ -337,4 +339,3 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
    `nginx -s reload`; пока этого нет, маршрут на сайте отвечает 404, шаг CI печатает warning). Клиентские заголовки запроса, кроме явного
    списка (`Accept`, `Content-Type`, `Cookie`, `User-Agent`, `X-CSRF-Token`, `X-Portal-Account-Id`), nginx отбрасывает: новому заголовку
    нужен `proxy_set_header` в site-конфиге (приватная документация).
-
