@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     Time,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base
 
@@ -85,7 +86,7 @@ class Company(Base):
 class ServiceCategoryCatalog(Base):
     __tablename__ = 'service_category_catalog'
 
-    company_id = Column(Integer, ForeignKey('companies.id'), primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     category_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
     weight = Column(Integer)
@@ -100,7 +101,7 @@ class ServiceCategoryCatalog(Base):
 class ServiceCatalog(Base):
     __tablename__ = 'service_catalog'
 
-    company_id = Column(Integer, ForeignKey('companies.id'), primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     service_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
     price_min = Column(Float)
@@ -243,7 +244,7 @@ class Client(Base):
 class AccountCatalog(Base):
     __tablename__ = 'account_catalog'
 
-    company_id = Column(Integer, ForeignKey('companies.id'), primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     account_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
     type = Column(Integer, index=True)
@@ -258,7 +259,7 @@ class AccountCatalog(Base):
 class GoodCategoryCatalog(Base):
     __tablename__ = 'good_category_catalog'
 
-    company_id = Column(Integer, ForeignKey('companies.id'), primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     category_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
     parent_category_id = Column(Integer, index=True)
@@ -272,7 +273,7 @@ class GoodCategoryCatalog(Base):
 class GoodCatalog(Base):
     __tablename__ = 'good_catalog'
 
-    company_id = Column(Integer, ForeignKey('companies.id'), primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     good_id = Column(Integer, primary_key=True)
     title = Column(String, nullable=False)
     cost = Column(Float)
@@ -495,7 +496,7 @@ class PlanBranchSetting(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     period_start = Column(Date, nullable=False, index=True)
     period_end = Column(Date, nullable=False, index=True)
-    company_id = Column(Integer, ForeignKey('companies.id'), nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
     cosmo_pct = Column(Float)
     opz_pct = Column(Float)
     cosmo_price = Column(Float)
@@ -520,8 +521,8 @@ class PlanStaffInput(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     period_start = Column(Date, nullable=False, index=True)
     period_end = Column(Date, nullable=False, index=True)
-    company_id = Column(Integer, ForeignKey('companies.id'), nullable=False, index=True)
-    staff_id = Column(Integer, ForeignKey('staff.id'), nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
+    staff_id = Column(Integer, ForeignKey('staff.id', ondelete='CASCADE'), nullable=False, index=True)
     staff_category = Column(String, nullable=False, index=True)
     clients = Column(Float)
     avg_check_total = Column(Float)
@@ -551,8 +552,8 @@ class ManualFactMetric(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     period_start = Column(Date, nullable=False, index=True)
     period_end = Column(Date, nullable=False, index=True)
-    company_id = Column(Integer, ForeignKey('companies.id'), nullable=False, index=True)
-    staff_id = Column(Integer, ForeignKey('staff.id'), nullable=False, index=True)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False, index=True)
+    staff_id = Column(Integer, ForeignKey('staff.id', ondelete='CASCADE'), nullable=False, index=True)
     metric_code = Column(String, nullable=False, index=True)
     value = Column(Float, nullable=False)
     source = Column(String, default='dashboard')
@@ -666,12 +667,15 @@ class PortalBranch(Base):
     __table_args__ = (
         Index('ix_portal_branches_portal_account_id', 'portal_account_id'),
         Index('ix_portal_branches_company_id', 'company_id', unique=True),
+        UniqueConstraint('portal_account_id', 'company_id', name='uq_portal_branch_account_company'),
         {'schema': SYSTEM_SCHEMA},
     )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    portal_account_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id'), nullable=False)
-    company_id = Column(Integer, ForeignKey('companies.id'), nullable=False)
+    portal_account_id = Column(
+        Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id', ondelete='CASCADE'), nullable=False
+    )
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False)
     # Owner-chosen position in branch lists; NULL falls back to the opening-date order.
     sort_order = Column(Integer, nullable=True)
 
@@ -779,6 +783,7 @@ class PortalUserBranch(Base):
     __table_args__ = (
         Index('ix_portal_user_branches_user_id', 'user_id'),
         Index('ix_portal_user_branches_company_id', 'company_id'),
+        UniqueConstraint('user_id', 'company_id', name='uq_portal_user_branch'),
         {'schema': SYSTEM_SCHEMA},
     )
 
