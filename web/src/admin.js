@@ -881,7 +881,7 @@ function filterUsers(rows, query) {
 }
 
 function renderUsers() {
-  const query = usersSearch?.value || '';
+  const query = usersSearch.value || '';
   const filtered = usersSort.apply(filterUsers(users, query));
   tableBody.innerHTML = filtered.length
     ? filtered
@@ -946,7 +946,7 @@ function renderInitialPasswordsTable() {
     return;
   }
   initialPasswordsSection.hidden = false;
-  const query = initialPasswordsSearch?.value || '';
+  const query = initialPasswordsSearch.value || '';
   const filtered = initialPasswordsSort.apply(filterInitialPasswords(initialPasswords, query));
   initialPasswordsBody.innerHTML = filtered.length
     ? filtered
@@ -1182,7 +1182,7 @@ async function saveMetricVisibility() {
   updateMetricVisibilityEditor();
 }
 
-metricVisibilityBody?.addEventListener('change', updateMetricVisibilityEditor);
+metricVisibilityBody.addEventListener('change', updateMetricVisibilityEditor);
 metricVisibilitySaveBtn.addEventListener('click', saveMetricVisibility);
 floatingSaveButton.addEventListener('click', saveMetricVisibility);
 metricVisibilityDiscardBtn.addEventListener('click', discardMetricVisibility);
@@ -1202,7 +1202,7 @@ const isYclientsCredentialDirty = () => fieldsSnapshot(yclientsCredentialFields)
 
 function resetYclientsCredentialForm() {
   editingYclientsCredentialId = null;
-  yclientsCredentialsForm?.reset();
+  yclientsCredentialsForm.reset();
   if (yclientsCredentialActive) {
     yclientsCredentialActive.checked = true;
   }
@@ -1385,7 +1385,7 @@ document.addEventListener('click', (event) => {
   }
 });
 
-createStaffAccountForm?.addEventListener('submit', async (event) => {
+createStaffAccountForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   hideFieldError(createStaffAccountErrorEl);
   if (!pendingStaffAccountId) return;
@@ -1504,7 +1504,7 @@ async function saveYclientsCredential(event) {
   }
 }
 
-yclientsCredentialsBody?.addEventListener('click', async (event) => {
+yclientsCredentialsBody.addEventListener('click', async (event) => {
   const editBtn = event.target.closest('[data-edit-yclients-credential]');
   const testBtn = event.target.closest('[data-test-yclients-credential]');
   const deleteBtn = event.target.closest('[data-delete-yclients-credential]');
@@ -1576,24 +1576,24 @@ createForm.addEventListener('submit', async (event) => {
   }
 });
 
-initialPasswordsSearch?.addEventListener('input', renderInitialPasswordsTable);
-initialPasswordsBody?.addEventListener('click', (event) => {
+initialPasswordsSearch.addEventListener('input', renderInitialPasswordsTable);
+initialPasswordsBody.addEventListener('click', (event) => {
   const button = event.target.closest('[data-resend-invite]');
   if (!button) return;
   resendInvite(Number(button.dataset.resendInvite), button);
 });
-usersSearch?.addEventListener('input', renderUsers);
-yclientsCredentialsForm?.addEventListener('submit', saveYclientsCredential);
-testYclientsCredentialDraftBtn?.addEventListener('click', testDraftYclientsCredential);
-cancelYclientsCredentialEditBtn?.addEventListener('click', resetYclientsCredentialForm);
+usersSearch.addEventListener('input', renderUsers);
+yclientsCredentialsForm.addEventListener('submit', saveYclientsCredential);
+testYclientsCredentialDraftBtn.addEventListener('click', testDraftYclientsCredential);
+cancelYclientsCredentialEditBtn.addEventListener('click', resetYclientsCredentialForm);
 document.getElementById('open-create-user').addEventListener('click', openCreateModal);
-provisionAccountsBtn?.addEventListener('click', provisionAllAccounts);
+provisionAccountsBtn.addEventListener('click', provisionAllAccounts);
 document.getElementById('close-create-user').addEventListener('click', closeCreateModal);
-saveCredentialsExcelBtn?.addEventListener('click', saveCredentialsAsCsv);
-distributeCredentialsBtn?.addEventListener('click', distributeCredentials);
+saveCredentialsExcelBtn.addEventListener('click', saveCredentialsAsCsv);
+distributeCredentialsBtn.addEventListener('click', distributeCredentials);
 document.getElementById('close-credentials').addEventListener('click', closeCredentialsModal);
 document.getElementById('close-credentials-btn').addEventListener('click', closeCredentialsModal);
-credentialsModal.querySelector('[data-close-modal="credentials"]')?.addEventListener('click', closeCredentialsModal);
+credentialsModal.querySelector('[data-close-modal="credentials"]').addEventListener('click', closeCredentialsModal);
 document.getElementById('cancel-create-user').addEventListener('click', closeCreateModal);
 document.getElementById('close-edit-user').addEventListener('click', closeEditModal);
 document.getElementById('cancel-edit-user').addEventListener('click', closeEditModal);
@@ -1690,7 +1690,7 @@ async function init() {
   }
 }
 
-tenantSelect?.addEventListener('change', async () => {
+tenantSelect.addEventListener('change', async () => {
   const previous = selectedPortalAccountId();
   const proceed = await leaveGuard.run(() => {});
   if (!proceed) {
