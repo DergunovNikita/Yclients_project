@@ -16,8 +16,8 @@ import dashboard_filters
 import dashboard_reports
 import dashboard_routes
 import dashboard_service
-import reports_finance
 import reports_team
+import reports_year_over_year
 import sync_pipeline
 from auth_scope import AccessContext
 from conftest import issue_access_token
@@ -3496,7 +3496,7 @@ async def test_year_over_year_masks_opz_when_dependent_appointments_are_uncovere
     assert year_2025['missing_components'] == ['appointments_detail']
     assert year_2025['opz_qty'] is None
     assert year_2025['opz_pct'] is None
-    for metric in reports_finance.OPZ_SPLIT_METRICS:
+    for metric in reports_year_over_year.OPZ_SPLIT_METRICS:
         assert year_2025[metric] is None, metric
     assert year_2025['revenue'] == 0.0
     assert year_2025['appointments'] == 0
@@ -3717,7 +3717,7 @@ async def test_year_over_year_masks_monthly_opz_without_hiding_revenue_and_visit
     january = months[(2025, 1)]
     assert january['opz_qty'] is None
     assert january['opz_pct'] is None
-    for metric in reports_finance.OPZ_SPLIT_METRICS:
+    for metric in reports_year_over_year.OPZ_SPLIT_METRICS:
         assert january[metric] is None, metric
     assert january['appointments'] == 1.0
     assert january['revenue'] == 0.0
@@ -3917,7 +3917,7 @@ def test_with_year_changes_compares_opz_year_over_year():
             'opz_pct': opz_pct,
         }
 
-    rows = reports_finance._with_year_changes([
+    rows = reports_year_over_year._with_year_changes([
         year_row(2023, 10.0, 5.0),
         year_row(2024, 15.0, 4.0),
         year_row(2025, None, None),

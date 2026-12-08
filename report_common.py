@@ -79,12 +79,28 @@ def period_key(value: date | datetime | None, granularity: str) -> str:
     return day.isoformat()
 
 
+def month_starts(start: date, end: date) -> list[date]:
+    """First days of every calendar month touched by [start, end]: the monthly axis of reports and tables.
+
+    Empty when `end` falls before the month of `start`. Raises ReportInputError past `MAX_PERIOD_BUCKETS` months,
+    before building anything: the axis is zero-filled, so a window of centuries would otherwise allocate thousands
+    of rows (and a label for each) for a request that has data on a few of them.
+    """
+    count = (end.year - start.year) * 12 + end.month - start.month + 1
+    if count > MAX_PERIOD_BUCKETS:
+        raise ReportInputError('period is too long: choose a shorter one')
+    first = start.year * 12 + start.month - 1
+    return [date(index // 12, index % 12 + 1, 1) for index in range(first, first + max(count, 0))]
+
+
 def period_starts(start: date, end: date, granularity: str) -> list[str]:
     """Every period start from the one holding `start` to the one holding `end`, so empty periods stay on the axis.
 
     Raises ReportInputError past `MAX_PERIOD_BUCKETS`: the axis is zero-filled, so a window of centuries by day would
     otherwise allocate millions of rows for a request that has data on a few hundred of them.
     """
+    if granularity == 'month':
+        return [day.isoformat() for day in month_starts(start, end)]
     current = date.fromisoformat(period_key(start, granularity))
     keys = []
     while current <= end:
@@ -94,10 +110,7 @@ def period_starts(start: date, end: date, granularity: str) -> list[str]:
             )
         keys.append(current.isoformat())
         try:
-            if granularity == 'month':
-                current = (current + timedelta(days=32)).replace(day=1)
-            else:
-                current += timedelta(days=7 if granularity == 'week' else 1)
+            current += timedelta(days=7 if granularity == 'week' else 1)
         except OverflowError:
             break
     return keys

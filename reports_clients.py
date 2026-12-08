@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -30,16 +29,14 @@ from dashboard_filters import (
 )
 from dashboard_service import fetch_client_mix_metrics
 from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
-from report_common import appointment_conditions, month_end, month_label, percent, short_month_label
+from report_common import appointment_conditions, month_end, month_label, month_starts, percent, short_month_label
 from report_payload import (
     DECIMAL_FORMAT,
-    MAX_PERIOD_BUCKETS,
     MONEY_FORMAT,
     NO_MASTER,
     NUMBER_FORMAT,
     PERCENT_FORMAT,
     TEXT_FORMAT,
-    ReportInputError,
     ReportRequest,
     card,
     chart,
@@ -50,18 +47,6 @@ CHURN_DAYS = 90
 # Revenue at risk reads the client's payments over the year before they left.
 REVENUE_LOOKBACK_DAYS = 365
 RETENTION_HORIZONS = (1, 3, 6, 12)
-
-
-def _month_starts(start: date, end: date) -> Iterator[date]:
-    """First days of every calendar month touched by [start, end]; ReportInputError past `MAX_PERIOD_BUCKETS` months."""
-    day = start.replace(day=1)
-    for _ in range(MAX_PERIOD_BUCKETS):
-        if day > end:
-            return
-        yield day
-        day = shift_months_back(day, -1)
-    if day <= end:
-        raise ReportInputError('period is too long: choose a shorter one')
 
 
 def _month_key(day: date) -> str:
@@ -434,8 +419,9 @@ async def _cohort_rows(req: ReportRequest, first_from: date, first_to: date) -> 
 
 async def build_retention_3_6_12(req: ReportRequest) -> dict[str, Any]:
     today = factual_branch_date(req.factual_at)
+    # Built first: an axis over the length limit is a 400, and it should not cost the query below.
+    cohort_months = month_starts(req.start, min(req.end, today))
     horizons = await _branch_horizons(req)
-    cohort_months = list(_month_starts(req.start, min(req.end, today)))
     rows = await _cohort_rows(req, cohort_months[0], month_end(cohort_months[-1])) if cohort_months else []
     by_month: dict[date, list[Any]] = {}
     for row in rows:
@@ -559,7 +545,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     today = factual_branch_date(req.factual_at)
     # Built first: an axis over the length limit is a 400, and it should not cost the queries below.
     cutoff_day = today - timedelta(days=CHURN_DAYS)
-    month_axis = list(_month_starts(req.start, min(req.end, cutoff_day)))
+    month_axis = month_starts(req.start, min(req.end, cutoff_day))
     horizons = await _branch_horizons(req)
     filters = _visit_filters(req)
     ranked = (

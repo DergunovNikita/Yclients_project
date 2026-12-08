@@ -17,8 +17,10 @@ import reports_feedback
 import reports_finance
 import reports_goods
 import reports_operations
+import reports_payments
 import reports_services
 import reports_team
+import reports_year_over_year
 from auth_scope import (
     FINANCIALS_DENIED_DETAIL,
     PAYMENT_TOTALS_DENIED_DETAIL,
@@ -131,7 +133,7 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         group='finance',
         themes=('выручка',),
         roles=_OWNER_ROLES,
-        builder=reports_finance.build_payment_methods,
+        builder=reports_payments.build_payment_methods,
         requires_financials=True,
         # Branch-level totals by payment form have no per-employee reading.
         staff_filter=False,
@@ -146,7 +148,7 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         group='finance',
         themes=('выручка', 'смены'),
         roles=('владельцу', 'администратору'),
-        builder=reports_finance.build_yandex_pay_shifts,
+        builder=reports_payments.build_yandex_pay_shifts,
         # The money here is gated by its own `yandex_pay` code (`YANDEX_PAY_REPORTS`), not by `revenue`.
         requires_financials=False,
         granularity=True,
@@ -159,7 +161,7 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         group='finance',
         themes=('выручка', 'средний чек'),
         roles=_OWNER_ROLES,
-        builder=reports_finance.build_year_over_year,
+        builder=reports_year_over_year.build_year_over_year,
         requires_financials=True,
         date_range=False,
         aliases=('seasonality',),

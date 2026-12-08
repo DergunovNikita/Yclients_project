@@ -29,7 +29,6 @@ from dashboard_service import (
     ACCOUNT_TYPE_BUCKETS,
     OTHER_ACCOUNT_BUCKET,
     _attach_manual_fact_authors,
-    _month_slices,
     _month_value,
     _not_mirror_row_clause,
     _plan_month_range,
@@ -38,8 +37,7 @@ from dashboard_service import (
 )
 from models import METHOD_YANDEX_PAY, ManualPaymentAmount, ManualPaymentDailyAmount
 from portal_audit import log_portal_audit
-from report_common import month_end
-from report_payload import MAX_PERIOD_BUCKETS, ReportInputError
+from report_common import month_end, month_starts
 
 MAX_AMOUNT = Decimal(int(dashboard_service.MAX_INPUT_VALUE))
 CENT = Decimal('0.01')
@@ -520,10 +518,8 @@ async def fetch_payment_breakdown(
     boundary cuts cleanly; days with cashless revenue and no row are reported (`yandex_pay_missing_days`).
     So a branch's `yandex_pay` equals the sum of the non-empty `monthly` values.
     """
-    # Counted before the slices are built: the month axis is bounded like every other time axis of the reports.
-    if (end.year - start.year) * 12 + end.month - start.month + 1 > MAX_PERIOD_BUCKETS:
-        raise ReportInputError('period is too long: choose a shorter one')
-    month_starts = [date(first.year, first.month, 1) for first, _ in _month_slices(start, end)]
+    # Bounded before any query, like every other time axis of the reports.
+    months = month_starts(start, end)
     today = factual_branch_date(factual_at)
 
     windows = await fetch_reporting_windows(db, company_ids)
@@ -547,7 +543,7 @@ async def fetch_payment_breakdown(
         for name, amount in buckets.items():
             total[name] += amount
 
-    legacy_months = [month_start for month_start in month_starts if month_start < DAILY_ENTRY_FROM]
+    legacy_months = [month_start for month_start in months if month_start < DAILY_ENTRY_FROM]
     stored: dict[tuple[int, date], tuple[Decimal, date]] = {}
     if scoped_ids and legacy_months:
         rows = await db.execute(
@@ -653,7 +649,7 @@ async def fetch_payment_breakdown(
             'yandex_pay_unapplied_months': blocked,
         })
     monthly = []
-    for month_start in month_starts:
+    for month_start in months:
         sums = {name: 0.0 for name in (*ACCOUNT_TYPE_BUCKETS.values(), OTHER_ACCOUNT_BUCKET)}
         for branch in branches:
             for name, amount in by_month.get((int(branch['id']), month_start), {}).items():

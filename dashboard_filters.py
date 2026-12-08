@@ -260,7 +260,7 @@ def financial_appointment_branches_union(build_select):
     duplicate the NULL-extended row for every branch that fails to match).
 
     Three eligible sites are deliberately still on the plain OR join:
-    reports_finance.py's _year_over_year_activity_bounds, reports_operations.py's _staff_rows
+    reports_year_over_year.py's _year_over_year_activity_bounds, reports_operations.py's _staff_rows
     and reports_clients.py's _clients_rows.
     They qualify by the rule above, but they sit in report builders outside the set whose
     latency was actually measured, and each conversion carries the same risk as the

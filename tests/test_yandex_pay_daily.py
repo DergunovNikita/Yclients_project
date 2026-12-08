@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 import auth_deps
 import payment_methods
-import reports_finance
+import reports_payments
 import yandex_pay_daily
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
@@ -408,7 +408,8 @@ async def test_closed_rows(client, seeded):
     # The barber holds a value, so the row stays visible and clearable; the mirror row never is.
     assert BARBER in _rows(await _get(client))
     refused = await _save(client, [_item(MIRROR, 5.0)])
-    assert refused.status_code == 400 and str(MIRROR) not in refused.json()['detail']
+    # The SPA prints this verbatim: the reason with the ids stays in the log.
+    assert refused.status_code == 400 and refused.json()['detail'] == 'Payment row is not open for entry'
     assert (await _save(client, [_item(20, 5.0, company_id=2)])).status_code == 200
 
     # An untouched empty closed row does not refuse the batch; one that showed a value is a conflict.
@@ -1338,10 +1339,10 @@ def test_branches_with_the_same_blocked_months_share_one_phrase():
     blocked = [{'month': '2026-10', 'reason': payment_methods.REASON_STARTS_MID_MONTH, 'data_through': None}]
     branches = [{'title': name, 'yandex_pay_unapplied_months': blocked} for name in ('A', 'B', 'C')]
 
-    text = reports_finance._unapplied_phrases(branches, branches, date(2026, 12, 31))
+    text = reports_payments._unapplied_phrases(branches, branches, date(2026, 12, 31))
     assert text.count('октябрь 2026') == 1 and 'A —' not in text
 
-    text = reports_finance._unapplied_phrases(branches[:2], branches, date(2026, 12, 31))
+    text = reports_payments._unapplied_phrases(branches[:2], branches, date(2026, 12, 31))
     assert text.count('октябрь 2026') == 1 and 'целиком: A, B —' in text
 
 

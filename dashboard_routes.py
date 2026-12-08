@@ -4,20 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from copy import deepcopy
 from datetime import date
 from typing import Annotated, Any, Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, model_validator
+from pydantic import BeforeValidator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api_types import INT32_MAX, INT32_MIN, MAX_BODY_ITEMS, Int32Id
+from api_types import INT32_MAX, INT32_MIN, Int32Id
 from auth_deps import forbid_demo, get_dashboard_access
 from auth_hierarchy import CREDENTIAL_ADMIN_ROLES, USER_ADMIN_ROLES
 from auth_scope import (
@@ -45,6 +43,24 @@ from dashboard_filters import (
     MIN_REPORT_DATE,
     OverviewPeriodPreset,
     StaffSelection,
+)
+# The route signatures use the models by name, and this module's postponed annotations resolve them here.
+from dashboard_payloads import (
+    MAX_FILTER_IDS,
+    BranchOrderPayload,
+    KpiGroupCreatePayload,
+    KpiGroupsPayload,
+    ManualFactsPayload,
+    MetricVisibilityPayload,
+    PlanSettingsPayload,
+    ServiceManagementPayload,
+    YandexPayDailyPayload,
+    YandexPayPayload,
+)
+from dashboard_redaction import (
+    hide_plan_fact_financials,
+    hide_staff_leaderboard_financials,
+    hide_summary_financials,
 )
 from dashboard_service import (
     MANUAL_FACT_CONFLICT_DETAIL,
@@ -94,14 +110,11 @@ from models import (
 )
 from plan_config import (
     ALL_MONEY_CODES,
-    AVERAGE_CHECK_REVENUE_FIELDS,
     CONFIGURABLE_MONEY_ROLES,
     MONEY_METRICS,
     OPZ_QTY_CODE,
-    PAYLOAD_MONEY_CODES,
     REVIEWS_QTY_CODE,
     default_money_codes_for_role,
-    money_payload_keys,
 )
 from payment_methods import (
     CONFLICT_DETAIL,
@@ -124,6 +137,10 @@ logger = logging.getLogger('yclients.dashboard')
 router = APIRouter()
 
 METRIC_VISIBILITY_CONFLICT_DETAIL = 'Visibility was changed by someone else; reload and try again'
+# The reason a closed row gives names staff and branch ids and goes to the log, while the SPA prints `detail`
+# verbatim: these two texts are its contract.
+MANUAL_FACT_ROW_CLOSED_DETAIL = 'Manual fact row is not open for entry'
+PAYMENT_ROW_CLOSED_DETAIL = 'Payment row is not open for entry'
 
 # Which Overview preset produced the window. It picks the baseline the deltas measure
 # against, so an unknown value is rejected rather than quietly falling back to another
@@ -138,181 +155,6 @@ PeriodPreset = Annotated[
     BeforeValidator(lambda value: value or None),
     Query(description='Preset the window came from'),
 ]
-
-
-class MetricVisibilityPayload(BaseModel):
-    role: str
-    visible_codes: list[str] = Field(max_length=MAX_BODY_ITEMS)
-
-
-class BranchOrderPayload(BaseModel):
-    # A tenant has a handful of branches; the cap only keeps an absurd body from reaching the comparison.
-    company_ids: list[Int32Id] = Field(max_length=1000)
-
-
-class ManualFactItem(BaseModel):
-    company_id: Int32Id
-    staff_id: Int32Id
-    # Strict: lax float parsing turns `true` into one review.
-    value: float | None = Field(None, strict=True)
-    # What the last GET showed for this row: the save is an edit only where `value` differs.
-    previous_value: float | None = Field(None, strict=True)
-
-
-MAX_FILTER_IDS = 200
-
-
-class BranchGroupPayload(BaseModel):
-    """An editor's branch filter: one id as `company_id`, or `company_ids`; both together is a 400."""
-
-    company_id: Int32Id | None = None
-    company_ids: list[Int32Id] | None = Field(None, max_length=MAX_FILTER_IDS)
-
-
-class ScopedEditorPayload(BranchGroupPayload):
-    """The branch filter plus the staff filter, with the same one-or-list spelling."""
-
-    staff_id: Int32Id | None = None
-    staff_ids: list[Int32Id] | None = Field(None, max_length=MAX_FILTER_IDS)
-
-
-class ManualFactsPayload(ScopedEditorPayload):
-    day: str
-    items: list[ManualFactItem] = Field(max_length=MAX_BODY_ITEMS)
-
-
-ISO_DAY = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-
-
-def _iso_day(value: Any) -> Any:
-    """Only a 'YYYY-MM-DD' string is a day: lax date parsing would also take a number as a timestamp."""
-    if value is None:
-        return None
-    if isinstance(value, str) and ISO_DAY.match(value):
-        try:
-            return date.fromisoformat(value)
-        except ValueError:
-            pass
-    raise ValueError('must be an ISO date (YYYY-MM-DD)')
-
-
-IsoDay = Annotated[date | None, BeforeValidator(_iso_day)]
-
-
-class YandexPayItem(BaseModel):
-    company_id: Int32Id
-    # Strict: lax float parsing turns `true` into one rouble.
-    value: float | None = Field(None, strict=True)
-    previous_value: float | None = Field(None, strict=True)
-    # The last day `value` covers; the optimistic lock is the pair, so the date has its previous twin.
-    data_through: IsoDay = None
-    previous_data_through: IsoDay = None
-
-
-class YandexPayPayload(BranchGroupPayload):
-    month: str
-    items: list[YandexPayItem] = Field(max_length=MAX_BODY_ITEMS)
-
-
-class YandexPayDailyItem(BaseModel):
-    company_id: Int32Id
-    staff_id: Int32Id
-    # Strict: lax float parsing turns `true` into one rouble.
-    value: float | None = Field(None, strict=True)
-    previous_value: float | None = Field(None, strict=True)
-
-
-class YandexPayDailyPayload(ScopedEditorPayload):
-    day: str
-    items: list[YandexPayDailyItem] = Field(max_length=MAX_BODY_ITEMS)
-
-
-RETIRED_GROUP_PCT_FIELDS = frozenset({'wax_pct', 'head_care_pct', 'face_care_pct', 'camouflage_pct'})
-
-
-class PlanSettingsBranchPayload(BaseModel):
-    company_id: Int32Id
-    # KPI group id (as a string) -> percent of the branch's visits planned for the group.
-    group_pcts: dict[str, Any] = Field(default_factory=dict, max_length=MAX_BODY_ITEMS)
-    cosmo_pct: Any = None
-    opz_pct: Any = None
-    cosmo_price: Any = None
-
-    @model_validator(mode='before')
-    @classmethod
-    def reject_retired_group_percents(cls, data):
-        # A stale tab still sending `wax_pct` must fail loudly, not lose the percent silently. Other unknown keys
-        # (the editor posts back what GET returned) stay ignored, as in the other payloads.
-        if isinstance(data, dict) and (retired := RETIRED_GROUP_PCT_FIELDS & data.keys()):
-            raise ValueError(f'{sorted(retired)[0]} is replaced by group_pcts')
-        return data
-
-
-class PlanSettingsStaffPayload(BaseModel):
-    company_id: Int32Id
-    staff_id: Int32Id
-    staff_category: str
-    clients: Any = None
-    avg_check_total: Any = None
-    reviews_qty: Any = None
-    cosmo_qty: Any = None
-    extra_services_qty: Any = None
-    extra_services_pct: Any = None
-
-
-class PlanSettingsPayload(BaseModel):
-    month: str
-    copy_from: str | None = Field(None, pattern=r'^\d{4}-(0[1-9]|1[0-2])$')
-    branches: list[PlanSettingsBranchPayload] = Field(max_length=MAX_BODY_ITEMS)
-    staff: list[PlanSettingsStaffPayload] = Field(max_length=MAX_BODY_ITEMS)
-
-
-class ServiceManagementRowChange(BaseModel):
-    company_id: Int32Id
-    service_id: Int32Id
-    kpi_group_id: Int32Id | None  # required; null stores the service as reviewed without a group
-
-
-class ServiceManagementPayload(BaseModel):
-    row_changes: list[ServiceManagementRowChange] = Field(default_factory=list, max_length=MAX_BODY_ITEMS)
-
-    @model_validator(mode='after')
-    def validate_unique_targets(self):
-        row_keys = [(item.company_id, item.service_id) for item in self.row_changes]
-        if len(row_keys) != len(set(row_keys)):
-            raise ValueError('duplicate service row change')
-        return self
-
-
-class KpiGroupCreatePayload(BaseModel):
-    title: str
-    counts_as_extra: StrictBool = True
-
-
-class KpiGroupChange(BaseModel):
-    id: Int32Id
-    title: str | None = None
-    counts_as_extra: StrictBool | None = None
-    is_active: StrictBool | None = None
-    sort_order: StrictInt | None = Field(None, ge=INT32_MIN, le=INT32_MAX)
-
-    @model_validator(mode='before')
-    @classmethod
-    def reject_explicit_null(cls, data):
-        if isinstance(data, dict) and any(value is None for value in data.values()):
-            raise ValueError('null is not a value; omit the field to leave it unchanged')
-        return data
-
-
-class KpiGroupsPayload(BaseModel):
-    changes: list[KpiGroupChange] = Field(default_factory=list, max_length=MAX_BODY_ITEMS)
-
-    @model_validator(mode='after')
-    def validate_unique_ids(self):
-        ids = [item.id for item in self.changes]
-        if len(ids) != len(set(ids)):
-            raise ValueError('duplicate group id')
-        return self
 
 
 def _assert_supported_dates(field_names: tuple[str, str], *days: date) -> None:
@@ -461,124 +303,6 @@ def _one_or_group(
     return None, ids
 
 
-# The `revenue` summary block is mostly money, but it also carries the visit and sale counts behind the
-# Overview's count cards. With revenue hidden only these survive; a field not listed here is removed, so a
-# new money field in the block is hidden by default.
-REVENUE_BLOCK_COUNT_FIELDS: frozenset[str] = frozenset({
-    'appointments',
-    'appointments_change_pct',
-    'unique_clients',
-    'unique_clients_change_pct',
-    'service_count',
-    'service_count_change_pct',
-    'goods_count',
-    'goods_count_change_pct',
-    'extra_service_count',
-    'extra_service_count_change_pct',
-})
-
-
-def _hide_summary_financials(summary: dict[str, Any], hidden_codes: frozenset[str]) -> dict[str, Any]:
-    payload = deepcopy(summary)
-    for key in money_payload_keys(hidden_codes, 'summary'):
-        block = payload.get(key)
-        if key == 'revenue' and isinstance(block, dict):
-            payload[key] = {field: value for field, value in block.items() if field in REVENUE_BLOCK_COUNT_FIELDS}
-        else:
-            payload.pop(key, None)
-    if 'revenue' in hidden_codes:
-        # The whole `average_check` block survives on `avg_check`, but it carries the income it
-        # was divided from. Hiding revenue at the top level and shipping it one key deeper is
-        # not hiding it.
-        average_check = payload.get('average_check')
-        if isinstance(average_check, dict):
-            for field in AVERAGE_CHECK_REVENUE_FIELDS:
-                average_check.pop(field, None)
-    personal = payload.get('administrator_personal')
-    if isinstance(personal, dict):
-        # An administrator's own Plan/fact facts carry the money metrics under their plan keys.
-        for code in money_payload_keys(hidden_codes, 'plan'):
-            personal['metrics'].pop(code, None)
-    payload['financials_hidden'] = True
-    return payload
-
-
-def _strip_plan_fact_financials(value: Any, hidden_plan_codes: set[str], drop_all_money: bool) -> Any:
-    if isinstance(value, list):
-        items = []
-        for item in value:
-            stripped = _strip_plan_fact_financials(item, hidden_plan_codes, drop_all_money)
-            if stripped is not None:
-                items.append(stripped)
-        return items
-    if isinstance(value, dict):
-        code = value.get('code')
-        if code in hidden_plan_codes or (drop_all_money and value.get('format') == 'money'):
-            return None
-        result: dict[str, Any] = {}
-        for key, item in value.items():
-            stripped = _strip_plan_fact_financials(item, hidden_plan_codes, drop_all_money)
-            if stripped is not None:
-                result[key] = stripped
-        return result
-    return value
-
-
-def _hide_plan_fact_financials(plan_fact: dict[str, Any], hidden_codes: frozenset[str]) -> dict[str, Any]:
-    # The widget never carries `staff_leaderboards` (only the ratings report asks `fetch_plan_fact` for them,
-    # and `_hide_staff_leaderboard_financials` covers that report), so only plan cells are money here.
-    hidden_plan_codes = money_payload_keys(hidden_codes, 'plan')
-    drop_all_money = PAYLOAD_MONEY_CODES <= hidden_codes
-    payload = _strip_plan_fact_financials(plan_fact, hidden_plan_codes, drop_all_money) or {}
-    payload['financials_hidden'] = True
-    return payload
-
-
-def _remove_table_field(table: dict[str, Any], field: str, metric: str | None = None) -> None:
-    table['columns'] = [column for column in table.get('columns', []) if column.get('key') != field]
-    for row in table.get('rows', []):
-        row.pop(field, None)
-    ranking = table.get('ranking')
-    if not isinstance(ranking, dict):
-        return
-    if metric is not None:
-        ranking['options'] = [option for option in ranking.get('options', []) if option.get('key') != metric]
-        ranking.get('rows_by_metric', {}).pop(metric, None)
-    for rows in ranking.get('rows_by_metric', {}).values():
-        for row in rows:
-            row.pop(field, None)
-
-
-def _hide_staff_leaderboard_financials(
-    report: dict[str, Any],
-    hidden_codes: frozenset[str],
-) -> dict[str, Any]:
-    """Apply per-metric visibility to the mixed ratings report without leaking raw values."""
-    payload = deepcopy(report)
-    tables = list(payload.get('tables') or [])
-
-    hidden_table_ids = money_payload_keys(hidden_codes, 'leaderboard')
-    if 'revenue' in hidden_codes:
-        # The only card in this mixed report is the top barber revenue, derived
-        # from the positive-revenue leaderboard; drop it with the revenue tables.
-        payload['cards'] = []
-        payload['charts'] = []
-        extra_table = next((table for table in tables if table.get('id') == 'extra_services'), None)
-        if extra_table is not None:
-            _remove_table_field(extra_table, 'sum', metric='sum')
-            _remove_table_field(extra_table, 'avg', metric='avg')
-        cosmo_table = next((table for table in tables if table.get('id') == 'cosmo_barber'), None)
-        if cosmo_table is not None:
-            # The cosmetics share is cosmetics / personal revenue: with the share and the amount shown,
-            # the revenue is one division away.
-            _remove_table_field(cosmo_table, 'pct', metric='pct')
-
-    payload['tables'] = [table for table in tables if table.get('id') not in hidden_table_ids]
-    if hidden_codes:
-        payload['financials_hidden'] = True
-    return payload
-
-
 async def _validate_dashboard_scope(
     db: AsyncSession,
     company_id: int | None,
@@ -699,11 +423,14 @@ def _value_error_as_400() -> Iterator[None]:
     """Answer a `ValueError` the service raised for a rejected input as 400 with its message.
 
     Wrap the whole try/except of a route, not a part of it: handlers for narrower exceptions
-    (conflicts, closed rows) must see them first, even when they subclass `ValueError`.
+    (conflicts, closed rows) must see them first, even when they subclass `ValueError`. The reason is logged: the
+    response carries it to the client, but nothing else records why a save was refused.
     """
     try:
         yield
     except ValueError as exc:
+        # Escaped and capped: a message may echo a key of the request body.
+        logger.info('dashboard input rejected: %s: %.200r', type(exc).__name__, str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -982,7 +709,7 @@ async def dashboard_report_data(
             ) from exc
         usage.source_status = data.get('source_status')
     if canonical_id == 'staff_leaderboard':
-        data = _hide_staff_leaderboard_financials(data, hidden_money_codes(ctx))
+        data = hide_staff_leaderboard_financials(data, hidden_money_codes(ctx))
     return {'success': True, 'data': data}
 
 
@@ -1085,7 +812,7 @@ async def dashboard_widget_plan_fact(
     )
     hidden = hidden_money_codes(ctx)
     if hidden:
-        plan_fact = _hide_plan_fact_financials(plan_fact, hidden)
+        plan_fact = hide_plan_fact_financials(plan_fact, hidden)
     return {
         'success': True,
         'data': plan_fact,
@@ -1220,7 +947,7 @@ async def _manual_fact_post(
             # The reason names staff and branch ids, and the SPA prints `detail` verbatim —
             # the editors are open to rank-and-file staff now, so it belongs in the log.
             logger.info('manual fact row not open for entry: %s', exc)
-            raise HTTPException(status_code=400, detail='Manual fact row is not open for entry') from exc
+            raise HTTPException(status_code=400, detail=MANUAL_FACT_ROW_CLOSED_DETAIL) from exc
     return {'success': True, 'data': data}
 
 
@@ -1336,7 +1063,7 @@ async def dashboard_yandex_pay_save(
             raise HTTPException(status_code=409, detail=CONFLICT_DETAIL) from exc
         except PaymentRowNotOpen as exc:
             logger.info('yandex pay row not open for entry: %s', exc)
-            raise HTTPException(status_code=400, detail='Payment row is not open for entry') from exc
+            raise HTTPException(status_code=400, detail=PAYMENT_ROW_CLOSED_DETAIL) from exc
     return await _yandex_pay_editor(db, ctx, payload.month, scope)
 
 
@@ -1416,7 +1143,7 @@ async def dashboard_yandex_pay_daily_save(
             raise HTTPException(status_code=409, detail=CONFLICT_DETAIL) from exc
         except PaymentRowNotOpen as exc:
             logger.info('yandex pay daily row not open for entry: %s', exc)
-            raise HTTPException(status_code=400, detail='Payment row is not open for entry') from exc
+            raise HTTPException(status_code=400, detail=PAYMENT_ROW_CLOSED_DETAIL) from exc
     return await _yandex_pay_daily_editor(db, ctx, staff_keys, payload.day, scope, staff)
 
 
@@ -1609,7 +1336,7 @@ async def dashboard_bundle(
             'data': {
                 'source_status': summary.get('source_status', 'ready'),
                 'missing_sources': summary.get('missing_sources', []),
-                'summary': _hide_summary_financials(summary, hidden),
+                'summary': hide_summary_financials(summary, hidden),
                 'revenue_daily': daily,
                 'top_services': [],
                 'extra_services': [],
@@ -1617,7 +1344,7 @@ async def dashboard_bundle(
             },
         }
     if hidden:
-        summary = _hide_summary_financials(summary, hidden)
+        summary = hide_summary_financials(summary, hidden)
     services = await fetch_top_services(
         db,
         start,

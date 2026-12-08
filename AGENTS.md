@@ -93,6 +93,10 @@ kpi_groups.py      — KPI-группы услуг: каталог групп з
 kpi_group_admin.py — запись групп и привязки услуг к ним, список вкладки «Услуги» (`/dashboard/services`, `/dashboard/kpi-groups`)
 onboarding_routes.py — онбординг владельца (источник данных, выбор филиалов)
 dashboard_routes.py / dashboard_service.py — API и агрегации дашборда (Обзор, План/факт, виджеты)
+dashboard_payloads.py — pydantic-модели тел запросов дашборда (ручные факты, Яндекс Пэй, настройки плана, услуги, KPI-группы,
+                      видимость метрик, порядок филиалов); `dashboard_routes` импортирует их явно (аннотации там отложены)
+dashboard_redaction.py — снятие денег с ответов по ролям: `hide_summary_financials` (Обзор), `hide_plan_fact_financials`,
+                      `hide_staff_leaderboard_financials` (рейтинги), `REVENUE_BLOCK_COUNT_FIELDS`; чистые функции над ответом
 dashboard_filters.py — листовой модуль предикатов и окон: SQL-условия по фактам (`business_appointment_condition`,
                       `appt_revenue_filters`, `service_paid_filters`, `physical_account_condition`, …), окно отчётности
                       (`reporting_window_clause`, `ReportingWindow`), `DateRange`, `StaffSelection` (`staff_match` / `staff_in`),
@@ -101,10 +105,12 @@ dashboard_reports.py — реестр отчётов (`REPORT_DEFINITIONS`), д�
 report_payload.py   — форма ответа отчёта: `ReportRequest`, `card`/`chart`/`table`/`ranking_table`, `ReportInputError`,
                       константы форматов колонок (`MONEY_FORMAT` … `TEXT_FORMAT`, `DATE_FORMAT`)
 report_common.py    — помощники нескольких билдеров (`appointment_conditions`, `period_key`/`period_starts`,
-                      `percent(part, whole, digits=None)`, подписи месяцев и дат)
+                      `month_starts(start, end)` — единственная помесячная ось (длиннее `MAX_PERIOD_BUCKETS` — `ReportInputError`
+                      до любого запроса), `percent(part, whole, digits=None)`, подписи месяцев и дат)
 reports_finance.py / reports_services.py / reports_clients.py / reports_operations.py /
-reports_goods.py / reports_feedback.py / reports_team.py — билдеры отчётов по группам; «Формы оплаты» и
-                      «Сравнение по годам» и «Яндекс Пэй по сменам» — в finance, «Новые и вернувшиеся» — в clients, «Рейтинги» — в team
+reports_goods.py / reports_feedback.py / reports_team.py / reports_year_over_year.py / reports_payments.py — билдеры
+                      отчётов по группам: «Финансовый обзор» — в finance, «Сравнение по годам» (`YOY_SOURCES`) — в year_over_year,
+                      «Формы оплаты» и «Яндекс Пэй по сменам» — в payments, «Новые и вернувшиеся» — в clients, «Рейтинги» — в team
 report_usage.py     — учёт открытий отчётов и отчёт «Использование отчётов»
 payment_methods.py  — формы оплаты и месячный ввод Яндекс Пэй до 01.11.2026 (отчёт `payment_methods`, `/dashboard/payments/yandex_pay`);
                       `DAILY_ENTRY_FROM` — дата перехода на ввод по дням, `fetch_yandex_pay_daily_entries` — чтение дневных строк
@@ -351,7 +357,8 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
    платформенного админа своего тенанта нет, поэтому они обязаны назвать его заголовком `X-Portal-Account-Id` (400 без него или с
    несуществующим id: иначе неизвестный id всплывал бы 409 от внешнего ключа); «самого маленького id» и автосоздания аккаунта из GET нет.
    `/dashboard/services*` его не требует (каталог и привязка групп идут по филиалам; группы тенанта — `/dashboard/kpi-groups`, ему нужен). `ValueError` сервиса в этих роутах превращается в 400 одним
-   `_value_error_as_400()` вокруг всего try/except (а не вместо узких обработчиков 409), вторую копию писать не надо.
+   `_value_error_as_400()` вокруг всего try/except (а не вместо узких обработчиков 409), вторую копию писать не надо; он же пишет
+   в `yclients.dashboard` одну строку `info` — класс исключения и текст (экранированный, не длиннее 200 символов: текст бывает эхом ключа тела).
 2. Маршрут в таблицу `deploy/nginx/routes.mjs`, затем `node scripts/nginx-allowlist.mjs > deploy/nginx/api-allowlist.conf` (локально всё
    работает и без этого, на сайте запрос вернёт 404); `web/tests/nginx-allowlist.test.mjs` падает на устаревшем файле. Вложенный путь
    (`plan/settings`, `payments/yandex_pay`) достаточно внести в таблицу. Файл ставится на VM по приватному ранбуку (копия в `/etc/nginx` и

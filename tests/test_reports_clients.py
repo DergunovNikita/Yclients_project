@@ -114,6 +114,17 @@ async def test_cohort_size_equals_overview_new_clients_for_each_month(async_sess
 
 
 @pytest.mark.asyncio
+async def test_a_window_running_past_today_lists_no_cohort_of_a_month_that_has_not_begun(async_session):
+    """The axis is cut at today: a year-long window must not grow rows of future months with empty cohorts."""
+    await _seed_cohorts(async_session)
+
+    payload = await build_retention_3_6_12(request(async_session, date(2025, 11, 1), date(2026, 4, 30)))
+
+    months = [row['cohort_month'] for row in table_rows(payload, 'retention_cohorts')]
+    assert months == ['2025-11', '2025-12', '2026-01']
+
+
+@pytest.mark.asyncio
 async def test_returns_within_horizons_and_immature_cells_are_none(async_session):
     await _seed_cohorts(async_session)
     payload = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2026, 1, 31)))

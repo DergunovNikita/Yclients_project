@@ -5,6 +5,8 @@ membership and lists them for the settings screens. Every write audits before `c
 cached group catalog, so a read in the same session sees the change.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Optional
 from uuid import uuid4
@@ -41,6 +43,26 @@ class KpiGroupsConflict(Exception):
 
 class KpiGroupNotFound(Exception):
     """A group id that is not one of the tenant's groups."""
+
+
+@asynccontextmanager
+async def _group_write(db: AsyncSession) -> AsyncIterator[None]:
+    """Frame of every write of groups or membership: a failure rolls the session back, and the request's cached
+    group catalog is dropped whether or not the write succeeded.
+
+    A rival's insert on a unique key (a first membership row, a group code) is a `KpiGroupsConflict`; it can
+    surface at any autoflush inside the frame, not only at the explicit flush or commit.
+    """
+    try:
+        yield
+    except IntegrityError:
+        await db.rollback()
+        raise KpiGroupsConflict(KPI_GROUPS_CONFLICT_DETAIL) from None
+    except Exception:
+        await db.rollback()
+        raise
+    finally:
+        clear_group_cache(db)
 
 
 def _group_dict(group: KpiGroup, service_count: int) -> dict[str, Any]:
@@ -136,7 +158,7 @@ async def create_group(
 ) -> dict[str, Any]:
     title = _clean_title(title)
     counts_as_extra = _clean_flag('counts_as_extra', counts_as_extra)
-    try:
+    async with _group_write(db):
         await _lock_tenants(db, {portal_account_id})
         existing = await _tenant_groups(db, portal_account_id)
         _assert_title_free(title, existing)
@@ -166,14 +188,6 @@ async def create_group(
             metadata={key: created[key] for key in ('code', 'title', 'counts_as_extra', 'sort_order')},
         )
         await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        raise KpiGroupsConflict(KPI_GROUPS_CONFLICT_DETAIL) from None
-    except Exception:
-        await db.rollback()
-        raise
-    finally:
-        clear_group_cache(db)
     return created
 
 
@@ -190,7 +204,7 @@ async def update_groups(
         raise ValueError('duplicate group id')
     if not changes:
         return await list_groups(db, portal_account_id)
-    try:
+    async with _group_write(db):
         await _lock_tenants(db, {portal_account_id})
         groups = {int(group.id): group for group in await _tenant_groups(db, portal_account_id)}
         if not set(ids) <= set(groups):
@@ -243,14 +257,6 @@ async def update_groups(
                 metadata={'changes': {field: {'old': old[field], 'new': edit[field]} for field in edit}},
             )
         await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        raise KpiGroupsConflict(KPI_GROUPS_CONFLICT_DETAIL) from None
-    except Exception:
-        await db.rollback()
-        raise
-    finally:
-        clear_group_cache(db)
     return await list_groups(db, portal_account_id)
 
 
@@ -442,7 +448,7 @@ async def save_service_management(
     if not row_changes:
         return {'rows': []}
 
-    try:
+    async with _group_write(db):
         keys = [(int(change['company_id']), int(change['service_id'])) for change in row_changes]
         for key in keys:
             await _editable_service_catalog(db, *key, allowed_company_ids=allowed_company_ids)
@@ -524,15 +530,6 @@ async def save_service_management(
                 metadata={'rows': audit_rows},
             )
         await db.commit()
-    except IntegrityError:
-        # A rival's first membership row can surface at any autoflush of the batch, not only the explicit flush.
-        await db.rollback()
-        raise KpiGroupsConflict(KPI_GROUPS_CONFLICT_DETAIL) from None
-    except Exception:
-        await db.rollback()
-        raise
-    finally:
-        clear_group_cache(db)
     return {
         'rows': [
             {

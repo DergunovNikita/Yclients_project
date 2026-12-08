@@ -57,7 +57,7 @@
   групп; GET отдаёт `groups` тенанта и `group_pcts` строки.
 - `goods_kpi_execution` («KPI товаров») перебирает активные группы каталога — все, не только с флагом; подписи берёт из каталога.
 - **Кэши в `db.info`**: каталог групп (`CATALOG_CACHE_KEY`) — один на запрос, по набору филиалов. Запись групп и членства
-  (`kpi_group_admin.py`) зовёт `clear_group_cache` в `finally`; остальные кэши `db.info` (`opz_events`, `staff_schedule_coverage`,
+  (`kpi_group_admin.py`) идёт через одну рамку `_group_write` (откат при сбое, `IntegrityError` — `KpiGroupsConflict`, `clear_group_cache` в `finally`); остальные кэши `db.info` (`opz_events`, `staff_schedule_coverage`,
   `staff_role_periods`, …) держатся на допущении, что факты под сессией не меняются. Код, который пишет факты или группы и в той же сессии
   читает витрины (тест, скрипт), обязан сначала `db.info.clear()` — иначе прочитает прежний ответ. Запись плана кэши ролей сбрасывает сама.
 

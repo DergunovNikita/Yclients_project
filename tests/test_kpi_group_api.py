@@ -521,6 +521,99 @@ async def test_a_group_write_in_a_session_is_seen_by_the_next_read_of_that_sessi
     assert [group.code for group in after] == ['spa', f"kpi_{created.json()['data']['group']['id']}"]
 
 
+# --- the write frame of groups and membership --------------------------------------------------------------------
+
+
+def _write_a_group(db):
+    return kpi_group_admin.create_group(db, portal_account_id=1, actor_user_id=1, title='Brand new')
+
+
+def _edit_a_group(db):
+    return kpi_group_admin.update_groups(
+        db, portal_account_id=1, actor_user_id=1, changes=[{'id': 1, 'title': 'Renamed'}]
+    )
+
+
+def _assign_a_service(db):
+    return kpi_group_admin.save_service_management(
+        db,
+        row_changes=[{'company_id': 1, 'service_id': 13, 'kpi_group_id': 1}],
+        allowed_company_ids=None,
+        actor_user_id=1,
+        portal_account_id=1,
+    )
+
+
+WRITES = {'create_group': _write_a_group, 'update_groups': _edit_a_group, 'save_service_management': _assign_a_service}
+
+
+async def _stored(session):
+    """Groups and memberships as the session sees them, staged and flushed work included."""
+    groups = (await session.execute(select(KpiGroup))).scalars().all()
+    members = (await session.execute(select(KpiGroupService))).scalars().all()
+    return (
+        sorted((g.id, g.title, g.counts_as_extra, g.is_active, g.sort_order) for g in groups),
+        sorted((m.company_id, m.service_id, m.group_id) for m in members),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('write', WRITES.values(), ids=WRITES.keys())
+@pytest.mark.parametrize('failure, raised', [
+    (IntegrityError('INSERT', {}, Exception('a rival took the key')), kpi_group_admin.KpiGroupsConflict),
+    (RuntimeError('boom'), RuntimeError),
+])
+async def test_a_failed_group_write_is_rolled_back_drops_the_cached_catalog_and_conflicts_only_on_a_rival_insert(
+    seeded, monkeypatch, write, failure, raised
+):
+    """The three writers share one frame: a failure after staging must leave nothing in the session, and a catalog
+    cached before the write must not outlive it. Only a rival's unique-key insert is a conflict (a 409); anything
+    else is the caller's error and passes through unchanged."""
+
+    async def failing_audit(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(kpi_group_admin, 'log_portal_audit', failing_audit)
+    before = await _stored(seeded)
+    seeded.info[kpi_groups.CATALOG_CACHE_KEY] = {'cached before the write': ()}
+
+    with pytest.raises(raised):
+        await write(seeded)
+
+    assert kpi_groups.CATALOG_CACHE_KEY not in seeded.info
+    assert await _stored(seeded) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('write', WRITES.values(), ids=WRITES.keys())
+async def test_a_group_write_that_succeeds_drops_the_cached_catalog_too(seeded, write):
+    seeded.info[kpi_groups.CATALOG_CACHE_KEY] = {'cached before the write': ()}
+
+    await write(seeded)
+
+    assert kpi_groups.CATALOG_CACHE_KEY not in seeded.info
+
+
+@pytest.mark.asyncio
+async def test_losing_the_race_for_a_first_membership_row_is_a_conflict_and_assigns_nothing(
+    client, seeded, monkeypatch
+):
+    """A rival's first membership row for the same service surfaces as an integrity error mid-batch; the page
+    answers a 409 by reloading, and without the rollback the half-staged batch would stay in the session."""
+
+    async def rival_won(*args, **kwargs):
+        raise IntegrityError('INSERT kpi_group_services', {}, Exception('a rival took the key'))
+
+    monkeypatch.setattr(kpi_group_admin, 'log_portal_audit', rival_won)
+
+    response = await _patch_services(client, [{'company_id': 1, 'service_id': 13, 'kpi_group_id': 1}])
+
+    assert response.status_code == 409
+    assert response.json()['detail'] == kpi_groups.KPI_GROUPS_CONFLICT_DETAIL
+    assert (1, 13) not in {(m[0], m[1]) for m in (await _stored(seeded))[1]}
+    assert await _audit(seeded, 'kpi_group_services.updated') == []
+
+
 # --- permissions ---------------------------------------------------------------------------------------------------
 
 

@@ -4,7 +4,7 @@ import pytest
 import dashboard_service
 from api import app
 from auth_scope import AccessContext
-from dashboard_routes import _hide_staff_leaderboard_financials
+from dashboard_redaction import hide_staff_leaderboard_financials
 from test_multiselect_filters import PERIOD, PLAN_FACT, REPORT, STAFF, BUNDLE, _data, _get, _seed
 from test_staff_levels import _client
 
@@ -167,7 +167,7 @@ def test_hiding_revenue_strips_the_cosmetics_share_but_keeps_the_cosmetics_money
         }],
     }
 
-    shown = _hide_staff_leaderboard_financials(report, frozenset({'revenue', 'avg_check'}))
+    shown = hide_staff_leaderboard_financials(report, frozenset({'revenue', 'avg_check'}))
 
     table = shown['tables'][0]
     assert 'pct' not in {column['key'] for column in table['columns']}

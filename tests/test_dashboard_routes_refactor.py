@@ -1,12 +1,15 @@
 """Dashboard routes: the tenant an API key must name, and the registry refusing a malformed table."""
 
 import dataclasses
+import logging
 from datetime import datetime
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select
 
 import dashboard_reports
+import dashboard_routes
 from models import PortalAccount, PortalMetricVisibility
 
 NOW = datetime(2026, 10, 1)
@@ -126,3 +129,53 @@ async def test_the_kpi_groups_of_an_api_key_name_their_tenant_but_the_service_li
     assert created.status_code == 200
     assert unnamed_write.status_code == 400
     assert (await client.get('/dashboard/services')).json()['data']['groups'] == []
+
+
+@pytest.fixture
+def dashboard_log(caplog, monkeypatch):
+    """The `yclients.dashboard` records at INFO; the application logger does not propagate to caplog by default."""
+    monkeypatch.setattr(logging.getLogger('yclients'), 'propagate', True)
+    with caplog.at_level(logging.INFO, logger='yclients.dashboard'):
+        yield lambda: [record.getMessage() for record in caplog.records if record.name == 'yclients.dashboard']
+
+
+@pytest.mark.asyncio
+async def test_a_refused_save_leaves_one_log_line_with_the_reason_and_none_of_the_body(
+    client, async_session, dashboard_log
+):
+    """Before, the 400 carried its reason to the client and nowhere else, so the log could not say why a save failed."""
+    async_session.add(PortalAccount(id=1, label='first', created_at=NOW))
+    await async_session.commit()
+
+    response = await client.post(
+        '/dashboard/kpi-groups', json={'title': 'private-title\x07'}, headers={'X-Portal-Account-Id': '1'}
+    )
+
+    assert response.status_code == 400
+    [line] = dashboard_log()
+    assert 'ValueError' in line and response.json()['detail'] in line
+    assert 'private-title' not in line
+
+
+def test_a_reason_that_echoes_the_request_stays_one_short_log_line_and_the_response_keeps_all_of_it(dashboard_log):
+    echoed = 'group_pcts key must be a group id: a\n2026-12-08 INFO yclients.auth forged line ' + 'x' * 5000
+
+    class RejectedInput(ValueError):
+        pass
+
+    with pytest.raises(HTTPException) as refused:
+        with dashboard_routes._value_error_as_400():
+            raise RejectedInput(echoed)
+
+    assert refused.value.status_code == 400 and refused.value.detail == echoed
+    [line] = dashboard_log()
+    assert 'RejectedInput' in line and '\n' not in line
+    assert len(line) < len(echoed)
+
+
+def test_an_exception_that_is_not_a_value_error_passes_the_input_guard_untouched(dashboard_log):
+    with pytest.raises(RuntimeError, match='boom'):
+        with dashboard_routes._value_error_as_400():
+            raise RuntimeError('boom')
+
+    assert dashboard_log() == []
