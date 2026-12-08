@@ -19,6 +19,14 @@ import reports_goods
 import reports_operations
 import reports_services
 import reports_team
+from auth_scope import (
+    FINANCIALS_DENIED_DETAIL,
+    AccessContext,
+    can_view_branch_payments,
+    can_view_financials,
+    can_view_report_usage,
+    can_view_yandex_pay,
+)
 from dashboard_service import DateRange, StaffSelection, _appointment_company_ids
 from models import Company, Staff
 from payment_methods import DAILY_ENTRY_FROM
@@ -410,14 +418,32 @@ BRANCH_PAYMENT_REPORTS = frozenset({'payment_methods'})
 YANDEX_PAY_REPORTS = frozenset({'yandex_pay_shifts'})
 
 
-def fetch_report_registry(
-    is_demo: bool = False,
-    *,
-    hide_financials: bool = False,
-    hide_branch_payments: bool = False,
-    hide_yandex_pay: bool = False,
-    hide_report_usage: bool = False,
-) -> list[dict[str, Any]]:
+PAYMENT_TOTALS_DENIED_DETAIL = 'Payment totals are not allowed for this role'
+_DEMO_REPORT_DETAIL = 'Report is not available in the demo tenant'
+_YANDEX_PAY_DENIED_DETAIL = 'Yandex Pay is not allowed for this role'
+_REPORT_USAGE_DENIED_DETAIL = 'Report usage is not available for this role'
+
+
+def report_access_denied(ctx: AccessContext, canonical_id: str) -> tuple[int, str] | None:
+    """Why the caller may not open a report: `(status, detail)` of the first gate that refuses, `None` if it is open.
+
+    The one place that decides: the catalog lists exactly the reports this lets through, and the data
+    route answers with this refusal. A new gate goes here and nowhere else. Takes the canonical id.
+    """
+    if ctx.is_demo and canonical_id in DEMO_UNAVAILABLE_REPORTS:
+        return 404, _DEMO_REPORT_DETAIL
+    if report_requires_financials(canonical_id) and not can_view_financials(ctx):
+        return 403, FINANCIALS_DENIED_DETAIL
+    if canonical_id in BRANCH_PAYMENT_REPORTS and not can_view_branch_payments(ctx):
+        return 403, PAYMENT_TOTALS_DENIED_DETAIL
+    if canonical_id in YANDEX_PAY_REPORTS and not can_view_yandex_pay(ctx):
+        return 403, _YANDEX_PAY_DENIED_DETAIL
+    if canonical_id == REPORT_USAGE_ID and not can_view_report_usage(ctx):
+        return 403, _REPORT_USAGE_DENIED_DETAIL
+    return None
+
+
+def fetch_report_registry(ctx: AccessContext) -> list[dict[str, Any]]:
     """Catalog of reports the caller can actually open.
 
     A card the role may not open is worse than no card: `/reports/data` answers 403 for it,
@@ -426,11 +452,7 @@ def fetch_report_registry(
     return [
         definition.to_payload()
         for definition in REPORT_REGISTRY.values()
-        if not (is_demo and definition.id in DEMO_UNAVAILABLE_REPORTS)
-        and not (hide_financials and definition.requires_financials)
-        and not (hide_branch_payments and definition.id in BRANCH_PAYMENT_REPORTS)
-        and not (hide_yandex_pay and definition.id in YANDEX_PAY_REPORTS)
-        and not (hide_report_usage and definition.id == REPORT_USAGE_ID)
+        if report_access_denied(ctx, definition.id) is None
     ]
 
 

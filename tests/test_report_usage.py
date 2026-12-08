@@ -536,10 +536,21 @@ async def test_report_usage_is_hidden_from_demo(async_session, usage_app):
 @pytest.mark.asyncio
 async def test_report_usage_validates_granularity_like_every_other_report(async_session, usage_app):
     await _seed(async_session)
+    usage_app['ctx'] = _ctx('platform_admin')
 
     response = await _get(report_id='report_usage', granularity='quarter', **PARAMS)
 
     assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_a_role_without_access_is_refused_before_its_parameters_are_judged(async_session, usage_app):
+    """Access is decided first for every report: a refusal never depends on what else is wrong with the request."""
+    await _seed(async_session)
+
+    response = await _get(report_id='report_usage', granularity='quarter', **PARAMS)
+
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio

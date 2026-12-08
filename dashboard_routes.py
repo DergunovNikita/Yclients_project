@@ -25,7 +25,6 @@ from auth_scope import (
     STAFF_VIEW_ROLES,
     can_view_branch_payments,
     can_view_financials,
-    can_view_report_usage,
     can_view_yandex_pay,
     effective_staff_selection,
     hidden_money_codes,
@@ -66,14 +65,12 @@ from dashboard_service import (
     staff_ids_for_levels,
 )
 from dashboard_reports import (
-    BRANCH_PAYMENT_REPORTS,
-    DEMO_UNAVAILABLE_REPORTS,
+    PAYMENT_TOTALS_DENIED_DETAIL,
     REPORT_GRANULARITIES,
     REPORT_USAGE_ID,
-    YANDEX_PAY_REPORTS,
     fetch_report_data,
     fetch_report_registry,
-    report_requires_financials,
+    report_access_denied,
     resolve_report_id,
 )
 from database import get_async_db
@@ -369,7 +366,7 @@ def _require_yandex_pay_daily_access(ctx: AccessContext) -> frozenset[tuple[int,
 def _require_branch_payments_access(ctx: AccessContext) -> None:
     """The one gate for payment totals: report catalog, report data, editor and `/auth/me`."""
     if not can_view_branch_payments(ctx):
-        raise HTTPException(status_code=403, detail='Payment totals are not allowed for this role')
+        raise HTTPException(status_code=403, detail=PAYMENT_TOTALS_DENIED_DETAIL)
 
 
 def _assert_manual_fact_staff_allowed(
@@ -865,16 +862,7 @@ async def dashboard_reports(
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
     """Report catalog for the product reports SPA, narrowed to what the role may open."""
-    return {
-        'success': True,
-        'data': fetch_report_registry(
-            ctx.is_demo,
-            hide_financials=not can_view_financials(ctx),
-            hide_branch_payments=not can_view_branch_payments(ctx),
-            hide_yandex_pay=not can_view_yandex_pay(ctx),
-            hide_report_usage=not can_view_report_usage(ctx),
-        ),
-    }
+    return {'success': True, 'data': fetch_report_registry(ctx)}
 
 
 @router.get('/reports/data')
@@ -907,22 +895,14 @@ async def dashboard_report_data(
     canonical_id = resolve_report_id(report_id)
     if canonical_id is None:
         raise HTTPException(status_code=400, detail='unknown report_id')
-    # The catalog already hides these for demo; block the direct URL too so a
-    # bookmark cannot surface a report the demo data can never populate.
-    if ctx.is_demo and canonical_id in DEMO_UNAVAILABLE_REPORTS:
-        raise HTTPException(status_code=404, detail='Report is not available in the demo tenant')
-    if report_requires_financials(canonical_id):
-        require_financial_access(ctx)
-    if canonical_id in BRANCH_PAYMENT_REPORTS:
-        _require_branch_payments_access(ctx)
-    if canonical_id in YANDEX_PAY_REPORTS and not can_view_yandex_pay(ctx):
-        raise HTTPException(status_code=403, detail='Yandex Pay is not allowed for this role')
+    # The same rule that narrows the catalog: a direct URL (a bookmark) must not reach what the card hides.
+    denied = report_access_denied(ctx, canonical_id)
+    if denied is not None:
+        raise HTTPException(status_code=denied[0], detail=denied[1])
     if granularity not in REPORT_GRANULARITIES:
         raise HTTPException(status_code=400, detail='granularity must be one of day, week, month')
     if canonical_id == REPORT_USAGE_ID:
         # Tenant-wide analytics: no branch scope to resolve, and the registry builder cannot run it.
-        if not can_view_report_usage(ctx):
-            raise HTTPException(status_code=403, detail='Report usage is not available for this role')
         return {
             'success': True,
             'data': await fetch_report_usage(db, require_tenant_context(ctx), start, end, granularity),

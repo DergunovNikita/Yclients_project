@@ -251,9 +251,12 @@ def can_view_report_usage(ctx: AccessContext) -> bool:
     return not ctx.full_access and ctx.role == 'platform_admin'
 
 
+FINANCIALS_DENIED_DETAIL = 'Financial metrics are not allowed for this role'
+
+
 def require_financial_access(ctx: AccessContext) -> None:
     if not can_view_financials(ctx):
-        raise HTTPException(status_code=403, detail='Financial metrics are not allowed for this role')
+        raise HTTPException(status_code=403, detail=FINANCIALS_DENIED_DETAIL)
 
 
 def require_tenant_context(ctx: AccessContext, *, allow_full_access: bool = False) -> int | None:
