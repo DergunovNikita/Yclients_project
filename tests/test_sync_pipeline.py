@@ -2899,10 +2899,11 @@ def test_an_empty_source_window_without_a_database_session_is_still_a_success():
 
 def test_an_empty_source_window_whose_commit_fails_rolls_back_without_recording_coverage(monkeypatch):
     with sqlite_session_with_system(
-        [Group.__table__, Company.__table__, SyncSourceState.__table__]
+        [Group.__table__, Company.__table__, Comment.__table__, SyncSourceState.__table__]
     ) as db:
         db.add(Group(id=1, title='G'))
         db.add(Company(id=1, title='Salon', group_id=1))
+        db.add(Comment(id=1, company_id=1, date=datetime(2025, 1, 5, 12), text='kept'))
         db.commit()
         rollbacks = []
         real_rollback = db.rollback
@@ -2921,3 +2922,4 @@ def test_an_empty_source_window_whose_commit_fails_rolls_back_without_recording_
 
         assert rollbacks
         assert db.query(SyncSourceState).count() == 0
+        assert db.query(Comment).count() == 1
