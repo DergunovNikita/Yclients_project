@@ -4,7 +4,7 @@ Production ETL pipeline for syncing YClients data into PostgreSQL.
 import time
 import traceback
 from datetime import UTC, date, timedelta, datetime
-from typing import Iterable
+from typing import Callable, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from config import (
     DEFAULT_BRANCH_TIMEZONE,
@@ -51,12 +51,19 @@ INCREMENTAL_SYNC_MODE = 'incremental'
 REFRESH_SYNC_MODE = 'refresh'
 FULL_SYNC_MODE = 'full'
 FULL_REFRESH_CLEANUP_STEP = 'Full refresh cleanup'
-# Named once so checkpoint_step_names (below) and the per-company step list stay in sync —
+# Named once so CHECKPOINT_STEP_NAMES (below) and `_company_steps` stay in sync —
 # a step renamed in one place used to silently stop counting toward the checkpoint.
 RECORDS_STEP = 'Записи'
 FINANCIAL_TRANSACTIONS_STEP = 'Финансовые транзакции'
 GOODS_TRANSACTIONS_STEP = 'Товарные транзакции'
 COMMENTS_STEP = 'Комментарии'
+CHECKPOINT_STEP_NAMES = frozenset({
+    FULL_REFRESH_CLEANUP_STEP,
+    RECORDS_STEP,
+    FINANCIAL_TRANSACTIONS_STEP,
+    GOODS_TRANSACTIONS_STEP,
+    COMMENTS_STEP,
+})
 APPOINTMENTS_SOURCE = 'appointments_detail'
 GOODS_TRANSACTIONS_SOURCE = 'goods_transactions_detail'
 FULL_REFRESH_COVERAGE_SOURCES = (
@@ -196,6 +203,33 @@ def _upsert_catalog(db, model, company_id: int, rows: list[dict], key_column, ro
             _apply_fields(obj, fields)
 
 
+def _sync_catalog(db, company_id: int, title: str, fetch, model, key_column, row_key, to_fields) -> bool:
+    """Shared body of the catalog steps: header, fetch, upsert and commit, one log shape for all of them.
+
+    `fetch` runs outside the try on purpose: an error there is left to `run_sync_step`, which records it as a raise.
+    """
+    print(f"\n── {title} ──")
+
+    rows = fetch()
+    if not rows:
+        print("  Нет данных")
+        return False
+
+    print(f"  Найдено: {len(rows)}")
+
+    try:
+        _upsert_catalog(db, model, company_id, rows, key_column, row_key, to_fields)
+
+        db.commit()
+        print(f"  ✓ {title} сохранены ({len(rows)} шт.)")
+        return True
+
+    except Exception as e:
+        db.rollback()
+        print(f"  ✗ Ошибка: {e}")
+        return False
+
+
 def _step_api(args, kwargs):
     """The YClients client a step was handed, if it was handed one."""
     candidate = kwargs.get('api', args[0] if args else None)
@@ -217,11 +251,20 @@ def _notify_progress(progress_callback, event: dict) -> None:
         print(f"  ! Не удалось записать прогресс: {type(exc).__name__}")
 
 
-def run_sync_step(results, name: str, fn, *args, **kwargs):
-    step_key = kwargs.pop('step_key', name)
-    progress_callback = kwargs.pop('progress_callback', None)
-    progress_context = kwargs.pop('progress_context', {}) or {}
-    progress_pct = kwargs.pop('progress_pct', None)
+def run_sync_step(
+    results,
+    name: str,
+    fn,
+    *args,
+    step_key: str | None = None,
+    progress_callback=None,
+    progress_context: dict | None = None,
+    progress_pct: int | None = None,
+    **kwargs,
+):
+    """Run one step, record its outcome in `results` and report progress; everything else goes to the step."""
+    step_key = name if step_key is None else step_key
+    progress_context = progress_context or {}
     started_at = time.perf_counter()
     success = False
     step_error: str | None = None
@@ -239,7 +282,7 @@ def run_sync_step(results, name: str, fn, *args, **kwargs):
         # step's own try. Letting that unwind aborted every branch and tenant left in the
         # run over one endpoint's bad day, so the step is recorded as failed instead — the
         # same standing a step that returns False gets, no more. That is a real change for
-        # steps outside `checkpoint_step_names` (clients, goods, schedules): a
+        # steps outside `CHECKPOINT_STEP_NAMES` (clients, goods, schedules): a
         # raise anywhere used to abort the run outright; it now costs only this step, while
         # `error` keeps it distinguishable from a soft False so the run is still reported
         # failed. The traceback is printed because a raise here is as likely to be a bug in
@@ -288,11 +331,6 @@ def print_sync_summary(results):
         print(f"\n  Окна прочитаны постранично и могли прийти неполными: {len(degraded)}")
         for name in degraded:
             print(f"    - {name}")
-
-
-def get_sync_state_value(db, key: str):
-    state = db.get(SyncState, key)
-    return state.value if state else None
 
 
 def full_sync_start_date(end_date: date) -> date:
@@ -369,7 +407,8 @@ def has_valid_historical_coverage_marker(
     db,
     company_id: int,
 ) -> bool:
-    raw_value = get_sync_state_value(db, historical_coverage_state_key(company_id))
+    marker_key = historical_coverage_state_key(company_id)
+    raw_value = SyncControlService.get_state_values(db, [marker_key])[marker_key]
     if not raw_value:
         return False
     try:
@@ -406,7 +445,8 @@ def resolve_company_sync_window(db, end_date: date, requested_mode: str, company
     # refresh exactly as incremental. A branch that has never been synced needs the whole
     # history, not a trailing slice: refresh purges coverage for its window, and a branch
     # with nothing behind that window would be certified on an interval it cannot honor.
-    checkpoint = get_sync_state_value(db, transactional_state_key(company_id))
+    checkpoint_key = transactional_state_key(company_id)
+    checkpoint = SyncControlService.get_state_values(db, [checkpoint_key])[checkpoint_key]
     if not SYNC_INCREMENTAL or not checkpoint:
         return history_start, FULL_SYNC_MODE
     if not has_valid_historical_coverage_marker(db, company_id):
@@ -845,35 +885,16 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
 # ===================================================================
 
 def sync_service_categories(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
-    print("\n── Категории услуг ──")
-
-    categories = api.get_service_categories(company_id)
-    if not categories:
-        print("  Нет данных")
-        return False
-
-    print(f"  Найдено: {len(categories)}")
-
-    try:
-        cid = db_company_id
-        _upsert_catalog(
-            db,
-            ServiceCategoryCatalog,
-            cid,
-            categories,
-            ServiceCategoryCatalog.category_id,
-            lambda c: c.get('id'),
-            lambda c: {'title': c.get('title', ''), 'weight': c.get('weight'), 'api_id': c.get('api_id')},
-        )
-
-        db.commit()
-        print(f"  ✓ Категории услуг сохранены ({len(categories)} шт.)")
-        return True
-
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    return _sync_catalog(
+        db,
+        db_company_id,
+        'Категории услуг',
+        lambda: api.get_service_categories(company_id),
+        ServiceCategoryCatalog,
+        ServiceCategoryCatalog.category_id,
+        lambda c: c.get('id'),
+        lambda c: {'title': c.get('title', ''), 'weight': c.get('weight'), 'api_id': c.get('api_id')},
+    )
 
 
 # ===================================================================
@@ -1155,35 +1176,16 @@ def sync_clients(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
 # ===================================================================
 
 def sync_accounts(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
-    print("\n── Кассы ──")
-
-    accounts = api.get_accounts(company_id)
-    if not accounts:
-        print("  Нет данных")
-        return False
-
-    print(f"  Найдено: {len(accounts)}")
-
-    try:
-        cid = db_company_id
-        _upsert_catalog(
-            db,
-            AccountCatalog,
-            cid,
-            accounts,
-            AccountCatalog.account_id,
-            lambda a: a.get('id'),
-            lambda a: {'title': a.get('title', ''), 'type': a.get('type'), 'comment': a.get('comment')},
-        )
-
-        db.commit()
-        print(f"  ✓ Кассы сохранены ({len(accounts)} шт.)")
-        return True
-
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    return _sync_catalog(
+        db,
+        db_company_id,
+        'Кассы',
+        lambda: api.get_accounts(company_id),
+        AccountCatalog,
+        AccountCatalog.account_id,
+        lambda a: a.get('id'),
+        lambda a: {'title': a.get('title', ''), 'type': a.get('type'), 'comment': a.get('comment')},
+    )
 
 
 # ===================================================================
@@ -1191,35 +1193,16 @@ def sync_accounts(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
 # ===================================================================
 
 def sync_good_categories(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
-    print("\n── Категории товаров ──")
-
-    categories = api.get_good_categories(company_id)
-    if not categories:
-        print("  Нет данных")
-        return False
-
-    print(f"  Найдено: {len(categories)}")
-
-    try:
-        cid = db_company_id
-        _upsert_catalog(
-            db,
-            GoodCategoryCatalog,
-            cid,
-            categories,
-            GoodCategoryCatalog.category_id,
-            lambda c: c.get('id'),
-            lambda c: {'title': c.get('title', ''), 'parent_category_id': c.get('parent_category_id')},
-        )
-
-        db.commit()
-        print(f"  ✓ Категории товаров сохранены ({len(categories)} шт.)")
-        return True
-
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    return _sync_catalog(
+        db,
+        db_company_id,
+        'Категории товаров',
+        lambda: api.get_good_categories(company_id),
+        GoodCategoryCatalog,
+        GoodCategoryCatalog.category_id,
+        lambda c: c.get('id'),
+        lambda c: {'title': c.get('title', ''), 'parent_category_id': c.get('parent_category_id')},
+    )
 
 
 # ===================================================================
@@ -1227,43 +1210,24 @@ def sync_good_categories(api: YClientsAPI, db, company_id: str, *, db_company_id
 # ===================================================================
 
 def sync_goods(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
-    print("\n── Товары ──")
-
-    goods = api.get_goods(company_id)
-    if not goods:
-        print("  Нет данных")
-        return False
-
-    print(f"  Найдено: {len(goods)}")
-
-    try:
-        cid = db_company_id
-        _upsert_catalog(
-            db,
-            GoodCatalog,
-            cid,
-            goods,
-            GoodCatalog.good_id,
-            lambda g: g.get('good_id') or g.get('id') or None,
-            lambda g: {
-                'title': g.get('title', ''),
-                'cost': g.get('cost'),
-                'actual_cost': g.get('actual_cost'),
-                'barcode': g.get('barcode'),
-                'unit_short_title': g.get('unit_short_title'),
-                'category_id': g.get('category_id'),
-                'last_change_date': parse_datetime(g.get('last_change_date')),
-            },
-        )
-
-        db.commit()
-        print(f"  ✓ Товары сохранены ({len(goods)} шт.)")
-        return True
-
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    return _sync_catalog(
+        db,
+        db_company_id,
+        'Товары',
+        lambda: api.get_goods(company_id),
+        GoodCatalog,
+        GoodCatalog.good_id,
+        lambda g: g.get('good_id') or g.get('id') or None,
+        lambda g: {
+            'title': g.get('title', ''),
+            'cost': g.get('cost'),
+            'actual_cost': g.get('actual_cost'),
+            'barcode': g.get('barcode'),
+            'unit_short_title': g.get('unit_short_title'),
+            'category_id': g.get('category_id'),
+            'last_change_date': parse_datetime(g.get('last_change_date')),
+        },
+    )
 
 
 # ===================================================================
@@ -1476,6 +1440,43 @@ def _window_safe_to_purge(api, source_label: str) -> bool:
     return False
 
 
+def _clear_window_before_reload(
+    api, db, model, company_id: int, start_date: str, end_date: str, returned_ids,
+    *, full_refresh: bool, source_label: str, purged_noun: str,
+) -> None:
+    """Remove what the reload is about to replace: the whole window in a full refresh, otherwise only vanished rows.
+
+    Skipped when the window was read page by page (`_window_safe_to_purge`). Appointments are not routed through
+    here: `sync_records` clears their service lines as well and keeps its own block.
+
+    Args:
+        source_label: names the source in the "cleanup skipped" line.
+        purged_noun: genitive plural for the "Full refresh: удалено …" line.
+    """
+    if not _window_safe_to_purge(api, source_label):
+        return
+    if full_refresh:
+        purged = purge_source_window(db, model, company_id, start_date, end_date)
+        print(f"  Full refresh: удалено {purged_noun} {purged}")
+    else:
+        drop_vanished_rows(db, model, company_id, start_date, end_date, returned_ids)
+
+
+def _payload_maps(db, company_id: int, txns: list[dict]) -> tuple[dict[int, Client], dict[int, Staff]]:
+    """Client and staff rows for payments and goods sales, whose rows carry a `client` card and a `master`."""
+    client_map = _prepare_client_map(db, company_id, (txn.get('client') or {} for txn in txns))
+    staff_map = _load_staff_map(
+        db,
+        company_id,
+        (
+            _staff_external_id(txn.get('master') or {})
+            for txn in txns
+            if isinstance(txn.get('master') or {}, dict)
+        ),
+    )
+    return client_map, staff_map
+
+
 def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
                                 start_date: str = None, end_date: str = None,
                                 *, db_company_id: int, full_refresh: bool = False):
@@ -1496,14 +1497,10 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
     try:
         cid = db_company_id
         print(f"  Найдено: {len(txns)}")
-        if _window_safe_to_purge(api, 'финансовые транзакции'):
-            if full_refresh:
-                purged = purge_source_window(db, FinancialTransaction, cid, start_date, end_date)
-                print(f"  Full refresh: удалено транзакций {purged}")
-            else:
-                drop_vanished_rows(
-                    db, FinancialTransaction, cid, start_date, end_date, (_payload_id(t) for t in txns)
-                )
+        _clear_window_before_reload(
+            api, db, FinancialTransaction, cid, start_date, end_date, (_payload_id(t) for t in txns),
+            full_refresh=full_refresh, source_label='финансовые транзакции', purged_noun='транзакций',
+        )
         existing_txns = load_existing_branch_map(
             db,
             FinancialTransaction,
@@ -1513,20 +1510,7 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
             SOURCE_YCLIENTS,
         )
         pk_allocator = ExternalPkAllocator(db, FinancialTransaction, (_payload_id(t) for t in txns))
-        client_map = _prepare_client_map(
-            db,
-            cid,
-            (txn.get('client') or {} for txn in txns),
-        )
-        staff_map = _load_staff_map(
-            db,
-            cid,
-            (
-                _staff_external_id(txn.get('master') or {})
-                for txn in txns
-                if isinstance(txn.get('master') or {}, dict)
-            ),
-        )
+        client_map, staff_map = _payload_maps(db, cid, txns)
         for t in txns:
             tid = _payload_id(t)
             if tid is None:
@@ -1605,12 +1589,10 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
 
     try:
         cid = db_company_id
-        if _window_safe_to_purge(api, 'товарные транзакции'):
-            if full_refresh:
-                purged = purge_source_window(db, GoodTransaction, cid, start_date, end_date)
-                print(f"  Full refresh: удалено транзакций {purged}")
-            else:
-                drop_vanished_rows(db, GoodTransaction, cid, start_date, end_date, (_payload_id(t) for t in txns))
+        _clear_window_before_reload(
+            api, db, GoodTransaction, cid, start_date, end_date, (_payload_id(t) for t in txns),
+            full_refresh=full_refresh, source_label='товарные транзакции', purged_noun='транзакций',
+        )
         existing_txns = load_existing_branch_map(
             db,
             GoodTransaction,
@@ -1620,20 +1602,7 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
             SOURCE_YCLIENTS,
         )
         pk_allocator = ExternalPkAllocator(db, GoodTransaction, (_payload_id(t) for t in txns))
-        client_map = _prepare_client_map(
-            db,
-            cid,
-            (txn.get('client') or {} for txn in txns),
-        )
-        staff_map = _load_staff_map(
-            db,
-            cid,
-            (
-                _staff_external_id(txn.get('master') or {})
-                for txn in txns
-                if isinstance(txn.get('master') or {}, dict)
-            ),
-        )
+        client_map, staff_map = _payload_maps(db, cid, txns)
         for t in txns:
             tid = _payload_id(t)
             if tid is None:
@@ -1715,12 +1684,10 @@ def sync_comments(api: YClientsAPI, db, company_id: str,
 
     try:
         cid = db_company_id
-        if _window_safe_to_purge(api, 'комментарии'):
-            if full_refresh:
-                purged = purge_source_window(db, Comment, cid, start_date, end_date)
-                print(f"  Full refresh: удалено комментариев {purged}")
-            else:
-                drop_vanished_rows(db, Comment, cid, start_date, end_date, (_payload_id(c) for c in comments))
+        _clear_window_before_reload(
+            api, db, Comment, cid, start_date, end_date, (_payload_id(c) for c in comments),
+            full_refresh=full_refresh, source_label='комментарии', purged_noun='комментариев',
+        )
         existing_comments = load_existing_branch_map(
             db,
             Comment,
@@ -1896,6 +1863,112 @@ def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
 # Основная функция
 # ===================================================================
 
+def _failed_step(name: str, key: str) -> dict:
+    """Result row for a step that never ran (credentials that could not be used)."""
+    return {'name': name, 'key': key, 'success': False, 'elapsed': 0.0}
+
+
+def _progress_context(credential: YClientsCredentialValue, company: Company | None = None) -> dict:
+    context = {'portal_account_id': credential.portal_account_id, 'credential_id': credential.id}
+    if company is not None:
+        context['company_id'] = company.id
+    return context
+
+
+def _scoped_company_ids(requested: list[int], assigned: list[int]) -> list[int]:
+    """Branches one credential syncs: its own, narrowed by the request; a credential with none syncs none."""
+    if not requested:
+        return assigned
+    return sorted(set(requested) & set(assigned))
+
+
+def _print_company_banner(company_label: str, sync_mode: str, window_start: str, window_end: str) -> None:
+    """Header of one branch in the log; scripts/sync-log-summary.py reads the 'Филиал:' line."""
+    print(f"\n{'─' * 60}")
+    print(f"Филиал: {company_label}")
+    window_hint = {
+        INCREMENTAL_SYNC_MODE: f'lookback={SYNC_LOOKBACK_DAYS} дн.',
+        REFRESH_SYNC_MODE: f'окно={SYNC_REFRESH_DAYS} дн., с перечиткой',
+        FULL_SYNC_MODE: 'вся история, с перечиткой',
+    }.get(sync_mode, sync_mode)
+    print(
+        f"Окно транзакций: {sync_mode} "
+        f"({window_start} .. {window_end}, {window_hint})"
+    )
+    print(f"{'─' * 60}")
+
+
+def _company_steps(company_sd: str, ed: str, schedule_end: str, full_refresh: bool) -> list[tuple[str, Callable, dict]]:
+    """One branch's steps in run order, as (name, function, extra keyword arguments).
+
+    Built on each call so the functions are looked up in this module's globals at that moment.
+    """
+    # Each windowed source drops and reloads its own window in one
+    # transaction, so a source that fails keeps the data it already had.
+    window = {'start_date': company_sd, 'end_date': ed, 'full_refresh': full_refresh}
+    return [
+        ("Категории услуг", sync_service_categories, {}),
+        ("Услуги", sync_services, {}),
+        ("Сотрудники", sync_staff, {}),
+        ("Клиенты", sync_clients, {}),
+        ("Кассы", sync_accounts, {}),
+        ("Категории товаров", sync_good_categories, {}),
+        ("Товары", sync_goods, {}),
+        (RECORDS_STEP, sync_records, {**window, 'end_date': schedule_end}),
+        (FINANCIAL_TRANSACTIONS_STEP, sync_financial_transactions, window),
+        (GOODS_TRANSACTIONS_STEP, sync_goods_transactions, window),
+        (COMMENTS_STEP, sync_comments, window),
+        ("Графики сотрудников", sync_staff_schedules, {'start_date': ed, 'end_date': schedule_end}),
+    ]
+
+
+def _record_company_checkpoint(
+    db, company: Company, company_label: str, company_step_results: list[dict], *, full_refresh: bool, end: date,
+) -> None:
+    """Advance the branch's coverage marker and incremental checkpoint, each only when its own condition holds."""
+    ed = end.isoformat()
+    if full_refresh:
+        # The marker asserts one thing only — that the coverage rows span the
+        # branch's whole history — and that is read back from the rows
+        # themselves. Restoring it is therefore independent of whether every
+        # step succeeded: a source that owns no coverage (comments)
+        # failing must not cost the branch a full history pass tomorrow, now
+        # that the nightly job is a narrow window rather than that pass.
+        if has_complete_historical_source_coverage(db, company.id, end):
+            SyncControlService().set_state(
+                db,
+                historical_coverage_state_key(company.id),
+                ed,
+            )
+        else:
+            print(
+                "! Полное историческое покрытие источников не подтверждено; "
+                f"инкрементальный режим не включен [{company_label}]"
+            )
+    if steps_successful(company_step_results, CHECKPOINT_STEP_NAMES):
+        SyncControlService().set_state(db, transactional_state_key(company.id), ed)
+        print(f"✓ Обновлено состояние инкрементальной синхронизации [{company_label}]: {ed}")
+    else:
+        print(f"! Состояние инкрементальной синхронизации не обновлено [{company_label}]")
+
+
+def _run_outcome(step_results: list[dict], companies_count: int) -> bool:
+    """Say whether the run as a whole succeeded, first listing the steps that raised."""
+    # A step that raised is not the same as one that declined: the first is a bug or an
+    # endpoint out of contract, and it used to abort the run. It no longer does — the
+    # remaining branches still sync — so the run's own status has to carry it instead.
+    crashed = [item['name'] for item in step_results if item.get('error')]
+    if crashed:
+        print(f"\n  Шаги, прерванные исключением: {len(crashed)}")
+        for name in crashed:
+            print(f"    - {name}")
+    return (
+        companies_count > 0
+        and not crashed
+        and steps_successful(step_results, CHECKPOINT_STEP_NAMES)
+    )
+
+
 def execute_sync(
     mode: str = 'incremental',
     end_date: date | None = None,
@@ -1936,16 +2009,9 @@ def execute_sync(
     default_start, default_sync_mode = resolve_sync_window(end, mode)
     default_sd = default_start.isoformat()
     ed = end.isoformat()
-    schedule_end = end + timedelta(days=SCHEDULE_DAYS)
+    schedule_end = (end + timedelta(days=SCHEDULE_DAYS)).isoformat()
     result_window_start: date | None = None
     result_modes: set[str] = set()
-    checkpoint_step_names = {
-        FULL_REFRESH_CLEANUP_STEP,
-        RECORDS_STEP,
-        FINANCIAL_TRANSACTIONS_STEP,
-        GOODS_TRANSACTIONS_STEP,
-        COMMENTS_STEP,
-    }
 
     requested_company_ids = [int(item) for item in dict.fromkeys(company_ids or [])]
 
@@ -1980,12 +2046,7 @@ def execute_sync(
         for undecryptable in _undecryptable_credentials(db, credentials, portal_account_id, credential_id):
             label = f"#{undecryptable.portal_account_id} · {undecryptable.title}"
             print(f"! Не удалось расшифровать учётные данные «{undecryptable.title}» — пропуск тенанта")
-            step_results.append({
-                'name': f"Credentials decrypt [{label}]",
-                'key': 'credentials_decrypt',
-                'success': False,
-                'elapsed': 0.0,
-            })
+            step_results.append(_failed_step(f"Credentials decrypt [{label}]", 'credentials_decrypt'))
             emit_progress(
                 'credentials_decrypt',
                 'failed',
@@ -2042,12 +2103,7 @@ def execute_sync(
             if company_api is None:
                 print(f"! Не удалось авторизовать учётные данные «{credential.title}» — пропуск тенанта")
                 mark_credential_failure_sync(db, credential.id, auth_error or 'YClients authentication failed')
-                step_results.append({
-                    'name': f"Credentials auth [{tenant_label}]",
-                    'key': 'credentials_auth',
-                    'success': False,
-                    'elapsed': 0.0,
-                })
+                step_results.append(_failed_step(f"Credentials auth [{tenant_label}]", 'credentials_auth'))
                 emit_progress(
                     'credentials_auth',
                     'failed',
@@ -2074,22 +2130,12 @@ def execute_sync(
                 db,
                 step_key='Сети и компании',
                 progress_callback=progress_callback,
-                progress_context={
-                    'portal_account_id': credential.portal_account_id,
-                    'credential_id': credential.id,
-                },
+                progress_context=_progress_context(credential),
                 progress_pct=15,
                 portal_account_id=credential.portal_account_id,
             )
 
-            credential_company_ids = list(credential.company_ids)
-            if requested_company_ids:
-                if credential_company_ids:
-                    scoped_company_ids = sorted(set(requested_company_ids) & set(credential_company_ids))
-                else:
-                    scoped_company_ids = []
-            else:
-                scoped_company_ids = credential_company_ids
+            scoped_company_ids = _scoped_company_ids(requested_company_ids, list(credential.company_ids))
             if not scoped_company_ids:
                 print(f"! Тенант {tenant_label}: у credentials нет назначенных филиалов")
                 emit_progress(
@@ -2139,21 +2185,12 @@ def execute_sync(
                 result_modes.add(company_sync_mode)
                 company_id = str(_company_external_id(company))
                 company_label = format_company_label(company)
-                print(f"\n{'─' * 60}")
-                print(f"Филиал: {company_label}")
-                window_hint = {
-                    INCREMENTAL_SYNC_MODE: f'lookback={SYNC_LOOKBACK_DAYS} дн.',
-                    REFRESH_SYNC_MODE: f'окно={SYNC_REFRESH_DAYS} дн., с перечиткой',
-                    FULL_SYNC_MODE: 'вся история, с перечиткой',
-                }.get(company_sync_mode, company_sync_mode)
-                print(
-                    f"Окно транзакций: {company_sync_mode} "
-                    f"({company_sd} .. {ed}, {window_hint})"
-                )
-                print(f"{'─' * 60}")
+                _print_company_banner(company_label, company_sync_mode, company_sd, ed)
 
                 company_step_start = len(step_results)
-                if is_full_refresh_mode(company_sync_mode):
+                full_refresh = is_full_refresh_mode(company_sync_mode)
+                progress_context = _progress_context(credential, company)
+                if full_refresh:
                     cleanup_success = run_sync_step(
                         step_results,
                         f"{FULL_REFRESH_CLEANUP_STEP} [{company_label}]",
@@ -2162,14 +2199,10 @@ def execute_sync(
                         company.id,
                         company_sd,
                         ed,
-                        schedule_end.isoformat(),
+                        schedule_end,
                         step_key=FULL_REFRESH_CLEANUP_STEP,
                         progress_callback=progress_callback,
-                        progress_context={
-                            'portal_account_id': credential.portal_account_id,
-                            'credential_id': credential.id,
-                            'company_id': company.id,
-                        },
+                        progress_context=progress_context,
                         progress_pct=35,
                     )
                     if not cleanup_success:
@@ -2177,40 +2210,7 @@ def execute_sync(
                         print(f"! Состояние инкрементальной синхронизации не обновлено [{company_label}]")
                         continue
 
-                # Each windowed source drops and reloads its own window in one
-                # transaction, so a source that fails keeps the data it already had.
-                refresh = {'full_refresh': is_full_refresh_mode(company_sync_mode)}
-                company_steps = [
-                    ("Категории услуг", sync_service_categories, {}),
-                    ("Услуги", sync_services, {}),
-                    ("Сотрудники", sync_staff, {}),
-                    ("Клиенты", sync_clients, {}),
-                    ("Кассы", sync_accounts, {}),
-                    ("Категории товаров", sync_good_categories, {}),
-                    ("Товары", sync_goods, {}),
-                    (
-                        RECORDS_STEP,
-                        sync_records,
-                        {'start_date': company_sd, 'end_date': schedule_end.isoformat(), **refresh},
-                    ),
-                    (
-                        FINANCIAL_TRANSACTIONS_STEP,
-                        sync_financial_transactions,
-                        {'start_date': company_sd, 'end_date': ed, **refresh},
-                    ),
-                    (
-                        GOODS_TRANSACTIONS_STEP,
-                        sync_goods_transactions,
-                        {'start_date': company_sd, 'end_date': ed, **refresh},
-                    ),
-                    (COMMENTS_STEP, sync_comments, {'start_date': company_sd, 'end_date': ed, **refresh}),
-                    (
-                        "Графики сотрудников",
-                        sync_staff_schedules,
-                        {'start_date': ed, 'end_date': schedule_end.isoformat()},
-                    ),
-                ]
-                for name, fn, kwargs in company_steps:
+                for name, fn, kwargs in _company_steps(company_sd, ed, schedule_end, full_refresh):
                     run_sync_step(
                         step_results,
                         f"{name} [{company_label}]",
@@ -2221,53 +2221,16 @@ def execute_sync(
                         db_company_id=company.id,
                         step_key=name,
                         progress_callback=progress_callback,
-                        progress_context={
-                            'portal_account_id': credential.portal_account_id,
-                            'credential_id': credential.id,
-                            'company_id': company.id,
-                        },
+                        progress_context=progress_context,
                         progress_pct=50,
                         **kwargs,
                     )
 
-                company_step_results = step_results[company_step_start:]
-                if is_full_refresh_mode(company_sync_mode):
-                    # The marker asserts one thing only — that the coverage rows span the
-                    # branch's whole history — and that is read back from the rows
-                    # themselves. Restoring it is therefore independent of whether every
-                    # step succeeded: a source that owns no coverage (comments)
-                    # failing must not cost the branch a full history pass tomorrow, now
-                    # that the nightly job is a narrow window rather than that pass.
-                    if has_complete_historical_source_coverage(db, company.id, end):
-                        SyncControlService().set_state(
-                            db,
-                            historical_coverage_state_key(company.id),
-                            ed,
-                        )
-                    else:
-                        print(
-                            "! Полное историческое покрытие источников не подтверждено; "
-                            f"инкрементальный режим не включен [{company_label}]"
-                        )
-                if steps_successful(company_step_results, checkpoint_step_names):
-                    SyncControlService().set_state(db, transactional_state_key(company.id), ed)
-                    print(f"✓ Обновлено состояние инкрементальной синхронизации [{company_label}]: {ed}")
-                else:
-                    print(f"! Состояние инкрементальной синхронизации не обновлено [{company_label}]")
+                _record_company_checkpoint(
+                    db, company, company_label, step_results[company_step_start:], full_refresh=full_refresh, end=end,
+                )
 
-        # A step that raised is not the same as one that declined: the first is a bug or an
-        # endpoint out of contract, and it used to abort the run. It no longer does — the
-        # remaining branches still sync — so the run's own status has to carry it instead.
-        crashed = [item['name'] for item in step_results if item.get('error')]
-        if crashed:
-            print(f"\n  Шаги, прерванные исключением: {len(crashed)}")
-            for name in crashed:
-                print(f"    - {name}")
-        overall_success = (
-            companies_count > 0
-            and not crashed
-            and steps_successful(step_results, checkpoint_step_names)
-        )
+        overall_success = _run_outcome(step_results, companies_count)
 
         print("\n" + "=" * 60)
         print("  Синхронизация завершена!")

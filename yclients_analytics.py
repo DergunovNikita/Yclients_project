@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import YCLIENTS_RETRY_BACKOFF, YCLIENTS_RETRY_TOTAL, YCLIENTS_TIMEOUT
 from models import Company, Staff
-from yclients_api import YClientsAPI
+from yclients_api import YClientsAPI, auth_reply_user_token, partner_headers, user_headers
 from yclients_credentials import YClientsCredentialValue, load_credentials_for_companies_async
 
 MAX_CONCURRENT_ANALYTICS_REQUESTS = 4
@@ -105,20 +105,13 @@ async def _authenticate(client: httpx.AsyncClient, credentials: YClientsCredenti
         client,
         'post',
         f'{YClientsAPI.BASE_URL}/auth',
-        headers={
-            'Authorization': f'Bearer {credentials.partner_token}',
-            'Accept': 'application/vnd.yclients.v2+json',
-            'Content-Type': 'application/json',
-        },
+        headers=partner_headers(credentials.partner_token),
         json={'login': credentials.login, 'password': credentials.password},
     )
     response.raise_for_status()
     payload = response.json()
-    if not isinstance(payload, dict):
-        raise YClientsAnalyticsError('YClients authentication failed')
-    data = payload.get('data')
-    user_token = data.get('user_token') if isinstance(data, dict) else None
-    if payload.get('success') is not True or not user_token:
+    user_token = auth_reply_user_token(payload)
+    if not isinstance(payload, dict) or payload.get('success') is not True or not user_token:
         raise YClientsAnalyticsError('YClients authentication failed')
     return str(user_token)
 
@@ -202,11 +195,7 @@ async def fetch_record_stats(
                 }
                 if api_staff_id is not None:
                     params['staff_id'] = int(api_staff_id)
-                headers = {
-                    'Authorization': f'Bearer {credentials.partner_token}, User {user_token}',
-                    'Accept': 'application/vnd.yclients.v2+json',
-                    'Content-Type': 'application/json',
-                }
+                headers = user_headers(credentials.partner_token, user_token)
                 external_id = external_company_by_internal.get(company_id, company_id)
                 url = f'{YClientsAPI.BASE_URL}/company/{external_id}/analytics/overall/'
                 async with semaphore:
@@ -214,7 +203,7 @@ async def fetch_record_stats(
                     if response.status_code in (401, 403):
                         # The cached token may have been revoked; one fresh login settles it.
                         user_token = await _user_token(client, credentials, refresh=True)
-                        headers['Authorization'] = f'Bearer {credentials.partner_token}, User {user_token}'
+                        headers = user_headers(credentials.partner_token, user_token)
                         response = await _send(client, 'get', url, headers=headers, params=params)
                 response.raise_for_status()
                 return _parse_record_stats(response.json())

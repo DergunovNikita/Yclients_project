@@ -486,3 +486,36 @@ def test_authenticate_succeeds_only_with_a_user_token(body, authenticated):
 
     assert api.authenticate() is authenticated
     assert api.user_token == ('abc' if authenticated else None)
+
+
+def test_the_etl_client_sends_the_headers_the_api_expects_with_its_browser_user_agent():
+    """The login and every later call carry the same Accept/Content-Type and the ETL's own User-Agent.
+
+    Catches a header helper shared with the analytics layer dropping the User-Agent the ETL has always sent, or
+    sending the bare partner token on a call that needs the user token too.
+    """
+    api = YClientsAPI('partner', 'login', 'password', request_delay=0)
+    sent = {}
+
+    def fake_post(url, headers, json, timeout):
+        sent['login'] = (url, headers, json)
+        return _AuthResponse({'success': True, 'data': {'user_token': 'user'}})
+
+    def fake_get(url, headers, params, timeout):
+        sent['call'] = headers
+        return _AuthResponse({'success': True, 'data': []})
+
+    api.session.post = fake_post
+    api.session.get = fake_get
+
+    assert api.authenticate() is True
+    api._get('https://api.example.test/x')
+
+    common = {
+        'Accept': 'application/vnd.yclients.v2+json',
+        'Content-Type': 'application/json',
+        'User-Agent': YClientsAPI._UA,
+    }
+    assert sent['login'][2] == {'login': 'login', 'password': 'password'}
+    assert sent['login'][1] == {'Authorization': 'Bearer partner', **common}
+    assert sent['call'] == {'Authorization': 'Bearer partner, User user', **common}

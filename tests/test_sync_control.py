@@ -1002,6 +1002,15 @@ def test_purge_old_jobs_if_due_throttles_to_once_per_interval():
         assert session.get(SyncJob, 3) is not None
 
 
+def test_the_run_and_job_retention_sweeps_do_not_share_a_throttle():
+    """Each sweep records its own attempt: a shared state key would let one silence the other for a whole interval."""
+    with _retention_session() as session:
+        now = datetime(2026, 6, 1, 8, 0, 0)
+
+        assert SyncControlService().purge_old_runs_if_due(session, retention_days=30, interval_hours=24, now=now) == 0
+        assert SyncJobService().purge_old_jobs_if_due(session, retention_days=30, interval_hours=24, now=now) == 0
+
+
 def test_cleanup_stale_runs_abandons_only_running_rows_and_counts_them():
     with _sqlite_session([SyncRun.__table__]) as session:
         session.add_all(

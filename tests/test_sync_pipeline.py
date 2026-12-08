@@ -1,8 +1,10 @@
+import types
 from datetime import date, datetime, time, timedelta
 
 import pytest
 
 from helpers import sqlite_session_with_system
+from test_sync_log_summary import load_module as load_log_summary
 from models import (
     AccountCatalog,
     Appointment,
@@ -277,6 +279,32 @@ def test_company_with_coverage_but_no_scoped_checkpoint_runs_full(monkeypatch, m
         db.commit()
 
         assert sync_pipeline.resolve_company_sync_window(db, date(2026, 7, 1), mode, 1) == (
+            date(2026, 1, 1),
+            'full',
+        )
+
+
+def test_a_checkpoint_next_to_coverage_rows_without_the_marker_still_runs_full(monkeypatch):
+    """The marker certifies the history, not the checkpoint: a legacy checkpoint beside coverage rows is not enough."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
+    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
+    monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
+
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
+        db.add(Appointment(id=1, company_id=1, date=date(2026, 6, 20)))
+        db.add(SyncState(key=transactional_state_key(1), value='2026-06-20'))
+        for source in sync_pipeline.FULL_REFRESH_COVERAGE_SOURCES:
+            db.add(SyncSourceState(
+                company_id=1,
+                source=source,
+                period_start=date(2026, 1, 1),
+                period_end=date(2026, 6, 20),
+            ))
+        db.commit()
+
+        assert sync_pipeline.resolve_company_sync_window(db, date(2026, 7, 1), 'incremental', 1) == (
             date(2026, 1, 1),
             'full',
         )
@@ -2802,16 +2830,16 @@ def test_a_failing_progress_callback_does_not_replace_the_step_result_or_stop_la
 
 class _CatalogAPI:
     def get_accounts(self, company_id):
-        return [{'id': 2, 'title': 'New till'}]
+        return [{'id': 2, 'title': 'New till'}, {'id': 3, 'title': 'Fresh till'}]
 
     def get_good_categories(self, company_id):
-        return [{'id': 2, 'title': 'New category'}]
+        return [{'id': 2, 'title': 'New category'}, {'id': 3, 'title': 'Fresh category'}]
 
     def get_goods(self, company_id):
-        return [{'good_id': 2, 'title': 'New good'}]
+        return [{'good_id': 2, 'title': 'New good'}, {'good_id': 3, 'title': 'Fresh good'}]
 
     def get_service_categories(self, company_id):
-        return [{'id': 2, 'title': 'New service category'}]
+        return [{'id': 2, 'title': 'New service category'}, {'id': 3, 'title': 'Fresh service category'}]
 
 
 CATALOG_STEPS = [
@@ -2849,6 +2877,62 @@ def test_a_catalog_step_whose_commit_fails_rolls_back_and_reports_failure(monkey
 
         assert rollbacks
         assert [getattr(row, key.key) for row in db.query(model)] == [1]
+
+
+@pytest.mark.parametrize('step, model, key', CATALOG_STEPS)
+def test_a_catalog_step_with_an_empty_answer_declines_and_leaves_the_catalog_alone(capsys, step, model, key):
+    class EmptyAPI:
+        def __getattr__(self, name):
+            return lambda *_args, **_kwargs: []
+
+    with sqlite_session_with_system([Group.__table__, Company.__table__, model.__table__]) as db:
+        db.add(Group(id=1, title='G'))
+        db.add(Company(id=1, title='Salon', group_id=1))
+        db.add(model(company_id=1, **{key.key: 1}, title='Existing', updated_at=datetime(2026, 1, 1)))
+        db.commit()
+
+        assert step(EmptyAPI(), db, '1', db_company_id=1) is False
+
+        assert [row.title for row in db.query(model)] == ['Existing']
+        assert 'Нет данных' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('step, model, key', CATALOG_STEPS)
+def test_a_catalog_step_whose_fetch_raises_lets_the_error_out_to_the_step_runner(step, model, key):
+    """The fetch sits outside the step's own error handling: run_sync_step records the raise as a crashed step."""
+    class FailingAPI:
+        def __getattr__(self, name):
+            def fail(*_args, **_kwargs):
+                raise RuntimeError('endpoint out of contract')
+            return fail
+
+    with sqlite_session_with_system([Group.__table__, Company.__table__, model.__table__]) as db:
+        db.add(Group(id=1, title='G'))
+        db.add(Company(id=1, title='Salon', group_id=1))
+        db.commit()
+        results = []
+
+        assert run_sync_step(results, 'Catalog', step, FailingAPI(), db, '1', db_company_id=1) is False
+
+        assert results[0]['error'] == 'RuntimeError: endpoint out of contract'
+
+
+@pytest.mark.parametrize('step, model, key', CATALOG_STEPS)
+def test_a_catalog_step_saves_new_rows_and_updates_the_existing_ones(step, model, key):
+    with sqlite_session_with_system([Group.__table__, Company.__table__, model.__table__]) as db:
+        db.add(Group(id=1, title='G'))
+        db.add_all([Company(id=1, title='Salon', group_id=1), Company(id=2, title='Other', group_id=1)])
+        db.add(model(company_id=1, **{key.key: 2}, title='Other branch', updated_at=datetime(2026, 1, 1)))
+        db.add(model(company_id=2, **{key.key: 2}, title='Stale', updated_at=datetime(2026, 1, 1)))
+        db.commit()
+
+        assert step(_CatalogAPI(), db, '1', db_company_id=2) is True
+
+        titles = {(row.company_id, getattr(row, key.key)): row.title for row in db.query(model)}
+        assert titles[(2, 2)].startswith('New')
+        assert titles[(2, 3)].startswith('Fresh')
+        assert titles[(1, 2)] == 'Other branch'
+        assert (1, 3) not in titles
 
 
 def test_an_empty_source_window_is_marked_covered_and_deletes_nothing():
@@ -2911,3 +2995,439 @@ def test_an_empty_source_window_whose_commit_fails_rolls_back_without_recording_
         assert rollbacks
         assert db.query(SyncSourceState).count() == 0
         assert db.query(Comment).count() == 1
+
+
+# ---------- execute_sync: what one run does, in order ----------
+
+SCHEDULE_END = '2026-08-30'
+BRANCH_STEPS = (
+    'Категории услуг', 'Услуги', 'Сотрудники', 'Клиенты', 'Кассы', 'Категории товаров', 'Товары',
+    'Записи', 'Финансовые транзакции', 'Товарные транзакции', 'Комментарии', 'Графики сотрудников',
+)
+
+
+def _recording_steps(monkeypatch):
+    """Stub every step and the full-refresh cleanup with a recorder of (name, extra arguments, keywords)."""
+    calls = []
+
+    def recorder(name, skipped):
+        def stub(*args, **kwargs):
+            calls.append((name, args[skipped:], kwargs))
+            return True
+        return stub
+
+    for name in SYNC_STEP_FUNCTIONS:
+        monkeypatch.setattr(sync_pipeline, name, recorder(name, 2))
+    monkeypatch.setattr(sync_pipeline, 'purge_full_refresh_window', recorder('purge_full_refresh_window', 1))
+    return calls
+
+
+def _progress_recorder():
+    events = []
+    return events, events.append
+
+
+def _progress_trail(events):
+    """(stage, status, pct, tenant, credential, branch, step results so far) per event."""
+    return [
+        (e['stage_key'], e['status'], e['progress_pct'], e['portal_account_id'], e['credential_id'],
+         e.get('company_id'), len(e['step_results']))
+        for e in events
+    ]
+
+
+def _tenant_credential(credential_id=11, portal_account_id=7, company_ids=(1,), title='Tenant credential'):
+    return YClientsCredentialValue(
+        id=credential_id, title=title, partner_token='partner', login='login', password='password',
+        company_ids=company_ids, portal_account_id=portal_account_id,
+    )
+
+
+def _branch_calls(mode, start, end='2026-07-01'):
+    """The step calls the branch 'Salon' (external id 10) gets in `mode`, whose transactions window opens at `start`."""
+    full_refresh = mode != 'incremental'
+    catalog_and_people = [(name, ('10',), {'db_company_id': 1}) for name in SYNC_STEP_FUNCTIONS[1:8]]
+    windowed = {'db_company_id': 1, 'start_date': start, 'full_refresh': full_refresh}
+    steps = catalog_and_people + [
+        ('sync_records', ('10',), {**windowed, 'end_date': SCHEDULE_END}),
+        ('sync_financial_transactions', ('10',), {**windowed, 'end_date': end}),
+        ('sync_goods_transactions', ('10',), {**windowed, 'end_date': end}),
+        ('sync_comments', ('10',), {**windowed, 'end_date': end}),
+        ('sync_staff_schedules', ('10',), {'db_company_id': 1, 'start_date': end, 'end_date': SCHEDULE_END}),
+    ]
+    if full_refresh:
+        steps.insert(0, ('purge_full_refresh_window', (1, start, end, SCHEDULE_END), {}))
+    return steps
+
+
+@pytest.mark.parametrize(
+    ('mode', 'window_start'),
+    [('incremental', '2026-06-28'), ('refresh', '2026-04-02'), ('full', '2022-01-01')],
+)
+def test_execute_sync_runs_the_steps_of_a_branch_in_order_with_the_window_of_its_mode(
+    monkeypatch, capsys, mode, window_start
+):
+    """Step order, the keywords each step is called with, the progress trail and the checkpoints of one run.
+
+    Catches a step dropped or reordered, a window or `full_refresh` flag handed to the wrong step, progress sent
+    with the wrong stage, percentage or tenant/branch context, and a checkpoint advanced when it must not be.
+    """
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
+    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
+    monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
+    monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
+    monkeypatch.setattr(sync_pipeline, 'SCHEDULE_DAYS', 60)
+    full_refresh = mode != 'incremental'
+
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        _certified_company(db)
+        patch_execute_sync_dependencies(monkeypatch, db, _tenant_credential())
+        calls = _recording_steps(monkeypatch)
+        events, callback = _progress_recorder()
+
+        result = execute_sync(mode=mode, end_date=date(2026, 7, 1), portal_account_id=7, progress_callback=callback)
+
+        assert calls == [('sync_groups_and_companies', (), {'portal_account_id': 7})] + _branch_calls(
+            mode, window_start
+        )
+        keys = [item['key'] for item in result['step_results']]
+        assert keys == ['Сети и компании'] + (['Full refresh cleanup'] if full_refresh else []) + list(BRANCH_STEPS)
+        assert all(item['success'] for item in result['step_results'])
+        assert (result['completed'], result['success'], result['companies_count']) == (True, True, 1)
+        assert (result['mode'], result['window_start'], result['window_end']) == (mode, window_start, '2026-07-01')
+
+        done = 1
+        expected_trail = [
+            ('credentials', 'success', 5, 7, None, None, 0),
+            ('credentials_auth', 'success', 10, 7, 11, None, 0),
+            ('Сети и компании', 'success', 15, 7, 11, None, 1),
+            ('companies', 'success', 20, 7, 11, None, 1),
+        ]
+        if full_refresh:
+            done += 1
+            expected_trail.append(('Full refresh cleanup', 'success', 35, 7, 11, 1, done))
+        for key in BRANCH_STEPS:
+            done += 1
+            expected_trail.append((key, 'success', 50, 7, 11, 1, done))
+        assert _progress_trail(events) == expected_trail
+
+        # The marker is only restored by a pass that reloaded the history; the checkpoint by every clean pass.
+        assert db.get(SyncState, transactional_state_key(1)).value == '2026-07-01'
+        assert db.get(SyncState, historical_coverage_state_key(1)).value == (
+            '2026-07-01' if full_refresh else '2026-06-30'
+        )
+
+        # What sync-log-summary.py reads out of the log: every step once, in order, nothing failed, run finished.
+        summary = load_log_summary()._summarize_lines(capsys.readouterr().out.splitlines())
+        assert [(step.status, step.label) for _, step in summary.steps] == [
+            ('OK', item['name']) for item in result['step_results']
+        ]
+        assert summary.fail == 0 and summary.finished and len(summary.branches) == 1
+
+
+def _two_branches(db):
+    db.add(Group(id=1, title='G1'))
+    db.add_all([
+        Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7),
+        Company(id=2, title='Salon 2', group_id=1, external_id=11, portal_account_id=7),
+    ])
+    db.commit()
+
+
+@pytest.mark.parametrize(
+    ('assigned', 'requested', 'synced'),
+    [
+        pytest.param((1, 2), (), [1, 2], id='nothing requested: every branch of the credential'),
+        pytest.param((1, 2), (2, 3), [2], id='a request narrows to the branches it shares with the credential'),
+        pytest.param((1, 2), (3,), [], id='a request the credential has no part in'),
+        pytest.param((), (1,), [], id='a credential with no branches'),
+        pytest.param((99,), (), [], id='a branch that does not exist'),
+    ],
+)
+def test_execute_sync_syncs_the_branches_the_credential_owns_narrowed_by_the_request(
+    monkeypatch, assigned, requested, synced
+):
+    """Which branches a run touches, and the warning when it touches none (the tenant's other steps still ran)."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        _two_branches(db)
+        patch_execute_sync_dependencies(monkeypatch, db, _tenant_credential(company_ids=assigned))
+        calls = _recording_steps(monkeypatch)
+        events, callback = _progress_recorder()
+
+        result = execute_sync(
+            mode='full', end_date=date(2026, 7, 1), portal_account_id=7, company_ids=requested,
+            progress_callback=callback,
+        )
+
+        assert [kwargs['db_company_id'] for name, _, kwargs in calls if name == 'sync_services'] == synced
+        assert result['companies_count'] == len(synced)
+        assert result['success'] is bool(synced)
+        assert calls[0][0] == 'sync_groups_and_companies'
+        selection = [event for event in events if event['stage_key'] == 'companies']
+        assert [(event['status'], event['progress_pct']) for event in selection] == [
+            ('success', 20) if synced else ('warning', 20)
+        ]
+        if synced:
+            assert selection[0]['payload'] == {'company_ids': synced}
+
+
+def test_execute_sync_reports_the_modes_of_a_mixed_run_as_mixed(monkeypatch):
+    """A certified branch refreshes while a new one needs its whole history; the run reports both, not one."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
+    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
+    monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        _certified_company(db)
+        db.add(Company(id=2, title='Salon 2', group_id=1, external_id=11, portal_account_id=7))
+        db.commit()
+        patch_execute_sync_dependencies(monkeypatch, db, _tenant_credential(company_ids=(1, 2)))
+
+        result = execute_sync(mode='refresh', end_date=date(2026, 7, 1), portal_account_id=7)
+
+        assert (result['mode'], result['window_start'], result['companies_count']) == ('mixed', '2022-01-01', 2)
+
+
+def test_a_failed_cleanup_skips_only_its_own_branch(monkeypatch):
+    """The failed branch gets no steps and no checkpoint; the branch after it still syncs and advances."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        _two_branches(db)
+        patch_execute_sync_dependencies(monkeypatch, db, _tenant_credential(company_ids=(1, 2)))
+        calls = _recording_steps(monkeypatch)
+        monkeypatch.setattr(sync_pipeline, 'purge_full_refresh_window', lambda _db, company_id, *_a: company_id != 1)
+
+        result = execute_sync(mode='full', end_date=date(2026, 7, 1), portal_account_id=7)
+
+        assert {kwargs['db_company_id'] for name, _, kwargs in calls if name == 'sync_services'} == {2}
+        assert result['success'] is False
+        assert db.get(SyncState, transactional_state_key(1)) is None
+        assert db.get(SyncState, transactional_state_key(2)).value == '2026-07-01'
+
+
+def test_execute_sync_records_every_credential_problem_as_a_failed_step_and_an_event(monkeypatch):
+    """Unreadable, rejected and crashing credentials: a failed step each, the healthy tenant still syncs."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
+
+    def api_for(credential):
+        if credential.id == 12:
+            return None
+        if credential.id == 14:
+            raise ValueError('not json')
+        return FakeSyncAPI()
+
+    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
+        _certified_company(db)
+        credentials = [
+            _tenant_credential(12, 8, title='Rejected'),
+            _tenant_credential(14, 9, title='Crashing'),
+            _tenant_credential(),
+        ]
+        patch_execute_sync_dependencies(monkeypatch, db, credentials[2])
+        patch_execute_sync_credentials(monkeypatch, db, credentials, api_for)
+        unreadable = types.SimpleNamespace(id=13, portal_account_id=6, title='Unreadable')
+        monkeypatch.setattr(sync_pipeline, '_undecryptable_credentials', lambda *_a, **_k: [unreadable])
+        failures = []
+        monkeypatch.setattr(sync_pipeline, 'mark_credential_failure_sync', lambda _db, *args: failures.append(args))
+        calls = _recording_steps(monkeypatch)
+        events, callback = _progress_recorder()
+
+        result = execute_sync(mode='full', end_date=date(2026, 7, 1), progress_callback=callback)
+
+        failed = [item for item in result['step_results'] if item['key'].startswith('credentials_')]
+        assert failed == [
+            {'name': 'Credentials decrypt [#6 · Unreadable]', 'key': 'credentials_decrypt', 'success': False,
+             'elapsed': 0.0},
+            {'name': 'Credentials auth [#8 · Rejected]', 'key': 'credentials_auth', 'success': False,
+             'elapsed': 0.0},
+            {'name': 'Credentials auth [#9 · Crashing]', 'key': 'credentials_auth', 'success': False,
+             'elapsed': 0.0},
+        ]
+        assert failures == [(12, 'YClients authentication failed'), (14, 'ValueError')]
+        trail = _progress_trail(events)
+        assert trail[:2] == [
+            ('credentials_decrypt', 'failed', 5, None, None, None, 1),
+            ('credentials', 'success', 5, None, None, None, 1),
+        ]
+        assert events[0]['payload'] == {'credential_id': 13, 'portal_account_id': 6}
+        # A tenant that failed to authenticate reports under its own ids and never reaches its branches.
+        assert trail[2:4] == [
+            ('credentials_auth', 'failed', 10, 8, 12, None, 2),
+            ('credentials_auth', 'failed', 10, 9, 14, None, 3),
+        ]
+        assert [event['payload'] for event in events[2:4]] == [{}, {'error': 'ValueError'}]
+        assert trail[4:7] == [
+            ('credentials_auth', 'success', 10, 7, 11, None, 3),
+            ('Сети и компании', 'success', 15, 7, 11, None, 4),
+            ('companies', 'success', 20, 7, 11, None, 4),
+        ]
+        assert {kwargs['db_company_id'] for name, _, kwargs in calls if name == 'sync_services'} == {1}
+        assert result['success'] is True
+
+
+# ---------- the window a source clears before it reloads ----------
+
+@pytest.mark.parametrize(
+    ('fn_name', 'fake_api', 'model'),
+    [
+        ('sync_financial_transactions', FakeFinancialTransactionsAPI, FinancialTransaction),
+        ('sync_goods_transactions', FakeGoodsTransactionsAPI, GoodTransaction),
+        ('sync_comments', FakeCommentsAPI, Comment),
+    ],
+)
+@pytest.mark.parametrize('full_refresh', [True, False])
+def test_a_reload_clears_the_whole_window_in_a_full_refresh_and_only_vanished_rows_otherwise(
+    fn_name, fake_api, model, full_refresh
+):
+    """Full refresh drops the window outright; an incremental pass spares its first day and rows it cannot match.
+
+    Catches the two modes swapped or merged: an incremental pass that purges (deleting rows it did not re-read)
+    and a full refresh that only drops vanished ids (keeping rows YClients has since removed and re-created).
+    """
+    tables = TRANSACTIONAL_WINDOW_TABLES + [Client.__table__, Staff.__table__]
+    with sqlite_session_with_system(tables) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        db.add_all([
+            model(id=101, company_id=1, external_id=1, date=datetime(2026, 6, 11, 7, 0)),  # vanished upstream
+            model(id=102, company_id=1, external_id=2, date=datetime(2026, 5, 10, 7, 0)),  # before the window
+            model(id=103, company_id=1, external_id=5, date=datetime(2026, 6, 4, 10, 0)),  # the window's first day
+            model(id=104, company_id=1, external_id=None, date=datetime(2026, 6, 11, 7, 0)),  # no id to match by
+        ])
+        db.commit()
+
+        assert getattr(sync_pipeline, fn_name)(
+            fake_api([{'id': 3, 'date': '2026-06-12 10:00:00', 'amount': 1}]), db, '10',
+            start_date='2026-06-04', end_date='2026-06-30', db_company_id=1, full_refresh=full_refresh,
+        ) is True
+
+        stored = {row.external_id for row in db.query(model)}
+        assert stored == ({2, 3} if full_refresh else {2, 3, 5, None})
+
+
+# ---------- client cards that arrive with payments and visits ----------
+
+def test_a_partial_client_card_updates_only_what_it_carries_and_keeps_the_stored_history():
+    """Payments carry a trimmed client card: it must not zero the visit counters the clients step stored.
+
+    Only name, phone and email follow such a card, and only when it carries them; a client it introduces starts
+    with empty counters. Catches the update path copying the card's missing fields over the stored ones.
+    """
+    tables = [
+        Group.__table__, Company.__table__, Client.__table__, Staff.__table__, FinancialTransaction.__table__,
+        SyncSourceState.__table__,
+    ]
+    with sqlite_session_with_system(tables) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        db.add(Client(
+            id=1, company_id=1, external_id=42, source_type='yclients', name='Old name', phone='+100',
+            email='old@example.test', birth_date=date(1990, 1, 2), visits_count=7, last_visit_date=date(2026, 5, 1),
+            discount=10,
+        ))
+        db.commit()
+        payments = [
+            {'id': 1, 'date': '2026-06-10 12:00:00', 'amount': 1,
+             'client': {'id': 42, 'name': 'New name', 'phone': None, 'email': 'new@example.test'}},
+            {'id': 2, 'date': '2026-06-10 13:00:00', 'amount': 1, 'client': {'id': 77, 'name': 'Newcomer'}},
+        ]
+
+        assert sync_financial_transactions(
+            FakeFinancialTransactionsAPI(payments), db, '10',
+            start_date='2026-06-01', end_date='2026-06-30', db_company_id=1,
+        ) is True
+
+        known = db.query(Client).filter(Client.external_id == 42).one()
+        assert (known.name, known.phone, known.email) == ('New name', '+100', 'new@example.test')
+        assert (known.birth_date, known.visits_count, known.last_visit_date, known.discount) == (
+            date(1990, 1, 2), 7, date(2026, 5, 1), 10
+        )
+        newcomer = db.query(Client).filter(Client.external_id == 77).one()
+        assert (newcomer.name, newcomer.visits_count, newcomer.last_visit_date, newcomer.discount) == (
+            'Newcomer', 0, None, 0
+        )
+        linked = {row.external_id: row.client_id for row in db.query(FinancialTransaction)}
+        assert linked == {1: known.id, 2: newcomer.id}
+
+
+def test_the_clients_step_overwrites_every_field_a_partial_card_would_have_kept():
+    """The full card is the source of truth for the counters: what it omits is cleared, unlike a partial one."""
+    with sqlite_session_with_system([Group.__table__, Company.__table__, Client.__table__]) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        db.add(Client(
+            id=1, company_id=1, external_id=42, source_type='yclients', name='Old name', phone='+100',
+            visits_count=7, last_visit_date=date(2026, 5, 1), discount=10,
+        ))
+        db.commit()
+
+        assert sync_clients(FakeClientsAPI([{'id': 42, 'name': 'New name'}]), db, '10', db_company_id=1) is True
+
+        known = db.query(Client).one()
+        assert (known.name, known.phone, known.visits_count, known.last_visit_date, known.discount) == (
+            'New name', None, 0, None, 0
+        )
+
+
+@pytest.mark.parametrize(
+    'step, api_class, model, payload',
+    [
+        pytest.param(
+            sync_financial_transactions, FakeFinancialTransactionsAPI, FinancialTransaction,
+            {'date': '2026-06-10 12:00:00', 'amount': 1}, id='payments',
+        ),
+        pytest.param(
+            sync_goods_transactions, FakeGoodsTransactionsAPI, GoodTransaction,
+            {'good': {'id': 5, 'title': 'Pomade'}, 'amount': -1, 'create_date': '2026-06-10T12:00:00+0300'},
+            id='goods_sales',
+        ),
+    ],
+)
+def test_payments_and_goods_sales_are_attributed_to_the_master_their_row_names(step, api_class, model, payload):
+    """The row's `master` is a YClients staff id and must resolve to the branch's own staff row; none stays empty."""
+    tables = [
+        Group.__table__, Company.__table__, Client.__table__, Staff.__table__, model.__table__,
+        SyncSourceState.__table__,
+    ]
+    with sqlite_session_with_system(tables) as db:
+        db.add(Group(id=1, title='G1'))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        db.add(Staff(id=5, external_id=77, source_type='yclients', name='Master', company_id=1))
+        db.commit()
+        rows = [{'id': 1, **payload, 'master': {'id': 77}}, {'id': 2, **payload}]
+
+        assert step(
+            api_class(rows), db, '10', start_date='2026-06-01', end_date='2026-06-30', db_company_id=1,
+        ) is True
+
+        assert {row.external_id: row.master_id for row in db.query(model)} == {1: 5, 2: None}
+
+
+# ---------- run_sync_step keywords ----------
+
+def test_run_sync_step_keeps_its_own_keywords_and_hands_every_other_one_to_the_step():
+    seen = {}
+    events = []
+
+    def step(api, extra, **kwargs):
+        seen.update(api=api, extra=extra, kwargs=kwargs)
+        return True
+
+    results = []
+    assert run_sync_step(
+        results, 'Name', step, 'api', 'positional', step_key='key', progress_callback=events.append,
+        progress_context={'company_id': 3}, progress_pct=40, start_date='2026-06-01',
+    ) is True
+
+    assert seen == {'api': 'api', 'extra': 'positional', 'kwargs': {'start_date': '2026-06-01'}}
+    assert [(item['name'], item['key']) for item in results] == [('Name', 'key')]
+    assert [(e['stage_key'], e['company_id'], e['progress_pct'], e['message']) for e in events] == [
+        ('key', 3, 40, 'Name')
+    ]
+
+
+def test_run_sync_step_names_the_step_by_its_title_unless_told_otherwise():
+    results = []
+    run_sync_step(results, 'Title', lambda: True)
+
+    assert [(item['name'], item['key']) for item in results] == [('Title', 'Title')]

@@ -16,7 +16,7 @@ from models import ReportUsageEvent, SyncJob, SyncRun, SyncState
 from sync_logging import remove_run_logs
 from sync_parsing import parse_datetime, serialize_dt
 
-_RETENTION_STATE_KEY = 'last_run_retention_at'
+_RUN_RETENTION_STATE_KEY = 'last_run_retention_at'
 _REPORT_USAGE_RETENTION_STATE_KEY = 'last_report_usage_retention_at'
 UNSCOPED_SUCCESS_STATE_KEY = 'last_unscoped_sync_at'
 TRANSACTIONAL_STATE_KEY = 'transactions_last_success_date'
@@ -166,7 +166,7 @@ class SyncControlService:
         """
         return self.run_if_due(
             db,
-            _RETENTION_STATE_KEY,
+            _RUN_RETENTION_STATE_KEY,
             interval_hours,
             now,
             lambda moment: self.purge_old_runs(db, retention_days=retention_days, now=moment),

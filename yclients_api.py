@@ -9,6 +9,31 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 
+def _api_headers(authorization: str) -> Dict[str, str]:
+    return {
+        'Authorization': authorization,
+        'Accept': 'application/vnd.yclients.v2+json',
+        'Content-Type': 'application/json',
+    }
+
+
+def partner_headers(partner_token: str) -> Dict[str, str]:
+    """Headers of the login call, which only the partner token can sign."""
+    return _api_headers(f'Bearer {partner_token}')
+
+
+def user_headers(partner_token: str, user_token: str) -> Dict[str, str]:
+    """Headers of every call after login: the user token rides along with the partner one."""
+    return _api_headers(f'Bearer {partner_token}, User {user_token}')
+
+
+def auth_reply_user_token(body) -> Optional[str]:
+    """The user token a login reply carries, or None. Whether the reply says `success` is the caller's call."""
+    data = body.get('data') if isinstance(body, dict) else None
+    token = data.get('user_token') if isinstance(data, dict) else None
+    return token or None
+
+
 class YClientsAPI:
     """Класс для работы с YClients API"""
 
@@ -75,12 +100,7 @@ class YClientsAPI:
     def authenticate(self) -> bool:
         url = f'{self.base_url}/auth'
 
-        headers = {
-            'Authorization': f'Bearer {self.partner_token}',
-            'Accept': 'application/vnd.yclients.v2+json',
-            'Content-Type': 'application/json',
-            'User-Agent': self._UA,
-        }
+        headers = {**partner_headers(self.partner_token), 'User-Agent': self._UA}
 
         payload = {
             'login': self.login,
@@ -104,8 +124,7 @@ class YClientsAPI:
             except ValueError:
                 print("✗ Ошибка авторизации: ответ не в формате JSON")
                 return False
-            payload = data.get('data') if isinstance(data, dict) else None
-            user_token = payload.get('user_token') if isinstance(payload, dict) else None
+            user_token = auth_reply_user_token(data)
             if isinstance(data, dict) and data.get('success') and user_token:
                 self.user_token = user_token
                 return True
@@ -120,12 +139,7 @@ class YClientsAPI:
         if not self.user_token:
             raise ValueError("Необходимо сначала выполнить авторизацию")
 
-        return {
-            'Authorization': f'Bearer {self.partner_token}, User {self.user_token}',
-            'Accept': 'application/vnd.yclients.v2+json',
-            'Content-Type': 'application/json',
-            'User-Agent': self._UA,
-        }
+        return {**user_headers(self.partner_token, self.user_token), 'User-Agent': self._UA}
 
     def _ensure_auth(self) -> bool:
         if not self.user_token:

@@ -334,3 +334,57 @@ def test_retry_delay_follows_retry_after_within_the_cap():
     assert yclients_analytics._retry_delay(Response({'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'}), 1) == (
         yclients_analytics.YCLIENTS_RETRY_BACKOFF * 2
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'reply',
+    [
+        {'success': False, 'data': {'user_token': 'token'}},
+        {'success': True, 'data': {}},
+        {'success': True, 'data': None},
+        ['not', 'a', 'dict'],
+    ],
+)
+async def test_a_login_reply_that_is_not_a_success_with_a_token_is_refused(async_session, monkeypatch, reply):
+    """A token in a reply that says it failed, or a success without one, must not be used for the calls that follow."""
+    await _seed_db_credentials(async_session, monkeypatch, company_ids=(1,))
+
+    class RefusingClient(FakeAsyncClient):
+        async def post(self, *args, **kwargs):
+            return FakeResponse(reply)
+
+        async def get(self, *args, **kwargs):
+            pytest.fail('a call was made without a valid login')
+
+    monkeypatch.setattr(yclients_analytics.httpx, 'AsyncClient', RefusingClient)
+
+    with pytest.raises(yclients_analytics.YClientsAnalyticsError, match='authentication failed'):
+        await _record_stats(async_session)
+
+
+@pytest.mark.asyncio
+async def test_analytics_sends_the_api_headers_without_a_user_agent_of_its_own(async_session, monkeypatch):
+    """Login and analytics calls carry the API headers and no User-Agent: httpx adds its own, as in production.
+
+    Catches a header helper shared with the ETL client pushing the browser User-Agent into the analytics requests.
+    """
+    await _seed_db_credentials(async_session, monkeypatch, company_ids=(1,))
+    sent = {}
+
+    class HeaderClient(FakeAsyncClient):
+        async def post(self, url, *, headers, json):
+            sent['login'] = (headers, json)
+            return await super().post(url)
+
+        async def get(self, url, *, headers, params):
+            sent['call'] = headers
+            return await super().get(url, headers=headers, params=params)
+
+    monkeypatch.setattr(yclients_analytics.httpx, 'AsyncClient', HeaderClient)
+
+    await _record_stats(async_session)
+
+    common = {'Accept': 'application/vnd.yclients.v2+json', 'Content-Type': 'application/json'}
+    assert sent['login'] == ({'Authorization': 'Bearer partner', **common}, {'login': 'login', 'password': 'password'})
+    assert sent['call'] == {'Authorization': 'Bearer partner, User user-token', **common}

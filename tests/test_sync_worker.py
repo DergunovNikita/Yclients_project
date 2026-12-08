@@ -330,3 +330,50 @@ def test_process_next_job_leaves_the_queue_alone_while_a_sync_is_running(monkeyp
 
         assert sync_worker.process_next_job(Database()) is False
         assert session.query(SyncJob).one().status == 'queued'
+
+
+class _RecordingJobs(_FakeJobs):
+    def __init__(self):
+        self.finished = []
+
+    def claim_next_job(self, db):
+        return types.SimpleNamespace(
+            id=1, mode='incremental', initiator=None, portal_account_id=7, credential_id=None, company_ids=[]
+        )
+
+    def finish_job(self, db, job, result):
+        self.finished.append((job.id, result))
+
+
+def test_a_job_that_blows_up_after_the_claim_is_finished_as_failed_and_the_error_still_surfaces(monkeypatch):
+    """A claimed job must not stay 'running' forever when the run raises; the worker loop still sees the error."""
+    jobs = _RecordingJobs()
+
+    def exploding_run(**kwargs):
+        raise RuntimeError('run exploded')
+
+    monkeypatch.setattr(sync_worker, 'SyncJobService', lambda: jobs)
+    monkeypatch.setattr(sync_worker, 'SyncControlService', _FakeControl)
+    monkeypatch.setattr(sync_worker, 'run_sync_job', exploding_run)
+
+    with pytest.raises(RuntimeError, match='run exploded'):
+        sync_worker.process_next_job(_FakeDatabase())
+
+    assert jobs.finished == [(1, {'status': 'failed', 'error': 'run exploded'})]
+
+
+def test_an_error_before_any_job_is_claimed_finishes_no_job_and_still_surfaces(monkeypatch):
+    """Nothing is claimed when the claim itself fails: the handler must not touch a job that does not exist."""
+    jobs = _RecordingJobs()
+
+    def failing_claim(db):
+        raise RuntimeError('claim failed')
+
+    jobs.claim_next_job = failing_claim
+    monkeypatch.setattr(sync_worker, 'SyncJobService', lambda: jobs)
+    monkeypatch.setattr(sync_worker, 'SyncControlService', _FakeControl)
+
+    with pytest.raises(RuntimeError, match='claim failed'):
+        sync_worker.process_next_job(_FakeDatabase())
+
+    assert jobs.finished == []

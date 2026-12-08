@@ -130,6 +130,7 @@ def process_next_job(database: Database | None = None) -> bool:
         database = init_database(DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD)
     db = database.get_db()
     jobs = SyncJobService()
+    job = None
     try:
         # Claiming only to hand the job back would flip it queued <-> running every poll tick for as long as another
         # sync holds the lock. run_sync_job's lock stays the authority; this is a cheap pre-check (a stale
@@ -157,7 +158,7 @@ def process_next_job(database: Database | None = None) -> bool:
         jobs.finish_job(db, job, result)
         return True
     except Exception as exc:
-        if 'job' in locals() and job is not None:
+        if job is not None:
             jobs.finish_job(db, job, {'status': 'failed', 'error': str(exc)})
         raise
     finally:
