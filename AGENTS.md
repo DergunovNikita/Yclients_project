@@ -42,7 +42,11 @@ database.py         — connection pooling, миграции
 config.py           — переменные окружения (.env) + prod-валидация
 clock.py            — `utcnow()`: наивный UTC, соглашение всех `DateTime`-колонок; синк и воркер (`sync_*.py`) берут время только
                       оттуда. Голый `datetime.now()` (время хоста) запрещён везде (ruff `DTZ005`, `DTZ011` для `date.today()` — в
-                      `ruff.toml`); исключения: `sync_logging.build_log_path` (имя файла лога, ничего не хранит) и `tests/*` для `date.today()`
+                      `ruff.toml`); исключения: `sync_logging.build_log_path` (имя файла лога, ничего не хранит) и `tests/*` для `date.today()`.
+                      Дашборд берёт «сейчас» из `dashboard_service.factual_now()` → `clock.utcnow()` **в момент вызова**: тесты замораживают
+                      `clock.utcnow` фикстурой `freeze_now` (`tests/conftest.py`, не autouse; datetime или вызываемый объект для тикающих
+                      часов), а не `factual_now` — патч имени модуля не достанет вызывающего из другого модуля. Модули с `from clock import
+                      utcnow` (синк, auth, `portal_audit`, `dashboard_routes`) **не заморожены намеренно**: JWT и сессии теста остаются на реальных часах
 migrate.py          — миграции деплоя; пустую БД отдаёт `scripts/bootstrap_db.py` (схема из метаданных + stamp head: голый
                       `alembic upgrade head` с нуля не работает, `0001` строит таблицы по текущим моделям)
 yclients_api.py     — HTTP-клиент YClients с retry/throttle

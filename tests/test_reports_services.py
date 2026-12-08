@@ -18,9 +18,9 @@ WINDOW = (date(2026, 8, 1), date(2026, 8, 31))
 
 
 @pytest.fixture(autouse=True)
-def frozen_now(monkeypatch):
+def frozen_now(monkeypatch, freeze_now):
     monkeypatch.setattr(dashboard_reports, '_report_now', lambda: NOW)
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: NOW)
+    freeze_now(NOW)
 
 
 def _visit(visit_id, staff_id, attendance=1, external_id=None, day=DAY):

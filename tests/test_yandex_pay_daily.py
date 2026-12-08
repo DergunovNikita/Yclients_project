@@ -7,7 +7,6 @@ import pytest_asyncio
 from sqlalchemy import func, select
 
 import auth_deps
-import dashboard_service
 import payment_methods
 import reports_finance
 import yandex_pay_daily
@@ -43,8 +42,8 @@ PASSWORD_HASH = hash_password('Passw0rd12345!')
 
 
 @pytest.fixture(autouse=True)
-def frozen_login(monkeypatch):
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: FROZEN_NOW)
+def frozen_login(monkeypatch, freeze_now):
+    freeze_now(FROZEN_NOW)
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
 
 

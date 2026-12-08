@@ -42,8 +42,8 @@ from sqlalchemy.orm import aliased
 from sqlalchemy.sql.expression import FunctionElement
 from sqlalchemy.sql.visitors import InternalTraversal
 
+import clock
 import yclients_analytics
-from clock import utcnow
 from config import DEFAULT_BRANCH_TIMEZONE
 from models import (
     ADMIN_PLACEHOLDER_STAFF_PREFIX,
@@ -947,7 +947,7 @@ async def fetch_reporting_windows(
 
 def factual_now() -> datetime:
     """Wall clock every dashboard surface treats as 'now'."""
-    return utcnow()
+    return clock.utcnow()
 
 
 def factual_branch_date(factual_at: Optional[datetime] = None) -> date:

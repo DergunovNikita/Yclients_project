@@ -14,7 +14,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import INT32_MAX, INT32_MIN
-from clock import utcnow
 from dashboard_service import (
     branch_order_by,
     branch_window_overlap_clause,
@@ -141,7 +140,7 @@ async def create_group(
         await _lock_tenants(db, {portal_account_id})
         existing = await _tenant_groups(db, portal_account_id)
         _assert_title_free(title, existing)
-        now = utcnow()
+        now = factual_now()
         group = KpiGroup(
             portal_account_id=portal_account_id,
             # The code is `kpi_<id>`, known only after the insert; a throwaway keeps the unique key free until then.
@@ -225,7 +224,7 @@ async def update_groups(
             ):
                 raise ValueError(KPI_GROUP_TITLE_TAKEN_DETAIL)
 
-        now = utcnow()
+        now = factual_now()
         for group_id, edit in edits.items():
             if not edit:
                 continue

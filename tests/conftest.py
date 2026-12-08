@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+import clock
 from clock import utcnow
 from models import (
     Appointment,
@@ -129,6 +130,17 @@ def isolate_api_auth(monkeypatch):
     monkeypatch.setattr(api, 'SYNC_API_TOKEN', '')
     monkeypatch.setattr(auth_deps, 'API_KEY', '')
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
+
+
+@pytest.fixture
+def freeze_now(monkeypatch):
+    """Freeze the dashboard clock: `freeze(datetime)`, or `freeze(callable)` for a ticking clock.
+
+    Not autouse: modules that import `utcnow` by name (auth, sync, audit) keep the real clock on purpose.
+    """
+    def freeze(moment):
+        monkeypatch.setattr(clock, 'utcnow', moment if callable(moment) else (lambda: moment))
+    return freeze
 
 
 @pytest.fixture(autouse=True)

@@ -14,7 +14,6 @@ from httpx import ASGITransport, AsyncClient
 import api
 import dashboard_reports
 import dashboard_routes
-import dashboard_service
 from api import app
 from auth_scope import AccessContext
 from models import (
@@ -68,8 +67,8 @@ def leaked_amounts(node, amounts=FORBIDDEN_AMOUNTS) -> list:
 
 
 @pytest_asyncio.fixture
-async def seeded(async_session, monkeypatch):
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: FROZEN_NOW)
+async def seeded(async_session, freeze_now):
+    freeze_now(FROZEN_NOW)
     async_session.add_all([
         Group(id=1, title='G'),
         PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),

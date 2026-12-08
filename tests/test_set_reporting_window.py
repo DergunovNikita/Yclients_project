@@ -7,7 +7,6 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-import dashboard_service
 from dashboard_service import factual_branch_date
 
 import scripts.set_reporting_window as set_reporting_window
@@ -92,9 +91,9 @@ def test_resulting_window_merges_assignments_with_stored_values():
     assert window == (date(2022, 5, 1), date(2026, 8, 31))
 
 
-def test_a_start_dated_the_branch_today_is_accepted_between_midnight_and_three_moscow(monkeypatch):
+def test_a_start_dated_the_branch_today_is_accepted_between_midnight_and_three_moscow(freeze_now):
     """23:03 UTC is already the next day in Moscow: that day is today, not the future."""
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: datetime(2030, 5, 17, 23, 3))
+    freeze_now(datetime(2030, 5, 17, 23, 3))
 
     parsed = set_reporting_window.parse_assignments(['1=2030-05-18'])
 

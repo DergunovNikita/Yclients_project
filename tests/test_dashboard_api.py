@@ -4868,7 +4868,7 @@ async def test_dashboard_bundle_requires_api_key(monkeypatch, client):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_session, monkeypatch, client):
+async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_session, freeze_now, client):
     """A visit that starts after the request began is in no block, even when the clock has moved on by then."""
     day = date(2026, 8, 10)
     ticks = []
@@ -4877,7 +4877,7 @@ async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_sess
         ticks.append(None)
         return datetime.combine(day, time(12)) + timedelta(minutes=10 * (len(ticks) - 1))
 
-    monkeypatch.setattr(dashboard_service, 'factual_now', ticking_clock)
+    freeze_now(ticking_clock)
 
     async_session.add_all([
         Group(id=1, title='G'),
@@ -8525,7 +8525,7 @@ async def test_manual_opz_ignores_months_when_the_staff_was_not_an_administrator
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_counts_only_whole_or_running_months(async_session, client, monkeypatch):
+async def test_manual_opz_counts_only_whole_or_running_months(async_session, client, freeze_now):
     """A monthly value is indivisible, so only whole months and the running month count.
 
     The overview ships "today" and "week" presets; without this rule a single day would
@@ -8586,14 +8586,13 @@ async def test_manual_opz_counts_only_whole_or_running_months(async_session, cli
 
     # The month-to-date view the dashboard opens with keeps the running month whole:
     # a monthly plan would otherwise stand against a fact that is missing on purpose.
-    frozen_now = datetime(2025, 1, 20, 12, 0)
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: frozen_now)
+    freeze_now(datetime(2025, 1, 20, 12, 0))
     assert await opz_qty('2025-01-01', '2025-01-20') == 3.0
     assert await opz_qty('2025-01-05', '2025-01-20') == 0.0
 
     # Early in a month the running month IS a couple of days, and a period that reaches
     # today from before the 1st still covers this month from its start.
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: datetime(2025, 2, 2, 12, 0))
+    freeze_now(datetime(2025, 2, 2, 12, 0))
     assert await opz_qty('2025-02-02', '2025-02-02') == 0.0
     assert await opz_qty('2025-02-01', '2025-02-02') == 2.0
     assert await opz_qty('2025-01-27', '2025-02-02') == 2.0
@@ -9683,7 +9682,7 @@ async def test_manual_fact_write_without_a_portal_user_keeps_the_branch_scope(as
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_entry_keys_follow_the_branch_month(async_session, monkeypatch):
+async def test_manual_fact_entry_keys_follow_the_branch_month(async_session, freeze_now):
     """Tab visibility turns over at the branch's midnight, not at UTC midnight.
 
     `factual_now()` is UTC, so between 00:00 and 03:00 MSK on the 1st a UTC date still reads
@@ -9706,14 +9705,26 @@ async def test_manual_fact_entry_keys_follow_the_branch_month(async_session, mon
     await async_session.commit()
 
     # 23:30 Moscow on 30 September: still September everywhere.
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: datetime(2025, 9, 30, 20, 30))
+    freeze_now(datetime(2025, 9, 30, 20, 30))
     assert dashboard_service.factual_branch_date() == date(2025, 9, 30)
     assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset()
 
     # 01:30 Moscow on 1 October, which UTC still calls 30 September.
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: datetime(2025, 9, 30, 22, 30))
+    freeze_now(datetime(2025, 9, 30, 22, 30))
     assert dashboard_service.factual_branch_date() == date(2025, 10, 1)
     assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset({(1, 9)})
+
+
+def test_factual_now_follows_the_clock_it_is_called_with(freeze_now):
+    """The dashboard's 'now' reads `clock.utcnow` at call time, so a test freezes it once for every module.
+
+    Bound by name at import, the clock would ignore the freeze and tests would quietly run on the real date.
+    """
+    freeze_now(datetime(2026, 3, 1, 9, 0))
+    assert dashboard_service.factual_now() == datetime(2026, 3, 1, 9, 0)
+
+    freeze_now(lambda: datetime(2026, 3, 2, 10, 30))
+    assert dashboard_service.factual_now() == datetime(2026, 3, 2, 10, 30)
 
 
 @pytest.mark.asyncio

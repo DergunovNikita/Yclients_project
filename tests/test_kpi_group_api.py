@@ -233,6 +233,26 @@ async def test_a_service_is_assigned_and_the_audit_records_the_move(client, seed
 
 
 @pytest.mark.asyncio
+async def test_service_membership_stamp_uses_the_dashboard_clock(client, seeded, freeze_now):
+    """A new and a moved membership are both stamped with the dashboard's 'now', so a test can freeze that stamp."""
+    moment = datetime(2026, 3, 1, 9, 0)
+    freeze_now(moment)
+
+    response = await _patch_services(client, [
+        {'company_id': 1, 'service_id': 13, 'kpi_group_id': 1},
+        {'company_id': 1, 'service_id': 11, 'kpi_group_id': 1},
+    ])
+
+    assert response.status_code == 200, response.text
+    assert [row['mutation_updated_at'] for row in response.json()['data']['rows']] == [moment.isoformat()] * 2
+    stored = {
+        row.service_id: row.updated_at
+        for row in (await seeded.execute(select(KpiGroupService).where(KpiGroupService.company_id == 1))).scalars()
+    }
+    assert (stored[13], stored[11]) == (moment, moment)
+
+
+@pytest.mark.asyncio
 async def test_repeating_the_stored_assignment_writes_and_audits_nothing(client, seeded):
     before = (await seeded.execute(
         select(KpiGroupService.updated_at).where(KpiGroupService.company_id == 1, KpiGroupService.service_id == 10)

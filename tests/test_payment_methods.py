@@ -40,8 +40,8 @@ EDITOR = '/dashboard/payments/yandex_pay'
 
 
 @pytest.fixture(autouse=True)
-def frozen_login(monkeypatch):
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: FROZEN_NOW)
+def frozen_login(monkeypatch, freeze_now):
+    freeze_now(FROZEN_NOW)
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
 
 
@@ -1129,10 +1129,6 @@ async def test_one_batch_can_insert_update_and_clear_rows_together(client, seede
 # --- "data through": how far a typed total reaches -------------------------------------
 
 
-def _at(monkeypatch, moment):
-    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: moment)
-
-
 @pytest.mark.parametrize(
     'moment, month, expected',
     [
@@ -1145,8 +1141,8 @@ def _at(monkeypatch, moment):
     ],
 )
 @pytest.mark.asyncio
-async def test_editor_offers_a_default_and_a_latest_data_through(client, monkeypatch, moment, month, expected):
-    _at(monkeypatch, moment)
+async def test_editor_offers_a_default_and_a_latest_data_through(client, freeze_now, moment, month, expected):
+    freeze_now(moment)
     data = await _editor(client, month=month)
     assert (data['default_data_through'], data['max_data_through']) == expected
     for row in data['rows']:
