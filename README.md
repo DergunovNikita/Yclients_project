@@ -242,7 +242,8 @@ python scripts/enqueue-sync.py --status                          # текущи�
 ./scripts/check.sh tests/test_sync_parsing.py tests/test_api.py tests/test_dashboard_api.py
 ```
 
-Postgres integration tests:
+Postgres integration tests (they drop the `public` and `system` schemas, so the database must be local, end with `_test`
+and the URL must have no query parameters — the tests refuse to run otherwise):
 
 ```bash
 TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \

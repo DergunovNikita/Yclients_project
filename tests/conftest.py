@@ -103,9 +103,14 @@ def assert_safe_test_database(url) -> None:
     """
     from config import DB_NAME
 
-    parsed = make_url(url) if isinstance(url, str) else url
+    parsed = make_url(url)
+    if not parsed.host:
+        raise RuntimeError('TEST_DATABASE_URL must name a host (use 127.0.0.1); refusing to drop schemas')
     if parsed.host not in _LOCAL_DATABASE_HOSTS:
         raise RuntimeError(f'TEST_DATABASE_URL host {parsed.host!r} is not local; refusing to drop schemas')
+    if parsed.query:
+        # libpq/asyncpg let ?host= / ?dbname= override the components checked here.
+        raise RuntimeError('TEST_DATABASE_URL must not carry query parameters; refusing to drop schemas')
     database = parsed.database or ''
     if not database.endswith('_test'):
         raise RuntimeError(f'TEST_DATABASE_URL database {database!r} must end with "_test"; refusing to drop schemas')

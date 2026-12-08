@@ -15,7 +15,7 @@ PG-ветка `peak_load` (SQL-перевод времени и `GROUP BY`), д�
 одну задачу, учётка с занятым id.
 
 Часть (a–b) — компиляционные тесты без БД, идут в обычном наборе. Часть (c) — PG-тесты; они работают только с задачей 01
-(сервис Postgres в CI и защита базы), до неё запускаются только локально на `yclients_pg_test`.
+(сервис Postgres в CI и защита базы), после неё идут и в CI (сервис `postgres:16`), локально — на `yclients_pg_test`.
 
 ## Где
 
@@ -36,7 +36,7 @@ PG-ветка `peak_load` (SQL-перевод времени и `GROUP BY`), д�
   SQL — `_business_staff_id_condition` (`dashboard_service.py:546`: `trim`+`lower`, плюс явные `== 'Лист ожидания'` и `LIKE 'Администратор%'`,
   потому что SQLite `lower()` не сворачивает кириллицу). AGENTS.md: «SQL `trim` срезает только пробелы, Python `strip()` — любые пробельные».
 - `_ensure_portal_user_id_sequence` (`portal_account_provision.py:82`) — `setval(pg_get_serial_sequence('system.portal_users','id'), MAX(id))`.
-- PG-фикстуры: `pg_session_factory` (`tests/test_postgres_integration.py:50`, sync `Session`), async-движок `create_async_engine(make_url(TEST_DATABASE_URL).set(drivername='postgresql+asyncpg'))`
+- PG-фикстуры: `pg_session_factory` (`tests/test_postgres_integration.py:50`, sync `Session`), async-движок `create_async_engine(_test_database_url().set(drivername='postgresql+asyncpg'))`
   (`:353`, `:618`, `:674`, `:731`), сидинг «одна вставка — один `flush`» (без `relationship()` порядок вставок по FK не гарантирован).
 - AGENTS.md: «Сопоставление визита со сменой» (день закрепляется `IN (день, день-1)` **до** предиката), «Сохранение плана», «KPI-группы услуг»
   (`pg_advisory_xact_lock(7302, тенант)`), «admin и barber» («Служебные строки staff — не люди»), «Замеры: сначала ANALYZE».

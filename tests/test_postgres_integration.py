@@ -52,6 +52,7 @@ pytestmark = pytest.mark.skipif(not TEST_DATABASE_URL, reason='TEST_DATABASE_URL
 def pg_session_factory():
     database = _bind_database_to_test_url()
     engine = database.engine
+    assert_safe_test_database(engine.url)
     with engine.begin() as conn:
         conn.execute(text('DROP SCHEMA IF EXISTS public CASCADE'))
         conn.execute(text('CREATE SCHEMA public'))
@@ -168,6 +169,7 @@ def _create_full_schema(engine) -> None:
     """
     from models import Base
 
+    assert_safe_test_database(engine.url)
     with engine.begin() as conn:
         conn.execute(text('DROP SCHEMA IF EXISTS public CASCADE'))
         conn.execute(text('CREATE SCHEMA public'))
