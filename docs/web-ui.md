@@ -3,7 +3,7 @@
 Тематический раздел проектных правил: вынесен из `AGENTS.md`. Ядро и таблица «правишь X — читай Y» лежат в `AGENTS.md`; разделы между файлами называют друг друга по заголовку — искать `grep -rnE '^#+ <заголовок>' AGENTS.md docs/`.
 
 ### Мобильная адаптация (web/)
-Брейкпоинты per-page: дашборд — 1100 / 900 / 560px (`index.html`), авторизация — 640 / 480px (`auth.css`), настройки — 480px (`settings.css`).
+Брейкпоинты per-page: дашборд — 1100 / 900 / 560px (`web/src/dashboard.css`), авторизация — 640 / 480px (`auth.css`), настройки — 480px (`settings.css`), Команда — 768 / 640px (`web/src/admin.css`; оболочка `.admin-topbar` / `.admin-shell`, общая с настройками, остаётся в `auth.css`).
 Общее — `@media (hover: none) and (pointer: coarse)`: поля ввода 16px (iOS Safari масштабирует страницу при фокусе на поле меньше 16px).
 
 - Однострочный grid-контейнер (`.field`, `.auth-form`, `.admin-toolbar`…) обязан иметь `grid-template-columns: minmax(0, 1fr)`, не голый `1fr`:
@@ -145,6 +145,12 @@
   перезагрузки. Переключатель (`#theme-switcher`) монтирует `mountLanguageSwitcher`: её зовёт каждая страница, в том числе когда переключатель языка скрыт.
 - **Стили темы подключены `<link>` в `<head>` каждой страницы, не `import`ом из `theme.js`**: ради первой отрисовки без вспышки (`theme-init.js` ставит
   `data-theme` до неё). Тесты читают `.css` через хук `tests/json-modules.mjs` (пустой модуль), поэтому импорт CSS в модуле, который грузят тесты, допустим. Покрытие (`node --test --experimental-test-coverage`) смотреть с `--test-coverage-exclude="**/*.css"`: заглушки `.css` иначе попадают в таблицу, а строка `auth.js` занижена — каждый тест грузит свою копию `?v=n`.
+- **Порядок CSS в сборке не совпадает с порядком `import`.** `auth.css` общий для страниц, поэтому Vite выносит его в отдельный чанк и подключает **после**
+  CSS самой страницы (у `admin.html`: тема / `reauth` → `editorDock`, `loader` и др. → `admin.css` с `tableSort` → `auth.css`); `dashboard.css` в сборке идёт после
+  `jumpNav.css`, хотя встроенный `<style>` шёл до него. Ничью равной специфичности решает порядок, поэтому правило, которое обязано выиграть у общего,
+  выигрывает специфичностью (`table.admin-table th`, `.admin-modal .admin-modal__confirm-delete`, `.admin-page .admin-toolbar .btn`), а то, что обязано
+  проиграть, — `:where()` (`[data-overview-section]` против `[data-jump-target]`), не перестановкой `import`. Проверка — computed-стили собранной страницы
+  до и после (`vite preview`, не dev: в dev порядок другой), на админке с открытыми модалками и при ≤ 640px.
 - **Графики.** Цвета — токены `--chart-1…12`, `--chart-fill`, `--chart-opz-bar` / `--chart-opz-line`, `--chart-plan`, `--chart-text` / `-label` / `-grid`; читаются при
   построении (`chartColor` / `seriesColor` в `web/src/chartTheme.js`, он же переключает `Chart.defaults`). Без DOM (Node-тесты) `chartColor` даёт `''`, палитра —
   сгенерированные `hsl`-оттенки (`chartSeriesColor`). На `portal:theme-change` графики **пересобираются** из последних данных, не перекрашиваются на месте: дашборд —
@@ -180,7 +186,7 @@
   не ловятся событием, поэтому у экземпляра `value` обёрнут (`Object.defineProperty` поверх нативного аксессора) и перерисовывает кнопку; `disabled` /
   `title` зеркалятся наблюдателем. Подпись — самостоятельное название месяца («Ноябрь 2026», не `{month, year}`: оно даёт «г.»). Клавиши ←/→ в
   кнопке и окошке глобальный шаг периода игнорирует (`insideMonthPicker`). Колонка месяца в тулбарах — от 220 px: рядом ‹ ›.
-- **`tabular-nums`** — одно сгруппированное правило в `web/index.html` (после медиазапроса для iOS): числовые ячейки, карточки и дельты (`td.number`, `.plan-table td`,
+- **`tabular-nums`** — одно сгруппированное правило в `web/src/dashboard.css` (после медиазапроса для iOS): числовые ячейки, карточки и дельты (`td.number`, `.plan-table td`,
   `.reports-table .number`, `.card .value`, `.delta`, поля ввода ручных фактов / Яндекс Пэй / KPI-групп и др.); счётчик порядка филиалов — в `settings.css`.
   Новый числовой элемент добавляется в этот список селекторов.
 - **PWA**: `web/public/manifest.json` («Salon Analytics», `display: standalone`, иконки `icon-192` / `icon-512` / `icon-maskable-512`), `<link rel="manifest">`

@@ -1,4 +1,5 @@
 import './auth.css';
+import './admin.css';
 import './editorDock.css';
 import './loader.css';
 import './tableSort.css';

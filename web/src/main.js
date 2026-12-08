@@ -1609,7 +1609,7 @@ const planTableStickyObserver = new ResizeObserver((entries) => {
 });
 
 // A table that fits is not a scroll container, so its sticky header follows the page; one that does not fit
-// scrolls inside a height-limited box instead (see .table-scroll--sticky-head in index.html).
+// scrolls inside a height-limited box instead (see .table-scroll--sticky-head in dashboard.css).
 // The width is compared with the box's inner width *including* the room a vertical scrollbar would take: the
 // table is as wide as max(min-content, room), so the answer is the same whether or not the box scrolls right now.
 // `scroll.scrollWidth <= scroll.clientWidth` would not be: a table between the two widths would stay in whichever
@@ -1620,7 +1620,7 @@ function syncPlanTableFit(scroll) {
   const style = getComputedStyle(scroll);
   const inner = scroll.offsetWidth - (parseFloat(style.borderLeftWidth) || 0) - (parseFloat(style.borderRightWidth) || 0);
   scroll.classList.toggle('table-scroll--fits', table.offsetWidth <= inner + 1);
-  // The sticky header's real height: a jump to a sub-header row must land below it (see index.html).
+  // The sticky header's real height: a jump to a sub-header row must land below it (see dashboard.css).
   const head = table.querySelector('thead');
   if (head) scroll.style.setProperty('--plan-head-height', `${head.offsetHeight}px`);
 }

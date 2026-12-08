@@ -46,7 +46,7 @@
 }
 
 /* The tab sits flush against the strip's own bottom border (the active underline touches
-   it), so there is no vertical room to give the strip like .tabs got in index.html — an
+   it), so there is no vertical room to give the strip like .tabs got in dashboard.css — an
    outside focus ring would be clipped by overflow-y: hidden above. Pull it inside instead. */
 .settings-tab:focus-visible {
   outline-offset: -2px;
