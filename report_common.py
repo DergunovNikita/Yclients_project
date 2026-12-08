@@ -6,9 +6,10 @@ import them without importing the module that imports the builders.
 
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from dashboard_service import (
     COMPLETED_ATTENDANCE,
@@ -61,6 +62,10 @@ def percent(part: int | float, whole: int | float, digits: int | None = None) ->
         return None
     value = 100.0 * part / whole
     return value if digits is None else round(value, digits)
+
+
+def month_end(day: date) -> date:
+    return day.replace(day=monthrange(day.year, day.month)[1])
 
 
 def period_key(value: date | datetime | None, granularity: str) -> str:
@@ -119,26 +124,36 @@ def short_month_label(month: str) -> str:
     return f'{SHORT_RU_MONTHS[int(number) - 1]} {year}'
 
 
-def describe_months(months: list[str]) -> str:
-    """ISO months as calendar text; a run of three or more neighbours becomes 'январь 2026 – март 2026'."""
-    ordinals = sorted({int(month[:4]) * 12 + int(month[5:7]) - 1 for month in months})
+def _ordinal_runs(ordinals: list[int]) -> list[list[int]]:
+    """Group sorted ordinals into runs of consecutive values."""
     runs: list[list[int]] = []
     for ordinal in ordinals:
         if runs and ordinal == runs[-1][-1] + 1:
             runs[-1].append(ordinal)
         else:
             runs.append([ordinal])
+    return runs
 
-    def label(ordinal: int) -> str:
-        return month_label(f'{ordinal // 12:04d}-{ordinal % 12 + 1:02d}')
 
+def _describe_runs(ordinals: list[int], label: Callable[[int], str]) -> str:
+    """Comma-separated labels; a run of three or more neighbours collapses to 'first – last'."""
     parts = []
-    for run in runs:
+    for run in _ordinal_runs(ordinals):
         if len(run) > 2:
             parts.append(f'{label(run[0])} – {label(run[-1])}')
         else:
             parts.extend(label(ordinal) for ordinal in run)
     return ', '.join(parts)
+
+
+def describe_months(months: list[str]) -> str:
+    """ISO months as calendar text; a run of three or more neighbours becomes 'январь 2026 – март 2026'."""
+    ordinals = sorted({int(month[:4]) * 12 + int(month[5:7]) - 1 for month in months})
+
+    def label(ordinal: int) -> str:
+        return month_label(f'{ordinal // 12:04d}-{ordinal % 12 + 1:02d}')
+
+    return _describe_runs(ordinals, label)
 
 
 def format_rubles(amount: float | Decimal) -> str:
@@ -156,17 +171,4 @@ def format_day(day: date, reference_year: int) -> str:
 def describe_days(days: list[str], reference_year: int) -> str:
     """ISO days as '03.12, 07.12 – 11.12': a run of three or more neighbours becomes a range."""
     ordinals = sorted({date.fromisoformat(day).toordinal() for day in days})
-    runs: list[list[int]] = []
-    for ordinal in ordinals:
-        if runs and ordinal == runs[-1][-1] + 1:
-            runs[-1].append(ordinal)
-        else:
-            runs.append([ordinal])
-    parts = []
-    for run in runs:
-        if len(run) > 2:
-            parts.append(f'{format_day(date.fromordinal(run[0]), reference_year)} – '
-                         f'{format_day(date.fromordinal(run[-1]), reference_year)}')
-        else:
-            parts.extend(format_day(date.fromordinal(ordinal), reference_year) for ordinal in run)
-    return ', '.join(parts)
+    return _describe_runs(ordinals, lambda ordinal: format_day(date.fromordinal(ordinal), reference_year))

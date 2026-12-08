@@ -1,7 +1,7 @@
 """KPI groups of services: which active group a visit line belongs to and which groups the request's branches use.
 
-A service belongs to a group per branch (`KpiGroupService`, keyed like the old extra-service label by the visit's
-branch and the line's service id). Only active groups count, in every period; the membership of an archived group is
+A service belongs to a group per branch (`KpiGroupService`, keyed by the visit's branch and the line's
+service id). Only active groups count, in every period; the membership of an archived group is
 kept so that restoring it restores its numbers.
 """
 

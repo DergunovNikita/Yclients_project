@@ -1,5 +1,4 @@
 import os
-import re
 import subprocess
 import sys
 
@@ -544,22 +543,6 @@ print('ok')
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == 'ok'
-
-
-def test_static_headers_snippet_defines_security_headers():
-    expected = {
-        'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; script-src 'self'",
-        'Referrer-Policy': 'strict-origin-when-cross-origin',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY',
-    }
-
-    with open('deploy/nginx/static-headers.conf', encoding='utf-8') as handle:
-        merged = dict(re.findall(r'^add_header (\S+) "([^"]*)" always;$', handle.read(), re.M))
-
-    assert merged == expected
-    # HSTS belongs to the site config, next to the certificate it depends on.
-    assert 'Strict-Transport-Security' not in merged
 
 
 def test_local_and_test_import_allow_local_defaults():

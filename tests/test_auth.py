@@ -50,9 +50,9 @@ async def auth_db(async_session, monkeypatch):
     )
     # The test environment has no SMTP, so mail would be console-only; most tests are about accounts, not mail.
     monkeypatch.setattr(auth_routes, 'email_is_deliverable', lambda: True)
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Branch 1', group_id=1))
-    async_session.add(Company(id=2, title='Branch 2', group_id=1))
+    async_session.add(Group(id=1, external_id=1, title='G1'))
+    async_session.add(Company(id=1, external_id=1, title='Branch 1', group_id=1))
+    async_session.add(Company(id=2, external_id=2, title='Branch 2', group_id=1))
     async_session.add(PortalAccount(id=1, label='Default tenant', created_at=utcnow()))
     async_session.add(PortalBranch(portal_account_id=1, company_id=1))
     async_session.add(PortalBranch(portal_account_id=1, company_id=2))
@@ -180,7 +180,7 @@ async def test_refresh_rotation_rejects_a_token_preloaded_before_a_competing_rot
     raw_refresh = 'preloaded-refresh-token'
     refresh_record = PortalRefreshToken(
         user_id=1,
-        token_hash=auth_sessions._hash_token(raw_refresh),
+        token_hash=auth_sessions.hash_token(raw_refresh),
         expires_at=utcnow() + timedelta(days=7),
         last_used_at=utcnow(),
         created_at=utcnow(),
@@ -219,7 +219,7 @@ async def test_refresh_rotation_rejects_a_token_preloaded_before_a_competing_rot
     stored_hash = await auth_db.scalar(
         select(PortalRefreshToken.token_hash).where(PortalRefreshToken.id == refresh_record.id)
     )
-    assert stored_hash == auth_sessions._hash_token(rotated.refresh_token)
+    assert stored_hash == auth_sessions.hash_token(rotated.refresh_token)
 
 
 @pytest.mark.asyncio
@@ -708,7 +708,7 @@ async def test_platform_admin_update_clears_platform_admin_tenant(auth_db, monke
 @pytest.mark.asyncio
 async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -803,7 +803,7 @@ async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(au
 @pytest.mark.asyncio
 async def test_platform_admin_move_yclients_credentials_requires_company_ids(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -874,7 +874,7 @@ async def test_platform_admin_move_yclients_credentials_requires_company_ids(aut
 @pytest.mark.asyncio
 async def test_platform_admin_move_yclients_credentials_updates_company_bindings(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -978,7 +978,7 @@ async def test_platform_admin_create_yclients_credentials_rejects_unknown_tenant
 @pytest.mark.asyncio
 async def test_platform_admin_user_management_is_scoped_to_selected_tenant(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -1237,7 +1237,7 @@ async def test_onboarding_branches_queue_full_sync(auth_db, monkeypatch):
 async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Other tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(PortalUser(
@@ -1287,7 +1287,7 @@ async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_
 async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Old platform tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(PortalUser(
@@ -1357,7 +1357,7 @@ async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_crede
     becomes the new owner of the company."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Prepared tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -1732,7 +1732,7 @@ async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monk
         created_at=utcnow(),
     )
     auth_db.add(owner)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     await auth_db.commit()
     token = await issue_access_token(auth_db, 70, 'owner')
 
@@ -2528,7 +2528,7 @@ async def test_cross_tenant_update_and_delete_match_not_found_response(auth_db, 
     these two endpoints must match that convention.
     """
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -3223,7 +3223,7 @@ async def test_distribute_credentials_does_not_leak_cross_tenant_email(auth_db, 
     the email of every user in every other tenant from the response.
     """
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -3933,7 +3933,7 @@ async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db
     own admin opens tenant B's own Users page.
     """
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Company(id=3, title='Branch 3', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -4288,7 +4288,7 @@ async def test_branch_admin_cannot_take_over_a_peer_with_extra_branches(auth_db,
 
 @pytest_asyncio.fixture
 async def two_tenants(auth_db):
-    auth_db.add(Company(id=3, title='Other tenant branch', group_id=1))
+    auth_db.add(Company(id=3, external_id=3, title='Other tenant branch', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Tenant B', created_at=utcnow()))
     auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
     auth_db.add(
@@ -4420,7 +4420,7 @@ async def test_issuing_a_new_token_invalidates_older_ones_of_the_same_purpose(au
 
 @pytest.mark.asyncio
 async def test_successful_reset_invalidates_the_other_reset_tokens(auth_db, monkeypatch):
-    from auth_service import _token_hash
+    from auth_service import hash_token
 
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     raw = await create_email_token(auth_db, 1, TOKEN_PURPOSE_RESET)
@@ -4428,7 +4428,7 @@ async def test_successful_reset_invalidates_the_other_reset_tokens(auth_db, monk
     auth_db.add(
         PortalEmailToken(
             user_id=1,
-            token_hash=_token_hash('stray-reset-token-1234'),
+            token_hash=hash_token('stray-reset-token-1234'),
             purpose=TOKEN_PURPOSE_RESET,
             expires_at=utcnow() + timedelta(hours=1),
             created_at=utcnow(),
@@ -4770,11 +4770,11 @@ async def test_refresh_rotation_stops_at_the_absolute_session_age(auth_db, monke
     now = utcnow()
     auth_db.add_all([
         PortalRefreshToken(
-            id=701, user_id=1, token_hash=auth_sessions._hash_token('too-old'),
+            id=701, user_id=1, token_hash=auth_sessions.hash_token('too-old'),
             expires_at=now + timedelta(days=10), last_used_at=now, created_at=now - timedelta(days=91),
         ),
         PortalRefreshToken(
-            id=702, user_id=1, token_hash=auth_sessions._hash_token('nearly-old'),
+            id=702, user_id=1, token_hash=auth_sessions.hash_token('nearly-old'),
             expires_at=now + timedelta(days=10), last_used_at=now, created_at=now - timedelta(days=80),
         ),
     ])

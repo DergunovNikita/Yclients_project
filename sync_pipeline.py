@@ -644,16 +644,12 @@ def _undecryptable_credentials(db, loaded: list[YClientsCredentialValue], portal
 def format_company_label(company: Company) -> str:
     title = (company.title or '').strip() or f'Company {company.id}'
     external_id = getattr(company, 'external_id', None)
-    suffix = company.id if external_id in (None, company.id) else f'{company.id}/yc:{external_id}'
+    suffix = company.id if external_id == company.id else f'{company.id}/yc:{external_id}'
     return f"{title} ({suffix})"
 
 
-def _db_company_id(company_id: str, db_company_id: int | None = None) -> int:
-    return int(db_company_id if db_company_id is not None else company_id)
-
-
 def _company_external_id(company: Company) -> int:
-    return int(getattr(company, 'external_id', None) or company.id)
+    return int(company.external_id)
 
 
 def _client_external_id(client_data) -> int | None:
@@ -813,7 +809,6 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
             else:
                 group.title = group_data.get('title', '') or group.title
                 group.portal_account_id = group.portal_account_id or portal_account_id
-                group.external_id = group.external_id or group_id
 
             for company_data in group_data.get('companies') or []:
                 company_id = company_data.get('id')
@@ -835,7 +830,6 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
                     company.title = company_data.get('title', '') or company.title
                     company.group_id = group.id
                     company.portal_account_id = company.portal_account_id or portal_account_id
-                    company.external_id = company.external_id or company_id
                     company.timezone = _company_timezone(company_data, company.timezone)
 
         db.commit()
@@ -852,7 +846,7 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
 # 2. Категории услуг
 # ===================================================================
 
-def sync_service_categories(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_service_categories(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Категории услуг ──")
 
     categories = api.get_service_categories(company_id)
@@ -863,7 +857,7 @@ def sync_service_categories(api: YClientsAPI, db, company_id: str, db_company_id
     print(f"  Найдено: {len(categories)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         _upsert_catalog(
             db,
             ServiceCategoryCatalog,
@@ -888,7 +882,7 @@ def sync_service_categories(api: YClientsAPI, db, company_id: str, db_company_id
 # 3. Услуги
 # ===================================================================
 
-def sync_services(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_services(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Услуги ──")
 
     services = api.get_services(company_id)
@@ -899,7 +893,7 @@ def sync_services(api: YClientsAPI, db, company_id: str, db_company_id: int | No
     print(f"  Найдено: {len(services)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         if any(
             not isinstance(service, dict)
             or service.get('id') is None
@@ -1018,7 +1012,7 @@ def _snapshot_staff_positions(db, company_id: int, positions: dict[int, tuple[in
             _apply_fields(row, fields)
 
 
-def sync_staff(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_staff(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Сотрудники ──")
 
     staff_list = api.get_staff(company_id)
@@ -1029,7 +1023,7 @@ def sync_staff(api: YClientsAPI, db, company_id: str, db_company_id: int | None 
     print(f"  Найдено: {len(staff_list)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         staff_ids = {int(staff_member.get('id')) for staff_member in staff_list if staff_member.get('id') is not None}
         existing_staff = _load_staff_map(db, cid, staff_ids)
         pk_allocator = ExternalPkAllocator(db, Staff, staff_ids)
@@ -1104,7 +1098,7 @@ def sync_staff(api: YClientsAPI, db, company_id: str, db_company_id: int | None 
 # 6. Клиенты
 # ===================================================================
 
-def sync_clients(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_clients(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Клиенты ──")
 
     clients = api.get_clients(company_id)
@@ -1115,7 +1109,7 @@ def sync_clients(api: YClientsAPI, db, company_id: str, db_company_id: int | Non
     print(f"  Найдено: {len(clients)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         existing_clients = load_existing_branch_map(
             db,
             Client,
@@ -1162,7 +1156,7 @@ def sync_clients(api: YClientsAPI, db, company_id: str, db_company_id: int | Non
 # 7. Кассы
 # ===================================================================
 
-def sync_accounts(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_accounts(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Кассы ──")
 
     accounts = api.get_accounts(company_id)
@@ -1173,7 +1167,7 @@ def sync_accounts(api: YClientsAPI, db, company_id: str, db_company_id: int | No
     print(f"  Найдено: {len(accounts)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         _upsert_catalog(
             db,
             AccountCatalog,
@@ -1198,7 +1192,7 @@ def sync_accounts(api: YClientsAPI, db, company_id: str, db_company_id: int | No
 # 9. Категории товаров
 # ===================================================================
 
-def sync_good_categories(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_good_categories(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Категории товаров ──")
 
     categories = api.get_good_categories(company_id)
@@ -1209,7 +1203,7 @@ def sync_good_categories(api: YClientsAPI, db, company_id: str, db_company_id: i
     print(f"  Найдено: {len(categories)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         _upsert_catalog(
             db,
             GoodCategoryCatalog,
@@ -1234,7 +1228,7 @@ def sync_good_categories(api: YClientsAPI, db, company_id: str, db_company_id: i
 # 10. Товары
 # ===================================================================
 
-def sync_goods(api: YClientsAPI, db, company_id: str, db_company_id: int | None = None):
+def sync_goods(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Товары ──")
 
     goods = api.get_goods(company_id)
@@ -1245,7 +1239,7 @@ def sync_goods(api: YClientsAPI, db, company_id: str, db_company_id: int | None 
     print(f"  Найдено: {len(goods)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         _upsert_catalog(
             db,
             GoodCatalog,
@@ -1280,7 +1274,7 @@ def sync_goods(api: YClientsAPI, db, company_id: str, db_company_id: int | None 
 
 def _settle_empty_source_window(
     db, company_id: str, source: str, start_date: str | None, end_date: str | None,
-    db_company_id: int | None,
+    db_company_id: int,
 ) -> bool:
     """Record that a source returned no rows for the period so the gap is not re-fetched forever.
 
@@ -1295,9 +1289,8 @@ def _settle_empty_source_window(
     if not start_date or not end_date:
         return True
     try:
-        cid = _db_company_id(company_id, db_company_id)
         if db is not None:
-            mark_sync_source_coverage(db, cid, source, start_date, end_date)
+            mark_sync_source_coverage(db, db_company_id, source, start_date, end_date)
             db.commit()
         return True
     except Exception as e:
@@ -1309,7 +1302,7 @@ def _settle_empty_source_window(
 
 def sync_records(api: YClientsAPI, db, company_id: str,
                  start_date: str = None, end_date: str = None,
-                 db_company_id: int | None = None, full_refresh: bool = False):
+                 *, db_company_id: int, full_refresh: bool = False):
     print("\n── Записи (визиты) ──")
 
     records = api.get_records(company_id, start_date=start_date, end_date=end_date)
@@ -1325,7 +1318,7 @@ def sync_records(api: YClientsAPI, db, company_id: str,
     print(f"  Найдено: {len(records)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         record_ids = [r.get('id') for r in records if r.get('id') is not None]
         if _window_safe_to_purge(api, 'записи'):
             if full_refresh:
@@ -1487,7 +1480,7 @@ def _window_safe_to_purge(api, source_label: str) -> bool:
 
 def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
                                 start_date: str = None, end_date: str = None,
-                                db_company_id: int | None = None, full_refresh: bool = False):
+                                *, db_company_id: int, full_refresh: bool = False):
     print("\n── Финансовые транзакции ──")
 
     txns = api.get_financial_transactions(company_id,
@@ -1503,7 +1496,7 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
         )
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         print(f"  Найдено: {len(txns)}")
         if _window_safe_to_purge(api, 'финансовые транзакции'):
             if full_refresh:
@@ -1595,7 +1588,7 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
 
 def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
                             start_date: str = None, end_date: str = None,
-                            db_company_id: int | None = None, full_refresh: bool = False):
+                            *, db_company_id: int, full_refresh: bool = False):
     print("\n── Товарные транзакции ──")
 
     txns = api.get_goods_transactions(company_id,
@@ -1613,7 +1606,7 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
     print(f"  Найдено: {len(txns)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         if _window_safe_to_purge(api, 'товарные транзакции'):
             if full_refresh:
                 purged = purge_source_window(db, GoodTransaction, cid, start_date, end_date)
@@ -1706,7 +1699,7 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
 
 def sync_comments(api: YClientsAPI, db, company_id: str,
                   start_date: str = None, end_date: str = None,
-                  db_company_id: int | None = None, full_refresh: bool = False):
+                  *, db_company_id: int, full_refresh: bool = False):
     print("\n── Комментарии / отзывы ──")
 
     comments = api.get_comments(company_id,
@@ -1723,7 +1716,7 @@ def sync_comments(api: YClientsAPI, db, company_id: str,
     print(f"  Найдено: {len(comments)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         if _window_safe_to_purge(api, 'комментарии'):
             if full_refresh:
                 purged = purge_source_window(db, Comment, cid, start_date, end_date)
@@ -1790,7 +1783,7 @@ def _branch_today(db, company_id: int) -> date:
 
 def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
                          start_date: str = None, end_date: str = None,
-                         db_company_id: int | None = None):
+                         *, db_company_id: int):
     print("\n── Графики работы сотрудников ──")
 
     schedules = api.get_staff_schedule(company_id,
@@ -1803,7 +1796,7 @@ def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
     print(f"  Найдено записей расписания: {len(schedules)}")
 
     try:
-        cid = _db_company_id(company_id, db_company_id)
+        cid = db_company_id
         staff_map = _load_staff_map(
             db,
             cid,
@@ -1965,7 +1958,6 @@ def execute_sync(
         message: str | None = None,
         *,
         credential: YClientsCredentialValue | None = None,
-        company_id: int | None = None,
         payload: dict | None = None,
     ) -> None:
         if progress_callback is None:
@@ -1973,7 +1965,6 @@ def execute_sync(
         _notify_progress(progress_callback, {
             'portal_account_id': credential.portal_account_id if credential else portal_account_id,
             'credential_id': credential.id if credential else credential_id,
-            'company_id': company_id,
             'stage_key': stage_key,
             'status': status,
             'progress_pct': progress_pct,

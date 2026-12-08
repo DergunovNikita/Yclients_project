@@ -8,11 +8,12 @@ const { SUMMARIES } = await import('./fixtures/overview-summaries.mjs');
 const cards = await import('../src/overviewCards.js');
 const { t } = await import('../src/i18n.js');
 
+const label = (name) => t(`dash.card${name}`);
 const reportUrl = (id) => `/reports/${id}?stub`;
 
 test('metricCard picks label and hint by name and a delta by what it is given', () => {
   const withChange = cards.metricCard('TotalRevenue', { value: '1 ₽', change: 5 });
-  assert.equal(withChange.label, 'Общая выручка');
+  assert.equal(withChange.label, label('TotalRevenue'));
   assert.equal(withChange.deltaValue, 5);
   assert.match(withChange.delta, /\+5%/);
 
@@ -63,29 +64,29 @@ test("an administrator's cards read the previous value from his block", () => {
     },
   };
   const byLabel = Object.fromEntries(cards.administratorCards(summary).cards.map((card) => [card.label, card]));
-  assert.equal(byLabel['Космо, сумма'].delta, t('dash.changeFromZero'));
-  assert.equal('delta' in byLabel['Закреплённые визиты'], false);
-  assert.equal('delta' in byLabel['Количество ОПЗ'], false);
-  assert.match(byLabel['Доля ОПЗ от визитов'].delta, /\+100%/);
+  assert.equal(byLabel[label('AdminCosmoSum')].delta, t('dash.changeFromZero'));
+  assert.equal('delta' in byLabel[label('AdminClients')], false);
+  assert.equal('delta' in byLabel[label('OpzQty')], false);
+  assert.match(byLabel[label('OpzPct')].delta, /\+100%/);
 });
 
 test('the OPZ split cards carry the count line and the other cards do not', () => {
   const visit = cards.visitCards(SUMMARIES.full);
   const byLabel = Object.fromEntries(visit.map((card) => [card.label, card]));
-  assert.equal(byLabel['Доля ОПЗ после первого визита'].count, '6 шт из 125 визитов');
-  assert.equal(byLabel['Доля ОПЗ после повторного визита'].count, '49 шт из 717 визитов');
+  assert.equal(byLabel[label('OpzFirstVisit')].count, t('dash.opzOfVisitsOther', { qty: '6', visits: '125' }));
+  assert.equal(byLabel[label('OpzRepeatVisit')].count, t('dash.opzOfVisitsOther', { qty: '49', visits: '717' }));
   assert.equal(visit.filter((card) => 'count' in card).length, 2);
-  assert.equal('count' in byLabel['Количество ОПЗ'], false);
+  assert.equal('count' in byLabel[label('OpzQty')], false);
 });
 
 test('the count line follows the Russian number agreement and is left out without counts', () => {
   const withVisits = (visits) => cards.visitCards({
     visit_metrics: { opz_first_visit_qty: 1, first_visits: visits, opz_repeat_visit_qty: 0, repeat_visits: 0 },
   })[2].count;
-  assert.equal(withVisits(21), '1 шт из 21 визита');
-  assert.equal(withVisits(22), '1 шт из 22 визитов');
-  assert.equal(withVisits(11), '1 шт из 11 визитов');
-  assert.equal(withVisits(0), '1 шт из 0 визитов');
+  assert.equal(withVisits(21), t('dash.opzOfVisitsOne', { qty: '1', visits: '21' }));
+  assert.equal(withVisits(22), t('dash.opzOfVisitsOther', { qty: '1', visits: '22' }));
+  assert.equal(withVisits(11), t('dash.opzOfVisitsOther', { qty: '1', visits: '11' }));
+  assert.equal(withVisits(0), t('dash.opzOfVisitsOther', { qty: '1', visits: '0' }));
   assert.equal('count' in cards.visitCards({ visit_metrics: {} })[2], false);
 });
 
@@ -93,9 +94,9 @@ test('the visit row is the four OPZ cards for everyone; extra services per visit
   const labels = (summary) => cards.visitCards(summary).map((card) => card.label);
   assert.deepEqual(labels(SUMMARIES.full), labels(SUMMARIES.adminSchedule));
   assert.equal(labels(SUMMARIES.full).length, 4);
-  assert.equal(labels(SUMMARIES.full).some((label) => label.includes('доп. услуг')), false);
+  assert.equal(labels(SUMMARIES.full).some((text) => text === label('ExtraServicesPerAppointment')), false);
   const services = cards.servicesCards(SUMMARIES.full).cards.map((card) => card.label);
-  assert.equal(services.filter((label) => label === 'Доп. услуги от посещений').length, 1);
+  assert.equal(services.filter((text) => text === label('ExtraServicesPerAppointment')).length, 1);
 });
 
 const labelsOf = (list) => list.map((card) => card.label);
@@ -104,16 +105,16 @@ test("an administrator's cards follow his Plan/fact row and carry the manual top
   const { cards: administrator } = cards.administratorCards(SUMMARIES.adminSchedule);
   // No revenue / average check: an administrator's money metric is cosmetics.
   const labels = labelsOf(administrator);
-  for (const money of ['Выручка администратора', 'Средний чек администратора']) assert.equal(labels.includes(money), false, money);
+  for (const money of [label('TotalRevenue'), label('AverageCheckTotal')]) assert.equal(labels.includes(money), false, money);
   const byLabel = Object.fromEntries(administrator.map((card) => [card.label, card]));
-  assert.equal(byLabel['Количество ОПЗ'].value, '8');
-  assert.equal(byLabel['Количество ОПЗ'].count, 'в т.ч. доп. ОПЗ: 1');
-  assert.equal(byLabel['Доля ОПЗ от визитов'].value, '24,24%');
-  assert.equal(byLabel['Закреплённые визиты'].deltaValue, -45.9);
-  assert.equal(byLabel['Доп. услуги, шт'].value, '16');
-  assert.equal(byLabel['% доп. услуг'].value, '37,21%');
+  assert.equal(byLabel[label('OpzQty')].value, '8');
+  assert.equal(byLabel[label('OpzQty')].count, t('dash.opzManualNote', { count: '1' }));
+  assert.equal(byLabel[label('OpzPct')].value, '24,24%');
+  assert.equal(byLabel[label('AdminClients')].deltaValue, -45.9);
+  assert.equal(byLabel[label('AdminExtraServices')].value, '16');
+  assert.equal(byLabel[label('AdminExtraServicesPct')].value, '37,21%');
   // The split keeps its own counts line; only the total carries the top-up.
-  assert.equal(byLabel['Доля ОПЗ после первого визита'].count, '6 шт из 125 визитов');
+  assert.equal(byLabel[label('OpzFirstVisit')].count, t('dash.opzOfVisitsOther', { qty: '6', visits: '125' }));
 });
 
 test('no manual top-up, no note under the OPZ total', () => {
@@ -121,17 +122,17 @@ test('no manual top-up, no note under the OPZ total', () => {
     ...SUMMARIES.adminSchedule,
     administrator_personal: { ...SUMMARIES.adminSchedule.administrator_personal, opz_manual_qty: 0 },
   };
-  const total = cards.administratorCards(summary).cards.find((card) => card.label === 'Количество ОПЗ');
+  const total = cards.administratorCards(summary).cards.find((card) => card.label === label('OpzQty'));
   assert.equal('count' in total, false);
 });
 
 test('money the role may not see is absent from the block and from the cards', () => {
   const { cards: administrator } = cards.administratorCards(SUMMARIES.adminScheduleFinancialsHidden);
   const labels = labelsOf(administrator);
-  for (const money of ['Выручка администратора', 'Средний чек администратора', 'Космо, сумма']) {
+  for (const money of [label('TotalRevenue'), label('AverageCheckTotal'), label('AdminCosmoSum')]) {
     assert.equal(labels.includes(money), false, money);
   }
-  assert.ok(labels.includes('Закреплённые визиты'));
+  assert.ok(labels.includes(label('AdminClients')));
 });
 
 test('a summary without the administrator block has no administrator cards', () => {
@@ -141,13 +142,13 @@ test('a summary without the administrator block has no administrator cards', () 
 test('the local-estimate notice is for YClients not answering, not for every local count', () => {
   const notice = (breakdown) => cards.appointmentsCards({ appointments_breakdown: breakdown }).notice;
   const local = { source_status: 'local', total: 3, cancelled: 1, completed: 1, incomplete: 1 };
-  assert.match(notice({ ...local, local_reason: 'upstream_error' }), /Точные метрики YClients временно недоступны/);
+  assert.equal(notice({ ...local, local_reason: 'upstream_error' }), t('dash.appointmentsLocalEstimate'));
   assert.equal(notice({ ...local, local_reason: 'period_includes_today' }), '');
   assert.equal(notice({ ...local, local_reason: 'reporting_window' }), '');
   assert.equal(notice({ ...local, local_reason: 'staff_group' }), '');
   // An older API that does not say why stays quiet rather than crying wolf.
   assert.equal(notice(local), '');
-  assert.match(notice({ source_status: 'unavailable' }), /временно недоступны/);
+  assert.equal(notice({ source_status: 'unavailable' }), t('dash.appointmentsUnavailable'));
   assert.equal(notice({ source_status: 'ready' }), '');
 });
 
@@ -171,14 +172,14 @@ test('a percent missing because the previous window has no data is not reported 
   };
   const byLabel = Object.fromEntries(cards.visitCards({ ...SUMMARIES.full, visit_metrics: visitMetrics })
     .map((card) => [card.label, card]));
-  assert.equal('delta' in byLabel['Доля ОПЗ после первого визита'], false);
-  assert.equal(byLabel['Доля ОПЗ после повторного визита'].delta, t('dash.changeFromZero'));
+  assert.equal('delta' in byLabel[label('OpzFirstVisit')], false);
+  assert.equal(byLabel[label('OpzRepeatVisit')].delta, t('dash.changeFromZero'));
 });
 
 test('the shift block keeps only the branch visits and clients: the extra services are the administrator\'s own', () => {
   assert.deepEqual(labelsOf(cards.staffBranchCards(SUMMARIES.adminSchedule)), [
-    'Посещения филиала за смены',
-    'Клиенты филиала за смены',
+    label('BranchShiftAppointments'),
+    label('BranchShiftClients'),
   ]);
 });
 
@@ -191,13 +192,13 @@ test('without the summary blocks the cards are left out instead of failing', () 
 
 test('a role without revenue keeps the count cards and loses only the money ones', () => {
   const summary = SUMMARIES.revenueHidden;
-  assert.deepEqual(labelsOf(cards.kpiCards(summary)), ['Посещенные записи']);
+  assert.deepEqual(labelsOf(cards.kpiCards(summary)), [label('VisitedAppointments')]);
   assert.deepEqual(cards.revenueCards(summary), []);
   assert.deepEqual(labelsOf(cards.servicesCards(summary).cards), [
-    'Кол-во оказанных услуг',
-    'Кол-во проданных товаров',
-    'Кол-во оказанных доп. услуг',
-    'Доп. услуги от посещений',
+    label('ServiceCount'),
+    label('GoodsCount'),
+    label('ExtraServiceCount'),
+    label('ExtraServicesPerAppointment'),
   ]);
 });
 
@@ -210,5 +211,5 @@ test('a partial average check is named differently from a complete one', () => {
 test('an appointments source that is not available shows "no data" instead of numbers', () => {
   const { cards: appointments } = cards.appointmentsCards(SUMMARIES.adminScheduleFinancialsHidden);
   assert.equal(appointments.length, 4);
-  for (const card of appointments) assert.equal(card.value, 'Нет данных');
+  for (const card of appointments) assert.equal(card.value, t('dash.noData'));
 });

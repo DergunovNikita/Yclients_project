@@ -23,6 +23,13 @@ test('the served static headers send script-src self', () => {
   assert.match(csp, /(^|; )frame-ancestors 'none'(;|$)/);
 });
 
+test('the static headers carry the other security headers and leave HSTS to the site config', () => {
+  assert.equal(headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
+  assert.equal(headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(headers.has('Strict-Transport-Security'), false);
+});
+
 test('every page runs only external module scripts and carries no inline handler', () => {
   assert.ok(pages.length >= 9);
   for (const page of pages) {

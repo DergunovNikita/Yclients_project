@@ -318,7 +318,8 @@ def test_seed_demo_catalog_ids_do_not_collide_with_later_real_sync_ids():
         )
         db.commit()
 
-        assert sync_services(FakeServicesAPI([{'id': 1, 'title': 'Real Cut', 'price_min': 10.0}]), db, '100') is True
+        api = FakeServicesAPI([{'id': 1, 'title': 'Real Cut', 'price_min': 10.0}])
+        assert sync_services(api, db, '100', db_company_id=100) is True
 
         real_service = db.get(ServiceCatalog, {'company_id': 100, 'service_id': 1})
         assert real_service is not None

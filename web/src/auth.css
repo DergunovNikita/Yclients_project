@@ -627,7 +627,8 @@ textarea {
   font-size: 18px;
 }
 
-.admin-card__header {
+.admin-card__header,
+.admin-modal__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1187,14 +1188,6 @@ body.admin-modal-open {
   width: min(340px, 100%);
   min-height: 0;
   padding: 18px 20px 20px;
-}
-
-.admin-modal__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
 }
 
 .admin-modal__header h2 {

@@ -309,52 +309,22 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
   });
 });
 
-test('renderReportData hides flagged empty tops but keeps ranking data in a non-default metric', async (t) => {
+test('a flagged empty table is hidden; ranking data in a non-default metric and unflagged empty tables are kept', async () => {
   globalThis.localStorage = new MemoryStorage();
   globalThis.sessionStorage = new MemoryStorage();
-  const server = await createServer({
-    appType: 'custom',
-    logLevel: 'silent',
-    root: new URL('..', import.meta.url).pathname,
-    server: { middlewareMode: true },
-  });
-  t.after(() => server.close());
-  const { renderReportData } = await server.ssrLoadModule('/src/reports/renderers/generic.js');
+  const { isTableShown } = await import('../src/reports/renderers/generic.js');
 
-  const container = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
-  const charts = { clear() {}, render() {} };
-
-  renderReportData(container, {
-    source_status: 'ready',
-    calculation_scope: {
-      kind: 'staff',
-      mode: 'personal',
-      staff_name: 'Selected employee',
-      company_title: 'Selected branch',
+  assert.equal(isTableShown({ id: 'flagged_empty', columns: [], rows: [], hide_when_empty: true }), false);
+  assert.equal(isTableShown({
+    id: 'ranking_nondefault',
+    columns: [{ key: 'staff', label: 'Staff', format: 'text' }],
+    rows: [],
+    hide_when_empty: true,
+    ranking: {
+      default_metric: 'pct',
+      options: [{ key: 'qty', label: 'Qty' }, { key: 'pct', label: 'Pct' }],
+      rows_by_metric: { qty: [{ staff: 'Master' }], pct: [] },
     },
-    cards: [],
-    charts: [],
-    tables: [
-      { id: 'flagged_empty', title: 'Hidden Empty Top', columns: [], rows: [], hide_when_empty: true },
-      {
-        id: 'ranking_nondefault',
-        title: 'Kept Ranking Top',
-        columns: [{ key: 'staff', label: 'Staff', format: 'text' }],
-        rows: [],
-        hide_when_empty: true,
-        ranking: {
-          default_metric: 'pct',
-          options: [{ key: 'qty', label: 'Qty' }, { key: 'pct', label: 'Pct' }],
-          rows_by_metric: { qty: [{ staff: 'Master' }], pct: [] },
-        },
-      },
-      { id: 'anchor_empty', title: 'Anchor Top', columns: [], rows: [] },
-    ],
-  }, charts);
-
-  assert.ok(!container.innerHTML.includes('Hidden Empty Top'), 'flagged empty table is omitted');
-  assert.ok(container.innerHTML.includes('Selected employee'), 'selected employee is named in the scope');
-  assert.ok(container.innerHTML.includes('Selected branch'), 'employee branch is named in the scope');
-  assert.ok(container.innerHTML.includes('Kept Ranking Top'), 'ranking with data only in a non-default metric is kept');
-  assert.ok(container.innerHTML.includes('Anchor Top'), 'unflagged empty table still renders as an anchor');
+  }), true);
+  assert.equal(isTableShown({ id: 'anchor_empty', columns: [], rows: [] }), true);
 });

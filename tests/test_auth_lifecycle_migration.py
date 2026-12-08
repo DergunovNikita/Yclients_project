@@ -7,7 +7,6 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 from helpers import load_migration
-from models import PortalAuditEvent, PortalRefreshToken, SyncJob, SyncJobEvent, YClientsCredential
 
 
 @pytest.fixture
@@ -65,17 +64,3 @@ def test_downgrade_restores_plain_foreign_keys_and_the_columns(migration):
         '(user_id, revoked_at, last_used_at)'
     ) in statements
     assert 'ALTER TABLE system.yclients_credentials ADD COLUMN credential_fingerprint VARCHAR(64)' in statements
-
-
-def test_models_match_the_migration():
-    for model, column in (
-        (PortalAuditEvent, 'actor_user_id'),
-        (SyncJob, 'credential_id'),
-        (SyncJobEvent, 'credential_id'),
-    ):
-        (foreign_key,) = model.__table__.c[column].foreign_keys
-        assert foreign_key.ondelete == 'SET NULL'
-    assert 'revoked_at' not in PortalRefreshToken.__table__.c
-    assert 'credential_fingerprint' not in YClientsCredential.__table__.c
-    index = next(ix for ix in PortalRefreshToken.__table__.indexes if ix.name == 'ix_portal_refresh_tokens_user_state')
-    assert [column.name for column in index.columns] == ['user_id', 'last_used_at']

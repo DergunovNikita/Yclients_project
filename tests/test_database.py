@@ -38,7 +38,7 @@ def test_run_migrations_accepts_percent_encoded_database_url(monkeypatch):
 
     monkeypatch.setattr(database.command, 'upgrade', fake_upgrade)
 
-    database.run_migrations(url, revision='head')
+    database.run_migrations(url)
 
     assert '%21' in captured['url']
     assert captured['revision'] == 'head'

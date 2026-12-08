@@ -19,7 +19,7 @@ export function storedValue(row) {
 }
 
 // What a typed count means: a non-negative number, empty for "nothing entered". Money cells bring their own parser.
-export function parseCountInput(raw) {
+function parseCountInput(raw) {
   const text = String(raw ?? '').trim().replace(',', '.');
   if (text === '') return { value: null };
   const value = Number(text);

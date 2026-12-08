@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request, Response, status
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth_service import hash_token
 from clock import utcnow
 from config import (
     AUTH_COOKIE_DOMAIN,
@@ -56,10 +57,6 @@ class IssuedSession:
 
 
 # ---------- token hashing helpers ----------
-
-def _hash_token(raw_token: str) -> str:
-    return hashlib.sha256(raw_token.encode('utf-8')).hexdigest()
-
 
 def _hash_ip(ip: str | None) -> str | None:
     if not ip:
@@ -129,7 +126,7 @@ async def issue_session(
     user_agent = request.headers.get('user-agent', '')
     refresh = PortalRefreshToken(
         user_id=user.id,
-        token_hash=_hash_token(raw_refresh),
+        token_hash=hash_token(raw_refresh),
         expires_at=_session_expiry(now, now),
         last_used_at=now,
         user_agent=user_agent[:500] if user_agent else None,
@@ -162,7 +159,7 @@ async def rotate_session(
     REFRESH_ROTATION_GRACE (the response carrying the new one may have been lost); later it
     revokes the session as a replay.
     """
-    presented_hash = _hash_token(raw_refresh)
+    presented_hash = hash_token(raw_refresh)
     now = utcnow()
     refresh, within_grace = await _load_rotatable_refresh(db, presented_hash, now)
     user = (
@@ -191,7 +188,7 @@ async def rotate_session(
             PortalRefreshToken.expires_at > now,
         )
         .values(
-            token_hash=_hash_token(raw_rotated_refresh),
+            token_hash=hash_token(raw_rotated_refresh),
             rotated_at=now,
             expires_at=_session_expiry(refresh.created_at, now),
             last_used_at=now,
@@ -217,7 +214,7 @@ async def rotate_session(
 
 async def revoke_refresh(db: AsyncSession, raw_refresh: str) -> None:
     """Delete a single refresh token. Silently no-op if unknown."""
-    token_hash = _hash_token(raw_refresh)
+    token_hash = hash_token(raw_refresh)
     await db.execute(
         delete(PortalRefreshToken).where(PortalRefreshToken.token_hash == token_hash)
     )

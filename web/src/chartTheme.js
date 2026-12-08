@@ -17,7 +17,7 @@ export function seriesColor(index) {
   return chartSeriesColor(index, palette, typeof document !== 'undefined' && currentTheme() === 'dark');
 }
 
-export function applyChartDefaults() {
+function applyChartDefaults() {
   Chart.defaults.color = chartColor('chart-text');
   Chart.defaults.borderColor = chartColor('chart-grid');
 }

@@ -30,7 +30,6 @@ from portal_audit import log_portal_audit
 
 TITLE_MAX_LENGTH = 60
 KPI_GROUPS_CONFLICT_DETAIL = 'KPI groups were changed by someone else; reload and try again'
-GROUP_FIELDS = ('title', 'counts_as_extra', 'is_active', 'sort_order')
 # First key of the two-int advisory lock form, next to `PLAN_SETTINGS_LOCK_NAMESPACE` (7301); the second is the tenant.
 KPI_GROUPS_LOCK_NAMESPACE = 7302
 

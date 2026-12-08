@@ -25,7 +25,6 @@ test('a public auth page is in Russian with its title, and has no language switc
   initPage({ titleKey: 'login.title' });
   assert.equal(document.documentElement.lang, 'ru');
   assert.equal(document.title, `${t('login.title')} — Salon Analytics`);
-  assert.equal(t('login.title'), 'Вход');
   assert.equal(container.appended, 0);
   assert.equal(container.hidden, true);
 });

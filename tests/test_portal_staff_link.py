@@ -360,25 +360,6 @@ async def test_ids_outside_the_database_range_are_refused_before_the_database(li
 
 
 @pytest.mark.asyncio
-async def test_a_mirror_made_before_the_portal_marker_existed_is_not_a_linked_row(link_db):
-    """The old API inserts mirrors as source 'yclients' without external_id until it restarts: still a mirror."""
-    db = link_db
-    old_mirror = Staff(id=900, name='Old mirror', position='admin', company_id=2, portal_user_id=SECOND_ADMIN, fired=0)
-    db.add(old_mirror)
-    db.add(PortalUserBranch(user_id=SECOND_ADMIN, company_id=2))
-    await db.commit()
-
-    listed = await _request(db, OWNER, 'owner', 'GET', f'/auth/admin/users/{SECOND_ADMIN}/staff-links')
-    branch = next(row for row in listed.json()['data']['branches'] if row['company_id'] == 2)
-    assert branch['linked'] == []
-    # Nobody can pick it as a person either: it is not a row of YClients.
-    assert (await _link(db, 900, user=ADMIN)).status_code == 404
-    await sync_all_portal_users_staff(db, 1)
-    await db.commit()
-    assert (await db.get(Staff, 900)).fired == 0
-
-
-@pytest.mark.asyncio
 async def test_the_user_list_marks_accounts_whose_branch_has_no_linked_row(link_db):
     db = link_db
 

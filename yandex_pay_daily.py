@@ -42,7 +42,7 @@ from dashboard_service import (
     _branch_timezone,
     _company_timezone_names,
     _local_event_moment,
-    _manual_month_bounds,
+    _month_window,
     _not_mirror_row_clause,
     _parse_manual_day,
     _resolve_allowed_company_ids,
@@ -231,7 +231,7 @@ async def fetch_yandex_pay_daily_editor(
     The money columns `cashless_shift` / `share_pct` exist only with `money_visible`.
     """
     target = _parse_manual_day(day)
-    month_start, month_end = _manual_month_bounds(target)
+    month_start, month_end = _month_window(target, target)
     payload: dict[str, Any] = {
         'day': target.isoformat(),
         'month': f'{month_start:%Y-%m}',
@@ -376,7 +376,7 @@ async def save_yandex_pay_daily(
     target = _parse_manual_day(day)
     if target < DAILY_ENTRY_FROM:
         raise ValueError(f'Yandex Pay is entered by day from {DAILY_ENTRY_FROM.isoformat()}')
-    month_start, month_end = _manual_month_bounds(target)
+    month_start, month_end = _month_window(target, target)
     Entry = tuple[Optional[Decimal], Optional[Decimal]]
     normalized: dict[tuple[int, int], Entry] = {}
     unversioned: set[tuple[int, int]] = set()

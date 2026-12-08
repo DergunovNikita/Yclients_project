@@ -33,3 +33,22 @@ export function idListParam(values) {
 export function parseIdList(text) {
   return [...new Set(String(text ?? '').split(',').map((part) => part.trim()).filter(Boolean))];
 }
+
+/**
+ * Two selects that exclude each other (people and levels): the last choice wins and clears the other one.
+ * `refresh` redraws a cleared custom select, `load` runs after every change.
+ */
+export function bindMutualExclusion(first, second, { refresh, load }) {
+  const clear = (select) => {
+    setSelectedValues(select, []);
+    refresh(select);
+  };
+  first.addEventListener('change', () => {
+    if (selectedValues(first).length) clear(second);
+    load();
+  });
+  second.addEventListener('change', () => {
+    if (selectedValues(second).length) clear(first);
+    load();
+  });
+}

@@ -234,7 +234,7 @@ test('admin CSV export quotes cells and prefixes spreadsheet formulas', () => {
 
 test('portal tenant selection is tab-scoped and only platform admins send it', async (t) => {
   const { auth, server } = await loadAuthModule({
-    localValues: { portal_account_id: 'legacy-tenant', portal_access_token: 'legacy-token' },
+    localValues: { portal_account_id: 'legacy-tenant' },
   });
   t.after(() => server.close());
 
@@ -251,7 +251,6 @@ test('portal tenant selection is tab-scoped and only platform admins send it', a
   assert.equal(headers.Authorization, undefined);
   assert.equal(sessionStorage.getItem('portal_account_id'), '42');
   assert.equal(localStorage.getItem('portal_account_id'), null);
-  assert.equal(localStorage.getItem('portal_access_token'), null);
 });
 
 test('non-platform sessions never send a stale platform tenant header', async (t) => {
@@ -362,7 +361,6 @@ test('logout posts cookie logout, clears local auth state, and redirects after r
   t.after(() => server.close());
 
   localStorage.setItem('portal_account_id', '42');
-  localStorage.setItem('portal_access_token', 'legacy-token');
   let captured;
   globalThis.fetch = async (url, options) => {
     captured = { url, options };
@@ -377,7 +375,6 @@ test('logout posts cookie logout, clears local auth state, and redirects after r
   assert.equal(captured.options.headers.Authorization, undefined);
   assert.equal(captured.options.headers['X-CSRF-Token'], 'csrf-runtime-token');
   assert.equal(localStorage.getItem('portal_account_id'), null);
-  assert.equal(localStorage.getItem('portal_access_token'), null);
   assert.equal(window.location.href, '/login.html?logged_out=1');
 });
 
@@ -700,12 +697,13 @@ test('a 401 from refresh still asks for the password', async (t) => {
 test('a proxy 404/405 with the bare phrase reads as "service unavailable", not as HTTP text', async (t) => {
   const { auth, server } = await loadAuthModule();
   t.after(() => server.close());
+  const { t: translate } = await server.ssrLoadModule('/src/i18n.js');
 
   for (const [status, detail] of [[404, 'Not found'], [404, 'Not Found'], [405, 'Method not allowed']]) {
     globalThis.fetch = async () => new Response(JSON.stringify({ error: detail, detail }), { status });
     await assert.rejects(auth.authFetch('/dashboard/branches'), (error) => {
       assert.equal(error.status, status);
-      assert.match(error.message, /Сервис временно недоступен/);
+      assert.equal(error.message, translate('authErrors.serviceUnavailable'));
       return true;
     });
   }
@@ -738,6 +736,7 @@ test('a rejected fetch becomes a readable error and keeps the browser text in it
 test('an HTTP error carries the status and server text, and an invalid-email 422 is translated', async (t) => {
   const { auth, server } = await loadAuthModule();
   t.after(() => server.close());
+  const { t: translate } = await server.ssrLoadModule('/src/i18n.js');
 
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: 'Invites are not deliverable' }), { status: 400 });
   await assert.rejects(auth.authFetch('/auth/admin/staff/12/create-account', { method: 'POST' }), (error) => {
@@ -750,7 +749,7 @@ test('an HTTP error carries the status and server text, and an invalid-email 422
   const emailIssue = { type: 'value_error', loc: ['body', 'email'], msg: 'value is not a valid email address', input: 'a@b' };
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: [emailIssue] }), { status: 422 });
   await assert.rejects(auth.authFetch('/auth/admin/users', { method: 'POST' }), (error) => {
-    assert.match(error.message, /^Некорректный email/);
+    assert.equal(error.message, translate('authErrors.invalidEmail'));
     assert.equal(error.details.server, 'body.email: value is not a valid email address');
     return true;
   });

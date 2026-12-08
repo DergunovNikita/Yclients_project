@@ -49,14 +49,6 @@ async def companies_claimed_elsewhere(
     )
     for company_id, external_id in rows.all():
         company_ids_by_external.setdefault(external_id, []).append(company_id)
-    unmatched = [item for item in ids if item not in company_ids_by_external]
-    if unmatched:
-        # Rows from before external ids existed carry the YClients id as their own id.
-        legacy = await db.execute(
-            select(Company.id).where(Company.id.in_(unmatched), Company.external_id.is_(None))
-        )
-        for company_id in legacy.scalars():
-            company_ids_by_external[company_id] = [company_id]
 
     all_company_ids = [cid for group in company_ids_by_external.values() for cid in group]
     if not all_company_ids:
@@ -228,22 +220,13 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
                 )
             ).scalar_one_or_none()
             if group is None:
-                legacy_group = await db.get(Group, meta.group_id)
-                if legacy_group is not None and legacy_group.external_id is None and (
-                    legacy_group.portal_account_id is None or legacy_group.portal_account_id == portal_account_id
-                ):
-                    group = legacy_group
-                    group.portal_account_id = portal_account_id
-                    group.external_id = meta.group_id
-                    group.title = meta.group_title or group.title
-                else:
-                    group = Group(
-                        portal_account_id=portal_account_id,
-                        external_id=meta.group_id,
-                        title=meta.group_title,
-                    )
-                    db.add(group)
-                    await db.flush()
+                group = Group(
+                    portal_account_id=portal_account_id,
+                    external_id=meta.group_id,
+                    title=meta.group_title,
+                )
+                db.add(group)
+                await db.flush()
             else:
                 group.title = meta.group_title or group.title
 
@@ -277,26 +260,15 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
                         company.portal_account_id = portal_account_id
                         break
             if company is None:
-                legacy_company = await db.get(Company, cid)
-                if legacy_company is not None and legacy_company.external_id is None and (
-                    legacy_company.portal_account_id is None or legacy_company.portal_account_id == portal_account_id
-                ):
-                    company = legacy_company
-                    company.portal_account_id = portal_account_id
-                    company.external_id = cid
-                    company.source_type = self.source_type
-                    company.title = meta.title or company.title
-                    company.group_id = group.id
-                else:
-                    company = Company(
-                        portal_account_id=portal_account_id,
-                        external_id=cid,
-                        source_type=self.source_type,
-                        title=meta.title,
-                        group_id=group.id,
-                    )
-                    db.add(company)
-                    await db.flush()
+                company = Company(
+                    portal_account_id=portal_account_id,
+                    external_id=cid,
+                    source_type=self.source_type,
+                    title=meta.title,
+                    group_id=group.id,
+                )
+                db.add(company)
+                await db.flush()
             else:
                 company.title = meta.title or company.title
                 company.group_id = group.id

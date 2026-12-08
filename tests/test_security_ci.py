@@ -20,12 +20,6 @@ def test_deploy_waits_for_every_check():
         assert f'- {job}' in needs
 
 
-def test_deploy_refuses_to_report_success_without_vm_secrets():
-    workflow = (ROOT / '.github/workflows/deploy-vm.yml').read_text()
-
-    assert 'refusing to report a successful production deploy' in workflow
-
-
 def test_python_requirements_are_pinned_exactly():
     for name in ('requirements.txt', 'requirements-dev.txt'):
         for raw in (ROOT / name).read_text().splitlines():

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 globalThis.localStorage = { getItem: () => 'ru' };
 
+const { t } = await import('../src/i18n.js');
 const drafts = await import('../src/editorDrafts.js');
 const { applyPlanSettingsCells, planSettingsTypedCells } = await import('../src/planSettings.js');
 const { createManualEditors } = await import('../src/manualEditors.js');
@@ -500,7 +501,11 @@ test('OPZ drafts restore the cells and refresh the totals preview', async () => 
   await second.env.filterEls.opzFacts.load.dispatch('click');
   assert.equal(second.env.els.opzFactEditor.parsed.inputs[0].value, '10');
   assert.equal(second.editors.opz.dirty, true);
-  assert.match(second.env.els.opzFactMeta.textContent, /доп\. 12 · итого 52/, 'the typed 10 reaches the preview: 10 + 0 + 2');
+  assert.equal(
+    second.env.els.opzFactMeta.textContent,
+    t('dash.opzFactMeta', { admins: 3, current: '40', additional: '12', total: '52' }),
+    'the typed 10 reaches the preview: 10 + 0 + 2',
+  );
 });
 
 test('monthly Yandex Pay restores the amount and the date together, and refuses a moved pair', async () => {

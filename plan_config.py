@@ -120,8 +120,8 @@ STATIC_RAW_PLAN_FACT_CODES = frozenset({
 class MetricCatalog:
     """The plan/fact metrics of one request: the static ones plus the owner's active KPI groups.
 
-    `groups` are `(code, title, counts_as_extra)` in display order. Every place that used to read a fixed list of
-    metrics reads this object, so a group the owner adds is a column, a plan and a total everywhere at once.
+    `groups` are `(code, title, counts_as_extra)` in display order. Every place that needs the metric list
+    reads this object, so a group the owner adds is a column, a plan and a total everywhere at once.
     """
 
     def __init__(self, groups: Sequence[tuple[str, str, bool]] = ()):

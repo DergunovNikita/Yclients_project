@@ -2781,7 +2781,7 @@ async def fetch_year_over_year_facts(
             dependency_end,
         )
 
-    for year, values in annual.items():
+    for values in annual.values():
         values['revenue'] = (
             float(values['service_revenue'])
             + float(values['goods_revenue'])
@@ -5447,10 +5447,7 @@ def _countable_manual_months(
     """
     today = factual_branch_date(factual_at)
     countable: set[date] = set()
-    for month_start, month_end in _month_slices(
-        date(start.year, start.month, 1),
-        date(end.year, end.month, monthrange(end.year, end.month)[1]),
-    ):
+    for month_start, month_end in _month_slices(*_month_window(start, end)):
         covers_month = start <= month_start and end >= month_end
         month_to_date = (
             start <= month_start
@@ -5697,21 +5694,9 @@ async def _manual_opz_scope_total(
     attributed to the barber of the visit, so adding the administrator's top-up would
     produce a number that reconciles with neither their Plan/fact row nor the branch.
     """
-    if staff_id is not None or not company_ids:
+    if staff_id is not None:
         return 0.0
-    legacy_months = _countable_manual_months(start, end, factual_at)
-    keys = await _manual_opz_scope_keys(db, start, end, company_ids, legacy_months)
-    if not keys:
-        return 0.0
-    totals = await _manual_fact_values_for_role_periods(
-        db,
-        await _administrator_role_periods_for_keys(db, start, end, keys),
-        OPZ_QTY_CODE,
-        start,
-        end,
-        legacy_months,
-    )
-    return float(sum(totals.values()))
+    return float(sum((await _manual_opz_by_month(db, start, end, company_ids, factual_at)).values()))
 
 
 def _apply_manual_opz(fact: dict[str, float], manual_value: float) -> None:
@@ -5738,8 +5723,7 @@ async def _resolve_plan_period(
         return start, end
 
     if start.year == end.year and start.month == end.month:
-        month_start = date(start.year, start.month, 1)
-        month_end = date(start.year, start.month, monthrange(start.year, start.month)[1])
+        month_start, month_end = _month_window(start, start)
         month_count = await db.scalar(
             select(func.count())
             .select_from(PlanMetric)
@@ -6384,7 +6368,6 @@ async def _admin_opz_by_staff_for_period(
     plan_start: date,
     plan_end: date,
     branch_id: int,
-    factual_at: Optional[datetime] = None,
 ) -> dict[int, float]:
     """Calculated OPZ per administrator, exactly as the Plan/fact staff rows count it.
 
@@ -6392,7 +6375,7 @@ async def _admin_opz_by_staff_for_period(
     a barber the branch no longer lists never reaches an administrator row, so a column
     that skipped them would offer a larger baseline than the fact it is added to.
     """
-    factual_at = factual_at or factual_now()
+    factual_at = factual_now()
     staff_rows, _, _, role_periods_by_staff = await _branch_staff_role_context(
         db, start, end, plan_start, plan_end, branch_id
     )
@@ -7074,8 +7057,8 @@ def _plan_month_range(month: str) -> tuple[date, date]:
         parsed = datetime.strptime(raw, '%Y-%m')
     except ValueError:
         raise ValueError('month must be in YYYY-MM format') from None
-    start = date(parsed.year, parsed.month, 1)
-    return start, date(parsed.year, parsed.month, monthrange(parsed.year, parsed.month)[1])
+    first = parsed.date()
+    return _month_window(first, first)
 
 
 def _month_value(period_start: date) -> str:
@@ -8006,10 +7989,6 @@ def _parse_manual_day(raw: Any) -> date:
     return day
 
 
-def _manual_month_bounds(day: date) -> tuple[date, date]:
-    return date(day.year, day.month, 1), date(day.year, day.month, monthrange(day.year, day.month)[1])
-
-
 def _not_mirror_row_clause(staff_column: Any = ManualFactMetric.staff_id) -> Any:
     return ~exists(select(1).where(Staff.id == staff_column, ~_counts_as_staff()))
 
@@ -8060,7 +8039,7 @@ async def _manual_month_values(
     """
     if not company_ids:
         return {}, {}
-    month_start, month_end = _manual_month_bounds(day)
+    month_start, month_end = _month_window(day, day)
     rows = (
         await db.execute(
             select(
@@ -8212,7 +8191,7 @@ async def _fetch_manual_facts(
     that has one cannot be entered by day (`editable: false`).
     """
     target = _parse_manual_day(day)
-    month_start, month_end = _manual_month_bounds(target)
+    month_start, month_end = _month_window(target, target)
     branches = await fetch_branches(db, allowed_company_ids, force_allowed=force_allowed)
     # A branch that left the tenant is not ours to enter facts for; a day before it opened
     # still is, and its stored value keeps showing with `counted: false` so it can be fixed.
@@ -8503,7 +8482,7 @@ async def _write_manual_facts(
         ManualFactConflict: a row was changed by someone else since the editor loaded it.
     """
     target = _parse_manual_day(day)
-    month_start, _ = _manual_month_bounds(target)
+    month_start, _ = _month_window(target, target)
     scoped_company_id = int(company_id) if company_id is not None else None
     normalized_items: dict[tuple[int, int], tuple[float | None, float | None]] = {}
     unversioned: set[tuple[int, int]] = set()
@@ -8536,7 +8515,7 @@ async def _write_manual_facts(
         if invalid_company_ids:
             raise ValueError(f'company is not allowed: {invalid_company_ids[0]}')
 
-    month_end = _manual_month_bounds(target)[1]
+    month_end = _month_window(target, target)[1]
     admin_ids_by_company = await _admin_staff_ids_by_company(
         db, month_start, month_end, item_company_ids
     )

@@ -389,6 +389,15 @@ def _assert_manual_fact_staff_allowed(
         raise HTTPException(status_code=403, detail='Staff member not allowed')
 
 
+def _assert_payment_rows_in_scope(ctx: AccessContext, items: list[Any]) -> None:
+    """A row of someone else's branch is a denial, not a malformed payload; the service would answer 400."""
+    if ctx.full_access:
+        return
+    allowed = set(ctx.company_ids or [])
+    if any(item.company_id not in allowed for item in items):
+        raise HTTPException(status_code=403, detail='Branch not allowed')
+
+
 def _assert_manual_fact_rows_allowed(
     staff_keys: frozenset[tuple[int, int]] | None,
     items: list[Any],
@@ -1323,12 +1332,7 @@ async def dashboard_yandex_pay_save(
 ):
     _require_branch_payments_access(ctx)
     scope, _, _ = _editor_scope(ctx, payload.company_id, payload.company_ids)
-    if not ctx.full_access:
-        # A row of someone else's branch is a denial, not a malformed payload — and it must not
-        # reach the service, whose only answer would be a 400 with an internal sentence.
-        allowed = set(ctx.company_ids or [])
-        if any(item.company_id not in allowed for item in payload.items):
-            raise HTTPException(status_code=403, detail='Branch not allowed')
+    _assert_payment_rows_in_scope(ctx, payload.items)
     with _value_error_as_400():
         try:
             await save_yandex_pay(
@@ -1406,11 +1410,7 @@ async def dashboard_yandex_pay_daily_save(
     scope, _, staff = _editor_scope(ctx, payload.company_id, payload.company_ids, payload.staff_id, payload.staff_ids)
     _assert_manual_fact_staff_allowed(staff_keys, staff)
     _assert_manual_fact_rows_allowed(staff_keys, payload.items)
-    if not ctx.full_access:
-        # A row of someone else's branch is a denial, not a malformed payload.
-        allowed = set(ctx.company_ids or [])
-        if any(item.company_id not in allowed for item in payload.items):
-            raise HTTPException(status_code=403, detail='Branch not allowed')
+    _assert_payment_rows_in_scope(ctx, payload.items)
     with _value_error_as_400():
         try:
             await save_yandex_pay_daily(

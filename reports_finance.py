@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from calendar import monthrange
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -51,6 +50,7 @@ from report_common import (
     describe_months,
     format_day,
     format_rubles,
+    month_end,
     month_label,
     percent,
     period_key,
@@ -1188,7 +1188,7 @@ def _data_through_note(
         for month, iso in branch['yandex_pay_data_through'].items():
             through = date.fromisoformat(iso)
             month_start = date.fromisoformat(f'{month}-01')
-            if through < month_start.replace(day=monthrange(month_start.year, month_start.month)[1]):
+            if through < month_end(month_start):
                 partial.setdefault(month, {}).setdefault(through, []).append(branch['title'])
     if not partial:
         return None

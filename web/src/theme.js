@@ -1,6 +1,6 @@
 // The stylesheets (theme.css tokens, themeSwitcher.css) are linked from each page's <head>, not imported here:
 // Node tests import i18n.js, which imports this module, and cannot load .css.
-export const THEME_STORAGE_KEY = 'app_theme';
+const THEME_STORAGE_KEY = 'app_theme';
 const CHOICES = ['system', 'light', 'dark'];
 const THEME_COLOR = { light: '#f5f7fb', dark: '#0b1220' };
 const DARK_QUERY = '(prefers-color-scheme: dark)';

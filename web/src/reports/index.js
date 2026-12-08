@@ -27,7 +27,7 @@ import { mountLoader } from '../loader.js';
 import { openTableSnapshot } from '../tableSnapshot.js';
 import { chosenLevels, levelIdsParam, levelSelection, selectableLevelOptions } from '../staffLevels.js';
 import { enhanceSelect, refreshSelect } from '../customSelect.js';
-import { idListParam, keepListed, parseIdList, selectedValues, setSelectedValues } from '../multiSelect.js';
+import { bindMutualExclusion, idListParam, keepListed, parseIdList, selectedValues, setSelectedValues } from '../multiSelect.js';
 import {
   DEFAULT_GRANULARITY,
   REPORT_FILTER_KEYS,
@@ -991,18 +991,7 @@ export function initReports({
   });
   // A half-written window asks for nothing until its other bound is typed in;
   // reportCompareParams is the only gate, so the checkbox is left as the user set it.
-  function clearSelection(select) {
-    setSelectedValues(select, []);
-    refreshSelect(select);
-  }
-  els.staff.addEventListener('change', () => {
-    if (selectedValues(els.staff).length) clearSelection(els.level);
-    reloadActiveReport();
-  });
-  els.level.addEventListener('change', () => {
-    if (selectedValues(els.level).length) clearSelection(els.staff);
-    reloadActiveReport();
-  });
+  bindMutualExclusion(els.staff, els.level, { refresh: refreshSelect, load: reloadActiveReport });
   [els.granularity, els.compareEnabled, els.compareStart, els.compareEnd].forEach((input) => {
     input.addEventListener('change', reloadActiveReport);
   });

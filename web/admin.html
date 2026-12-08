@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="ru">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -18,12 +18,12 @@
   <header class="admin-topbar">
     <div class="admin-topbar__brand">
       <span class="admin-topbar__brand-mark" data-i18n="brand.mark">S</span>
-      <span><span data-i18n="brand.name">Salon Analytics</span> · <span data-i18n="admin.brandSuffix">Utenti</span></span>
+      <span><span data-i18n="brand.name">Salon Analytics</span> · <span data-i18n="admin.brandSuffix">Пользователи</span></span>
     </div>
     <div class="admin-topbar__nav">
       <div class="auth-lang" id="lang-switcher"></div>
       <div class="theme-switcher" id="theme-switcher"></div>
-      <button type="button" class="btn btn--ghost" id="back-settings" data-i18n="admin.backSettings">Torna all'area personale</button>
+      <button type="button" class="btn btn--ghost" id="back-settings" data-i18n="admin.backSettings">К личному кабинету</button>
     </div>
   </header>
 
@@ -31,19 +31,19 @@
     <header class="admin-header">
       <div>
         <span class="auth-card__eyebrow" id="admin-role-label">Admin</span>
-        <h1 data-i18n="admin.usersTitle">Utenti della piattaforma</h1>
-        <p class="auth-subhead" data-i18n="admin.usersSubhead">Gli utenti della tua rete e sottostanti. Gli utenti con una filiale assegnata compaiono nel filtro «Operatore» della dashboard.</p>
+        <h1 data-i18n="admin.usersTitle">Пользователи платформы</h1>
+        <p class="auth-subhead" data-i18n="admin.usersSubhead">Список пользователей вашей сети и ниже. В фильтре «Работник» на дашборде появляются пользователи с назначенным филиалом.</p>
       </div>
     </header>
 
     <div class="alert error" id="error" hidden></div>
     <div class="alert success" id="success" hidden></div>
 
-    <section class="admin-card admin-card--tenant" id="tenant-switcher-section" data-jump-target="tenant" data-jump-label="Rete" data-i18n-attr="data-jump-label:admin.jumpTenant" hidden>
+    <section class="admin-card admin-card--tenant" id="tenant-switcher-section" data-jump-target="tenant" data-jump-label="Сеть" data-i18n-attr="data-jump-label:admin.jumpTenant" hidden>
       <div class="admin-card__header">
         <div>
-          <h2 data-i18n="admin.businessNetwork">Rete aziendale</h2>
-          <p class="admin-card__hint" data-i18n="admin.tenantHint">Per un platform admin, la rete selezionata definisce filiali, credenziali e dati della dashboard.</p>
+          <h2 data-i18n="admin.businessNetwork">Бизнес-сеть</h2>
+          <p class="admin-card__hint" data-i18n="admin.tenantHint">Для platform admin выбранная сеть определяет филиалы, credentials и данные дашборда.</p>
         </div>
         <label class="admin-search">
           <span class="admin-search__label">Tenant</span>
@@ -53,15 +53,15 @@
       <p class="admin-card__hint" id="tenant-meta"></p>
     </section>
 
-    <section class="admin-card" id="users-section" data-jump-target="users" data-jump-label="Utenti" data-i18n-attr="data-jump-label:admin.jumpUsers">
+    <section class="admin-card" data-jump-target="users" data-jump-label="Пользователи" data-i18n-attr="data-jump-label:admin.jumpUsers">
       <div class="admin-card__header">
         <label class="admin-search admin-search--header">
-          <span class="visually-hidden" data-i18n="admin.searchUser">Cerca utenti</span>
-          <input type="search" id="users-search" placeholder="Cerca utenti…" data-i18n-attr="placeholder:admin.searchUserPlaceholder" autocomplete="off" />
+          <span class="visually-hidden" data-i18n="admin.searchUser">Поиск пользователя</span>
+          <input type="search" id="users-search" placeholder="Поиск пользователя…" data-i18n-attr="placeholder:admin.searchUserPlaceholder" autocomplete="off" />
         </label>
         <div class="admin-card__header-actions">
-          <button type="button" class="btn btn--ghost" id="provision-accounts" hidden data-i18n="admin.provisionAccounts">Crea account con email</button>
-          <button type="button" class="btn btn--primary" id="open-create-user" hidden data-i18n="admin.createUser">Crea utente</button>
+          <button type="button" class="btn btn--ghost" id="provision-accounts" hidden data-i18n="admin.provisionAccounts">Создать аккаунты с email</button>
+          <button type="button" class="btn btn--primary" id="open-create-user" hidden data-i18n="admin.createUser">Создать пользователя</button>
         </div>
       </div>
       <div class="view-loader" id="users-loader" hidden></div>
@@ -71,11 +71,11 @@
             <tr>
               <th data-sort="id">ID</th>
               <th data-sort="email" data-i18n="common.email">Email</th>
-              <th data-sort="name" data-i18n="admin.colName">Nome</th>
-              <th data-sort="role" data-i18n="admin.colRole">Ruolo</th>
-              <th data-sort="confirmation" data-i18n="admin.colConfirmation">Conferma</th>
-              <th data-sort="branches" data-i18n="admin.colBranches">Filiali</th>
-              <th data-i18n="admin.colActions">Azioni</th>
+              <th data-sort="name" data-i18n="admin.colName">Имя</th>
+              <th data-sort="role" data-i18n="admin.colRole">Роль</th>
+              <th data-sort="confirmation" data-i18n="admin.colConfirmation">Подтверждение</th>
+              <th data-sort="branches" data-i18n="admin.colBranches">Филиалы</th>
+              <th data-i18n="admin.colActions">Действия</th>
             </tr>
           </thead>
           <tbody id="users-body"></tbody>
@@ -83,15 +83,15 @@
       </div>
     </section>
 
-    <section class="admin-card" id="initial-passwords-section" data-jump-target="initial-passwords" data-jump-label="Password" data-i18n-attr="data-jump-label:admin.jumpInitialPasswords" hidden>
+    <section class="admin-card" id="initial-passwords-section" data-jump-target="initial-passwords" data-jump-label="Начальные пароли" data-i18n-attr="data-jump-label:admin.jumpInitialPasswords" hidden>
       <div class="admin-card__header admin-card__header--stacked">
         <div>
-          <h2 data-i18n="admin.initialPasswordsTitle">Password iniziali</h2>
-          <p class="admin-card__hint" data-i18n="admin.initialPasswordsHint">Il login è l'email dell'utente. Invia un link sicuro per impostare la password.</p>
+          <h2 data-i18n="admin.initialPasswordsTitle">Ожидающие приглашения</h2>
+          <p class="admin-card__hint" data-i18n="admin.initialPasswordsHint">Логин — email пользователя. Отправьте безопасную ссылку, чтобы пользователь задал пароль.</p>
         </div>
         <label class="admin-search">
-          <span class="admin-search__label" data-i18n="admin.search">Cerca</span>
-          <input type="search" id="initial-passwords-search" placeholder="Email, nome, filiale, ruolo…" data-i18n-attr="placeholder:admin.initialPasswordsSearchPlaceholder" autocomplete="off" />
+          <span class="admin-search__label" data-i18n="admin.search">Поиск</span>
+          <input type="search" id="initial-passwords-search" placeholder="Email, имя, филиал, роль…" data-i18n-attr="placeholder:admin.initialPasswordsSearchPlaceholder" autocomplete="off" />
         </label>
       </div>
       <div class="view-loader" id="initial-passwords-loader" hidden></div>
@@ -100,12 +100,12 @@
           <thead>
             <tr>
               <th data-sort="id">ID</th>
-              <th data-sort="email" data-i18n="admin.colLoginEmail">Login (email)</th>
-              <th data-sort="name" data-i18n="admin.colName">Nome</th>
-              <th data-sort="role" data-i18n="admin.colRole">Ruolo</th>
-              <th data-sort="branches" data-i18n="admin.colBranches">Filiali</th>
-              <th data-sort="invitedAt" data-i18n="admin.colInviteSentAt">Ultimo invito</th>
-              <th data-i18n="admin.colActions">Azioni</th>
+              <th data-sort="email" data-i18n="admin.colLoginEmail">Логин (email)</th>
+              <th data-sort="name" data-i18n="admin.colName">Имя</th>
+              <th data-sort="role" data-i18n="admin.colRole">Роль</th>
+              <th data-sort="branches" data-i18n="admin.colBranches">Филиалы</th>
+              <th data-sort="invitedAt" data-i18n="admin.colInviteSentAt">Последнее приглашение</th>
+              <th data-i18n="admin.colActions">Действия</th>
             </tr>
           </thead>
           <tbody id="initial-passwords-body"></tbody>
@@ -116,21 +116,21 @@
     <section class="admin-card" id="yclients-credentials-section" data-jump-target="credentials" data-jump-label="YClients" data-i18n-attr="data-jump-label:admin.jumpCredentials" hidden>
       <div class="admin-card__header admin-card__header--stacked">
         <div>
-          <h2 data-i18n="admin.credentialsTitle">Credenziali YClients</h2>
-          <p class="admin-card__hint" data-i18n="admin.credentialsHint">I segreti sono memorizzati cifrati. Dopo il salvataggio, token e password non vengono mostrati.</p>
+          <h2 data-i18n="admin.credentialsTitle">YClients credentials</h2>
+          <p class="admin-card__hint" data-i18n="admin.credentialsHint">Секреты сохраняются в зашифрованном виде. После сохранения токены и пароли не отображаются.</p>
         </div>
       </div>
       <div class="alert error" id="yclients-credentials-error" hidden></div>
       <form class="admin-toolbar admin-toolbar--create" id="yclients-credentials-form">
-        <label><span data-i18n="admin.credName">Nome</span><input type="text" id="yclients-credential-title" required autocomplete="off" placeholder="Rete principale" data-i18n-attr="placeholder:admin.credNamePlaceholder" /></label>
+        <label><span data-i18n="admin.credName">Название</span><input type="text" id="yclients-credential-title" required autocomplete="off" placeholder="Основная сеть" data-i18n-attr="placeholder:admin.credNamePlaceholder" /></label>
         <label>Partner token<input type="password" id="yclients-credential-partner-token" name="yclients_partner_token" autocomplete="new-password" /></label>
         <label><span data-i18n="admin.credLogin">YClients login</span><input type="text" id="yclients-credential-login" name="yclients_login" autocomplete="off" /></label>
         <label><span data-i18n="admin.credPassword">YClients password</span><input type="password" id="yclients-credential-password" name="yclients_password" autocomplete="new-password" /></label>
-        <label><span data-i18n="admin.branches">Filiali</span><select id="yclients-credential-branches" multiple></select></label>
-        <label class="admin-checkbox"><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Attivo</span></label>
-        <button type="button" class="btn btn--ghost" id="test-yclients-credential-draft" data-i18n="admin.test">Verifica</button>
-        <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" hidden data-i18n="common.cancel">Annulla</button>
-        <button type="submit" class="btn btn--primary" id="save-yclients-credential" data-i18n="admin.save">Salva</button>
+        <label><span data-i18n="admin.branches">Филиалы</span><select id="yclients-credential-branches" multiple></select></label>
+        <label class="admin-checkbox"><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Активен</span></label>
+        <button type="button" class="btn btn--ghost" id="test-yclients-credential-draft" data-i18n="admin.test">Проверить</button>
+        <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" hidden data-i18n="common.cancel">Отмена</button>
+        <button type="submit" class="btn btn--primary" id="save-yclients-credential" data-i18n="admin.save">Сохранить</button>
       </form>
       <div class="view-loader" id="yclients-credentials-loader" hidden></div>
       <div class="admin-table-wrap">
@@ -138,11 +138,11 @@
           <thead>
             <tr>
               <th>ID</th>
-              <th data-i18n="admin.credName">Nome</th>
-              <th data-i18n="admin.colStatus">Stato</th>
-              <th data-i18n="admin.colBranches">Filiali</th>
-              <th data-i18n="admin.colSecrets">Segreti</th>
-              <th data-i18n="admin.colActions">Azioni</th>
+              <th data-i18n="admin.credName">Название</th>
+              <th data-i18n="admin.colStatus">Статус</th>
+              <th data-i18n="admin.colBranches">Филиалы</th>
+              <th data-i18n="admin.colSecrets">Секреты</th>
+              <th data-i18n="admin.colActions">Действия</th>
             </tr>
           </thead>
           <tbody id="yclients-credentials-body"></tbody>
@@ -150,18 +150,18 @@
       </div>
     </section>
 
-    <section class="admin-card" id="metric-visibility-section" data-jump-target="visibility" data-jump-label="Visibilità" data-i18n-attr="data-jump-label:admin.jumpMetricVisibility" hidden>
+    <section class="admin-card" id="metric-visibility-section" data-jump-target="visibility" data-jump-label="Видимость показателей" data-i18n-attr="data-jump-label:admin.jumpMetricVisibility" hidden>
       <div class="admin-card__header admin-card__header--stacked">
         <div>
           <h2 data-i18n="admin.metricVisibilityTitle">Видимость показателей</h2>
-          <p class="admin-card__hint" data-i18n="admin.metricVisibilityHint">Выберите, какие денежные показатели видят нижестоящие роли.</p>
+          <p class="admin-card__hint" data-i18n="admin.metricVisibilityHint">Выберите, какие денежные показатели видят нижестоящие роли. Owner и platform_admin всегда видят все.</p>
         </div>
       </div>
       <div class="alert error" id="metric-visibility-error" hidden></div>
       <div class="alert success" id="metric-visibility-success" hidden></div>
       <div class="view-loader" id="metric-visibility-loader" hidden></div>
       <div class="admin-table-wrap">
-        <table class="admin-table" id="metric-visibility-table">
+        <table class="admin-table">
           <thead>
             <tr id="metric-visibility-head"></tr>
           </thead>
@@ -169,8 +169,8 @@
         </table>
       </div>
       <div class="admin-card__actions">
-        <button type="button" class="btn btn--ghost" id="metric-visibility-discard" data-i18n="admin.discardChanges" disabled>Annulla modifiche</button>
-        <button type="button" class="btn btn--primary" id="metric-visibility-save" data-i18n="admin.save" disabled>Salva</button>
+        <button type="button" class="btn btn--ghost" id="metric-visibility-discard" data-i18n="admin.discardChanges" disabled>Отменить изменения</button>
+        <button type="button" class="btn btn--primary" id="metric-visibility-save" data-i18n="admin.save" disabled>Сохранить</button>
       </div>
     </section>
   </main>
@@ -179,16 +179,16 @@
     <div class="admin-modal__backdrop" data-close-modal="credentials"></div>
     <div class="admin-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="credentials-title">
       <header class="admin-modal__header">
-        <h2 id="credentials-title" data-i18n="admin.modalCredsTitle">Dati di accesso</h2>
-        <button type="button" class="admin-modal__close" id="close-credentials" data-i18n-attr="aria-label:common.close" aria-label="Chiudi">×</button>
+        <h2 id="credentials-title" data-i18n="admin.modalCredsTitle">Данные для входа</h2>
+        <button type="button" class="admin-modal__close" id="close-credentials" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
       </header>
       <div class="alert error" id="credentials-error" hidden></div>
       <div class="alert success" id="credentials-success" hidden></div>
       <div class="admin-modal__message" id="credentials-message"></div>
       <div class="admin-modal__actions admin-modal__actions--center">
-        <button type="button" class="btn btn--ghost" id="save-credentials-excel" data-i18n="admin.saveExcel">Salva CSV</button>
-        <button type="button" class="btn btn--ghost" id="distribute-credentials" data-i18n="admin.distribute">Invia</button>
-        <button type="button" class="btn btn--primary" id="close-credentials-btn" data-i18n="admin.done">Fatto</button>
+        <button type="button" class="btn btn--ghost" id="save-credentials-excel" data-i18n="admin.saveExcel">Сохранить CSV</button>
+        <button type="button" class="btn btn--ghost" id="distribute-credentials" data-i18n="admin.distribute">Разослать</button>
+        <button type="button" class="btn btn--primary" id="close-credentials-btn" data-i18n="admin.done">Готово</button>
       </div>
     </div>
   </div>
@@ -197,20 +197,20 @@
     <div class="admin-modal__backdrop" data-close-modal="create"></div>
     <div class="admin-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="create-user-title">
       <header class="admin-modal__header">
-        <h2 id="create-user-title" data-i18n="admin.createUserTitle">Nuovo utente</h2>
-        <button type="button" class="admin-modal__close" id="close-create-user" data-i18n-attr="aria-label:common.close" aria-label="Chiudi">×</button>
+        <h2 id="create-user-title" data-i18n="admin.createUserTitle">Новый пользователь</h2>
+        <button type="button" class="admin-modal__close" id="close-create-user" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
       </header>
       <div class="alert error" id="create-error" hidden></div>
-      <p class="admin-modal__confirm-text" data-i18n="admin.createUserStaffHint">Barbieri e amministratori si creano dalla riga del dipendente YClients: menu della riga → «Crea account».</p>
+      <p class="admin-modal__confirm-text" data-i18n="admin.createUserStaffHint">Барберов и администраторов заводите из сотрудника YClients: меню строки сотрудника → «Создать аккаунт».</p>
       <form class="admin-toolbar admin-toolbar--create" id="create-user-form">
         <label><span data-i18n="common.email">Email</span><input type="email" id="create-email" required autocomplete="off" placeholder="user@company.com" /></label>
-        <label><span data-i18n="admin.password">Password</span><input type="password" id="create-password" minlength="8" autocomplete="new-password" placeholder="opzionale" data-i18n-attr="placeholder:admin.passwordPlaceholder" /></label>
-        <label><span data-i18n="admin.name">Nome</span><input type="text" id="create-name" autocomplete="off" placeholder="Mario Rossi" data-i18n-attr="placeholder:admin.namePlaceholder" /></label>
-        <label><span data-i18n="admin.role">Ruolo</span><select id="create-role-select"></select></label>
-        <label><span data-i18n="admin.branches">Filiali</span><select id="create-branch-select" multiple></select></label>
+        <label><span data-i18n="admin.password">Пароль</span><input type="password" id="create-password" minlength="8" autocomplete="new-password" placeholder="опционально; иначе используется ссылка-приглашение" data-i18n-attr="placeholder:admin.passwordPlaceholder" /></label>
+        <label><span data-i18n="admin.name">Имя</span><input type="text" id="create-name" autocomplete="off" placeholder="Иван Иванов" data-i18n-attr="placeholder:admin.namePlaceholder" /></label>
+        <label><span data-i18n="admin.role">Роль</span><select id="create-role-select"></select></label>
+        <label><span data-i18n="admin.branches">Филиалы</span><select id="create-branch-select" multiple></select></label>
         <div class="admin-modal__actions">
-          <button type="button" class="btn btn--ghost" id="cancel-create-user" data-i18n="common.cancel">Annulla</button>
-          <button type="submit" class="btn btn--primary" id="create-user" data-i18n="admin.create">Crea</button>
+          <button type="button" class="btn btn--ghost" id="cancel-create-user" data-i18n="common.cancel">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="create-user" data-i18n="admin.create">Создать</button>
         </div>
       </form>
     </div>
@@ -220,18 +220,18 @@
     <div class="admin-modal__backdrop" data-close-modal="edit"></div>
     <div class="admin-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="edit-user-title">
       <header class="admin-modal__header">
-        <h2 id="edit-user-title" data-i18n="admin.editUserTitle">Modifica utente</h2>
-        <button type="button" class="admin-modal__close" id="close-edit-user" data-i18n-attr="aria-label:common.close" aria-label="Chiudi">×</button>
+        <h2 id="edit-user-title" data-i18n="admin.editUserTitle">Редактирование пользователя</h2>
+        <button type="button" class="admin-modal__close" id="close-edit-user" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
       </header>
       <div class="alert error" id="edit-error" hidden></div>
       <form class="admin-toolbar admin-toolbar--create" id="edit-user-form">
         <label><span data-i18n="common.email">Email</span><input type="email" id="edit-email" required autocomplete="off" /></label>
-        <label><span data-i18n="admin.name">Nome</span><input type="text" id="edit-name" autocomplete="off" placeholder="Mario Rossi" data-i18n-attr="placeholder:admin.namePlaceholder" /></label>
-        <label><span data-i18n="admin.role">Ruolo</span><select id="edit-role-select"></select></label>
-        <label><span data-i18n="admin.branches">Filiali</span><select id="edit-branch-select" multiple></select></label>
+        <label><span data-i18n="admin.name">Имя</span><input type="text" id="edit-name" autocomplete="off" placeholder="Иван Иванов" data-i18n-attr="placeholder:admin.namePlaceholder" /></label>
+        <label><span data-i18n="admin.role">Роль</span><select id="edit-role-select"></select></label>
+        <label><span data-i18n="admin.branches">Филиалы</span><select id="edit-branch-select" multiple></select></label>
         <div class="admin-modal__actions">
-          <button type="button" class="btn btn--ghost" id="cancel-edit-user" data-i18n="common.cancel">Annulla</button>
-          <button type="submit" class="btn btn--primary" id="save-user" data-i18n="admin.save">Salva</button>
+          <button type="button" class="btn btn--ghost" id="cancel-edit-user" data-i18n="common.cancel">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="save-user" data-i18n="admin.save">Сохранить</button>
         </div>
       </form>
     </div>
@@ -241,20 +241,20 @@
     <div class="admin-modal__backdrop" data-close-modal="create-staff-account"></div>
     <div class="admin-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="create-staff-account-title">
       <header class="admin-modal__header">
-        <h2 id="create-staff-account-title" data-i18n="admin.staffAccountTitle">Account dipendente</h2>
-        <button type="button" class="admin-modal__close" id="close-create-staff-account" data-i18n-attr="aria-label:common.close" aria-label="Chiudi">×</button>
+        <h2 id="create-staff-account-title" data-i18n="admin.staffAccountTitle">Аккаунт сотрудника</h2>
+        <button type="button" class="admin-modal__close" id="close-create-staff-account" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
       </header>
       <div class="alert error" id="create-staff-account-error" hidden></div>
       <form class="admin-toolbar admin-toolbar--create" id="create-staff-account-form">
-        <label><span data-i18n="admin.name">Nome</span><input type="text" id="create-staff-account-name" disabled /></label>
+        <label><span data-i18n="admin.name">Имя</span><input type="text" id="create-staff-account-name" disabled /></label>
         <label><span data-i18n="common.email">Email</span><input type="email" id="create-staff-account-email" required autocomplete="off" placeholder="user@company.com" /></label>
-        <label><span data-i18n="admin.password">Password</span><input type="password" id="create-staff-account-password" minlength="8" autocomplete="new-password" /></label>
+        <label><span data-i18n="admin.password">Пароль</span><input type="password" id="create-staff-account-password" minlength="8" autocomplete="new-password" /></label>
         <p class="admin-modal__hint" id="create-staff-account-password-hint"></p>
-        <label><span data-i18n="admin.role">Ruolo</span><select id="create-staff-account-role"></select></label>
-        <label><span data-i18n="admin.branches">Filiali</span><select id="create-staff-account-branches" multiple></select></label>
+        <label><span data-i18n="admin.role">Роль</span><select id="create-staff-account-role"></select></label>
+        <label><span data-i18n="admin.branches">Филиалы</span><select id="create-staff-account-branches" multiple></select></label>
         <div class="admin-modal__actions">
-          <button type="button" class="btn btn--ghost" id="cancel-create-staff-account" data-i18n="common.cancel">Annulla</button>
-          <button type="submit" class="btn btn--primary" id="create-staff-account" data-i18n="admin.create">Crea</button>
+          <button type="button" class="btn btn--ghost" id="cancel-create-staff-account" data-i18n="common.cancel">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="create-staff-account" data-i18n="admin.create">Создать</button>
         </div>
       </form>
     </div>
@@ -264,8 +264,8 @@
     <div class="admin-modal__backdrop" data-close-modal="link-staff"></div>
     <div class="admin-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="link-staff-title">
       <header class="admin-modal__header">
-        <h2 id="link-staff-title" data-i18n="admin.linkStaffTitle">Dipendente YClients</h2>
-        <button type="button" class="admin-modal__close" id="close-link-staff" data-i18n-attr="aria-label:common.close" aria-label="Chiudi">×</button>
+        <h2 id="link-staff-title" data-i18n="admin.linkStaffTitle">Сотрудник YClients</h2>
+        <button type="button" class="admin-modal__close" id="close-link-staff" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
       </header>
       <div class="alert error" id="link-staff-error" hidden></div>
       <div class="alert success" id="link-staff-success" hidden></div>
@@ -278,13 +278,13 @@
     <div class="admin-modal__backdrop" data-close-modal="delete"></div>
     <div class="admin-modal__dialog admin-modal__dialog--confirm" role="dialog" aria-modal="true" aria-labelledby="delete-confirm-title">
       <header class="admin-modal__header">
-        <h2 id="delete-confirm-title" data-i18n="admin.deleteConfirmTitle">Conferma eliminazione</h2>
-        <button type="button" class="admin-modal__close" id="close-delete-confirm" data-i18n-attr="aria-label:common.close" aria-label="Chiudi">×</button>
+        <h2 id="delete-confirm-title" data-i18n="admin.deleteConfirmTitle">Подтверждение удаления</h2>
+        <button type="button" class="admin-modal__close" id="close-delete-confirm" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
       </header>
       <div class="admin-modal__message" id="delete-confirm-message"></div>
       <div class="admin-modal__actions admin-modal__actions--center">
-        <button type="button" class="btn btn--ghost" id="cancel-delete-confirm" data-i18n="common.cancel">Annulla</button>
-        <button type="button" class="btn btn--danger admin-modal__confirm-delete" id="confirm-delete" data-i18n="admin.delete">Elimina</button>
+        <button type="button" class="btn btn--ghost" id="cancel-delete-confirm" data-i18n="common.cancel">Отмена</button>
+        <button type="button" class="btn btn--danger admin-modal__confirm-delete" id="confirm-delete" data-i18n="admin.delete">Удалить</button>
       </div>
     </div>
   </div>
@@ -292,7 +292,7 @@
   <aside
     class="floating-editor-save"
     id="floating-editor-save"
-    aria-label="Salva modifiche"
+    aria-label="Сохранить изменения"
     data-i18n-attr="aria-label:dash.saveChanges"
     hidden
   >
@@ -300,8 +300,8 @@
       class="floating-editor-save__status"
       data-i18n="dash.unsavedChanges"
       aria-live="polite"
-    >Ci sono modifiche non salvate</span>
-    <button type="button" class="btn btn--primary" id="floating-editor-save-button" data-i18n="dash.saveChanges">Salva modifiche</button>
+    >Есть несохранённые изменения</span>
+    <button type="button" class="btn btn--primary" id="floating-editor-save-button" data-i18n="dash.saveChanges">Сохранить изменения</button>
   </aside>
   <dialog
     class="unsaved-changes-dialog"
@@ -311,13 +311,11 @@
     aria-describedby="unsaved-changes-message"
   >
     <div class="unsaved-changes-dialog__content">
-      <h2 id="unsaved-changes-title" data-i18n="dash.unsavedChangesTitle">Modifiche non salvate</h2>
-      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">
-        Vuoi davvero lasciare questa pagina? Tutte le modifiche non salvate andranno perse
-      </p>
+      <h2 id="unsaved-changes-title" data-i18n="dash.unsavedChangesTitle">Несохранённые изменения</h2>
+      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохраненные изменения будут потеряны</p>
       <form method="dialog" class="unsaved-changes-dialog__actions">
-        <button type="submit" class="btn btn--ghost" value="leave" data-i18n="dash.unsavedChangesLeave">Esci</button>
-        <button type="submit" class="btn btn--primary" value="stay" data-i18n="dash.unsavedChangesStay" autofocus>Rimani</button>
+        <button type="submit" class="btn btn--ghost" value="leave" data-i18n="dash.unsavedChangesLeave">Перейти</button>
+        <button type="submit" class="btn btn--primary" value="stay" data-i18n="dash.unsavedChangesStay" autofocus>Остаться</button>
       </form>
     </div>
   </dialog>

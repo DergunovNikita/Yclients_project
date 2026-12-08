@@ -8,7 +8,6 @@ Overview's revenue is summed from.
 from __future__ import annotations
 
 import math
-from calendar import monthrange
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
@@ -36,6 +35,7 @@ from dashboard_service import (
 )
 from models import METHOD_YANDEX_PAY, ManualPaymentAmount, ManualPaymentDailyAmount
 from portal_audit import log_portal_audit
+from report_common import month_end
 from report_payload import MAX_PERIOD_BUCKETS, ReportInputError
 
 MAX_AMOUNT = Decimal(int(dashboard_service.MAX_INPUT_VALUE))
@@ -414,10 +414,6 @@ def _new_row(
     )
 
 
-def _month_end(month_start: date) -> date:
-    return month_start.replace(day=monthrange(month_start.year, month_start.month)[1])
-
-
 def _unapplied_reason(
     start: date,
     end: date,
@@ -578,7 +574,7 @@ async def fetch_payment_breakdown(
 
     def window_covers(branch_id: int, month_start: date) -> bool:
         window = windows.get(branch_id)
-        return window is None or window.covers(_month_end(month_start))
+        return window is None or window.covers(month_end(month_start))
 
     def window_covers_day(branch_id: int, day: date) -> bool:
         window = windows.get(branch_id)

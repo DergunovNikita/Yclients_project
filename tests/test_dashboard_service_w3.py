@@ -46,9 +46,6 @@ class _Statements:
     def __exit__(self, *exc):
         event.remove(self.engine, 'before_cursor_execute', self._record)
 
-    def matching(self, *needles: str) -> list[str]:
-        return [sql for sql in self.sql if all(needle in sql for needle in needles)]
-
 
 async def _seed_services(session):
     session.add_all([

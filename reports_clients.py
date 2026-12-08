@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from calendar import monthrange
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -31,7 +30,7 @@ from dashboard_service import (
     shift_months_back,
 )
 from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
-from report_common import appointment_conditions, month_label, percent, short_month_label
+from report_common import appointment_conditions, month_end, month_label, percent, short_month_label
 from report_payload import (
     DECIMAL_FORMAT,
     MAX_PERIOD_BUCKETS,
@@ -67,10 +66,6 @@ def _month_starts(start: date, end: date) -> Iterator[date]:
 
 def _month_key(day: date) -> str:
     return f'{day.year:04d}-{day.month:02d}'
-
-
-def _month_end(day: date) -> date:
-    return day.replace(day=monthrange(day.year, day.month)[1])
 
 
 def _visit_filters(req: ReportRequest) -> list[Any]:
@@ -441,7 +436,7 @@ async def build_retention_3_6_12(req: ReportRequest) -> dict[str, Any]:
     today = factual_branch_date(req.factual_at)
     horizons = await _branch_horizons(req)
     cohort_months = list(_month_starts(req.start, min(req.end, today)))
-    rows = await _cohort_rows(req, cohort_months[0], _month_end(cohort_months[-1])) if cohort_months else []
+    rows = await _cohort_rows(req, cohort_months[0], month_end(cohort_months[-1])) if cohort_months else []
     by_month: dict[date, list[Any]] = {}
     for row in rows:
         by_month.setdefault(date(int(row.year), int(row.month), 1), []).append(row)
@@ -451,7 +446,7 @@ async def build_retention_3_6_12(req: ReportRequest) -> dict[str, Any]:
 
     def mature(company_id: int, cohort: date, horizon: int) -> bool:
         """Every client of the cohort has had `horizon` full months since their first visit."""
-        return shift_months_back(_month_end(cohort), -horizon) <= horizons.get(company_id, yesterday)
+        return shift_months_back(month_end(cohort), -horizon) <= horizons.get(company_id, yesterday)
 
     cohort_rows = []
     mature_totals = {horizon: [0, 0] for horizon in RETENTION_HORIZONS}  # horizon -> [returned, cohort size]

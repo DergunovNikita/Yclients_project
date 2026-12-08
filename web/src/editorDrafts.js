@@ -3,6 +3,7 @@
 // server showed when it was typed (`previous` per manual-fact row, a fingerprint for the plan), and is restored
 // only against the same server state — the optimistic locking of the editors stays the only judge of a save.
 import { t } from './i18n.js';
+import { safeSessionStorage } from './storage.js';
 
 const DRAFT_DEBOUNCE_MS = 500;
 const KEY_PREFIX = 'portal-draft/v1';
@@ -27,7 +28,7 @@ function scopeKey(scope) {
     .join('&');
 }
 
-export function parseDraftKey(key) {
+function parseDraftKey(key) {
   if (typeof key !== 'string' || !key.startsWith(`${KEY_PREFIX}/`)) return null;
   const parts = key.slice(KEY_PREFIX.length + 1).split('/');
   if (parts.length < 4) return null;
@@ -87,12 +88,7 @@ export function decideDraftRestore(draftRows, currentRows) {
 }
 
 function readableStorage(storage) {
-  if (storage) return storage;
-  try {
-    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
-  } catch {
-    return null;
-  }
+  return storage || safeSessionStorage();
 }
 
 function draftKeys(target) {

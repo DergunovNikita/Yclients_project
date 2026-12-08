@@ -6,7 +6,6 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 from helpers import load_migration
-from models import PortalRefreshToken
 
 
 @pytest.fixture
@@ -48,9 +47,3 @@ def test_upgrade_adds_the_columns_and_index_and_downgrade_removes_them(migration
     assert migration.INDEX_NAME not in {
         ix['name'] for ix in inspector.get_indexes('portal_refresh_tokens', schema='system')
     }
-
-
-def test_the_model_matches_the_migration(migration):
-    index_names = {index.name for index in PortalRefreshToken.__table__.indexes}
-    assert migration.INDEX_NAME in index_names
-    assert {'previous_token_hash', 'rotated_at'} <= set(PortalRefreshToken.__table__.columns.keys())

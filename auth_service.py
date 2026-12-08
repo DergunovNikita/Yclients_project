@@ -107,7 +107,7 @@ def normalize_email(email: str) -> str:
     return email.strip().casefold()
 
 
-def _token_hash(raw_token: str) -> str:
+def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode('utf-8')).hexdigest()
 
 
@@ -135,7 +135,7 @@ async def create_email_token(
     db.add(
         PortalEmailToken(
             user_id=user_id,
-            token_hash=_token_hash(raw),
+            token_hash=hash_token(raw),
             purpose=purpose,
             expires_at=now + timedelta(hours=ttl),
             created_at=now,
@@ -158,7 +158,7 @@ async def consume_email_token(db: AsyncSession, raw_token: str, purpose: str) ->
         await db.execute(
             update(PortalEmailToken)
             .where(
-                PortalEmailToken.token_hash == _token_hash(raw_token),
+                PortalEmailToken.token_hash == hash_token(raw_token),
                 PortalEmailToken.purpose == purpose,
                 PortalEmailToken.used_at.is_(None),
                 PortalEmailToken.expires_at > now,

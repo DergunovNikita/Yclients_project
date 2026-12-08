@@ -4,6 +4,7 @@ import { buildErrorDetails, isInvalidEmailPayload } from './errorDetails.js';
 import { t } from './i18n.js';
 import { clearAllDrafts } from './editorDrafts.js';
 import { startIdleSession } from './idleSession.js';
+import { safeLocalStorage, safeSessionStorage } from './storage.js';
 
 // Mirrors the backend's USER_ADMIN_ROLES (auth_hierarchy.py:26) — the only roles
 // `/auth/admin/*` accepts. Keep the two lists in sync by hand; nothing enforces that
@@ -57,23 +58,6 @@ function hasUnsavedWork() {
       return false;
     }
   });
-}
-
-// Merely touching window.localStorage throws when the browser blocks site data, and this runs at import.
-function localStore() {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
-function tabStore() {
-  try {
-    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
-  } catch {
-    return null;
-  }
 }
 
 function normalizedPath(path) {
@@ -151,7 +135,7 @@ function beginSessionTransition(destination = 'reload', loginPath = '/login.html
 function publishAuthEvent(type, extra = {}) {
   const event = { type, ...extra };
   authChannel?.postMessage(event);
-  const storage = localStore();
+  const storage = safeLocalStorage();
   if (!storage) return;
   try {
     storage.setItem(AUTH_EVENT_KEY, JSON.stringify(event));
@@ -257,10 +241,10 @@ function rememberSessionPayload(path, payload, { allowIdentityChange = false } =
   activeSessionFingerprint = nextFingerprint;
   lastSessionProbeAt = Date.now();
   if (user.role !== 'platform_admin') {
-    tabStore()?.removeItem(PORTAL_ACCOUNT_KEY);
+    safeSessionStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
   }
   if (user.email) {
-    localStore()?.setItem(USER_EMAIL_KEY, String(user.email));
+    safeLocalStorage()?.setItem(USER_EMAIL_KEY, String(user.email));
   }
 
   const requestPath = normalizedPath(path);
@@ -313,25 +297,12 @@ export function redirectToLogin(loginPath = '/login.html') {
   window.location.href = loginPathWithReturnTo(loginPath);
 }
 
-function clearLegacyAccessToken() {
-  const storage = localStore();
-  if (!storage) return;
-  for (let index = storage.length - 1; index >= 0; index -= 1) {
-    const key = storage.key(index);
-    const parts = key ? key.split('_') : [];
-    if (parts.length === 3 && parts[0] === 'portal' && parts[1] === 'access' && parts[2] === 'token') {
-      storage.removeItem(key);
-    }
-  }
-}
-
 function clearLocalAuthState({ clearPortalAccount = true, clearEmail = false } = {}) {
-  clearLegacyAccessToken();
-  localStore()?.removeItem(PORTAL_ACCOUNT_KEY);
+  safeLocalStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
   if (clearPortalAccount) {
-    tabStore()?.removeItem(PORTAL_ACCOUNT_KEY);
+    safeSessionStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
   }
-  if (clearEmail) localStore()?.removeItem(USER_EMAIL_KEY);
+  if (clearEmail) safeLocalStorage()?.removeItem(USER_EMAIL_KEY);
 }
 
 clearLocalAuthState({ clearPortalAccount: false });
@@ -399,18 +370,18 @@ async function logoutForInactivity() {
 }
 
 function cachedUserEmail() {
-  return localStore()?.getItem(USER_EMAIL_KEY) || '';
+  return safeLocalStorage()?.getItem(USER_EMAIL_KEY) || '';
 }
 
 export function getSelectedPortalAccountId() {
-  return tabStore()?.getItem(PORTAL_ACCOUNT_KEY) || '';
+  return safeSessionStorage()?.getItem(PORTAL_ACCOUNT_KEY) || '';
 }
 
 export function setSelectedPortalAccountId(portalAccountId) {
   if (portalAccountId) {
-    tabStore()?.setItem(PORTAL_ACCOUNT_KEY, String(portalAccountId));
+    safeSessionStorage()?.setItem(PORTAL_ACCOUNT_KEY, String(portalAccountId));
   } else {
-    tabStore()?.removeItem(PORTAL_ACCOUNT_KEY);
+    safeSessionStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
   }
 }
 

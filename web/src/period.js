@@ -9,8 +9,12 @@ export function inputDateValue(date) {
   return `${year}-${month}-${day}`;
 }
 
+export function formatMonthValue(year, month) {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
 export function monthValue(date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  return formatMonthValue(date.getFullYear(), date.getMonth() + 1);
 }
 
 /**

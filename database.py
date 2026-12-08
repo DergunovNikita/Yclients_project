@@ -182,8 +182,8 @@ async def get_async_db() -> AsyncGenerator[AsyncSession, None]:
 
 # --- Migrations ---
 
-def run_migrations(database_url: str, revision: str = 'head') -> None:
+def run_migrations(database_url: str) -> None:
     config = Config(str(Path(__file__).resolve().parent / 'alembic.ini'))
     config.set_main_option('script_location', str(Path(__file__).resolve().parent / 'alembic'))
     config.set_main_option('sqlalchemy.url', alembic_config_value(database_url))
-    command.upgrade(config, revision)
+    command.upgrade(config, 'head')

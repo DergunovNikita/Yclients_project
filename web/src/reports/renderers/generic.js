@@ -110,9 +110,14 @@ function comparisonTableFor(comparison, table) {
   return (comparison?.tables || []).find((item) => item.id === table.id);
 }
 
+// A table flagged `hide_when_empty` goes away with no rows, ranking data in any metric included.
+export function isTableShown(table) {
+  return !(table.hide_when_empty && !tableHasRows(table));
+}
+
 function renderTables(tables = [], comparison = null) {
   return tables.map((table) => {
-    if (table.hide_when_empty && !tableHasRows(table)) return '';
+    if (!isTableShown(table)) return '';
     const rows = table.rows || [];
     const columns = table.columns || [];
     const ranking = table.ranking;

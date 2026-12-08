@@ -31,17 +31,18 @@ The active locale is persisted in `localStorage` under `app_locale`.
 - `data-i18n-attr="attr:key,attr2:key2"` → sets attributes (e.g. `placeholder:login.emailPlaceholder`).
 
 Call `applyTranslations(root=document)` once on load (and it re-runs automatically on
-`setLocale`). Current HTML uses Italian inline text as the no-JS fallback (the `<title>`
+`setLocale`). Every page is `lang="ru"` and its inline text is Russian, the no-JS fallback (the `<title>`
 tags are Russian: settings, admin and onboarding do not rewrite them); `ru.json` remains the source of
 truth for the translation-key set.
 
 ## Adding a language
 
+`en` and `it` are already in `INTL_LOCALE` (`i18n.js`); re-enabling them needs only importing the JSON into the `messages` map (the switcher then reappears).
+
 1. Copy `ru.json` to `<code>.json` (e.g. `de.json`) and translate every value.
 2. In `../src/i18n.js`: `import de from '../locales/de.json'` and add it to the
    `messages` map and to `INTL_LOCALE` (e.g. `de: 'de-DE'`).
 3. Add a `language.<code>` label to **every** locale file so the switcher lists it.
-4. Register the page inputs in `vite.config.js` are unaffected — no build change needed.
 
 ## Adding/using keys
 

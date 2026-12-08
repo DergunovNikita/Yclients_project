@@ -2,14 +2,14 @@
 // Kept free of the DOM so the node tests can drive it.
 import { changedRows, decideDraftRestore } from './editorDrafts.js';
 
-export const KPI_GROUP_TITLE_MAX = 60;
+const KPI_GROUP_TITLE_MAX = 60;
 const INT32_MAX = 2147483647;
 
-export const UNREVIEWED_VALUE = 'unreviewed';
-export const NO_GROUP_VALUE = 'none';
+const UNREVIEWED_VALUE = 'unreviewed';
+const NO_GROUP_VALUE = 'none';
 
 // Backend: owner, platform_admin and the API-key session edit groups; branch_admin only reads them.
-export const KPI_GROUP_EDIT_ROLES = ['platform_admin', 'owner'];
+const KPI_GROUP_EDIT_ROLES = ['platform_admin', 'owner'];
 
 export function canEditKpiGroups({ role, hasApiKey = false, isDemo = false } = {}) {
   if (isDemo) return false;
@@ -21,12 +21,8 @@ export function sortedGroups(groups = []) {
   return [...groups].sort((a, b) => (a.sort_order - b.sort_order) || (a.id - b.id));
 }
 
-export function activeGroups(groups = []) {
-  return sortedGroups(groups).filter((group) => group.is_active);
-}
-
 // A row may only pick groups of its own tenant; a response without tenant ids (older API) offers all of them.
-export function groupsForRow(groups = [], row = {}) {
+function groupsForRow(groups = [], row = {}) {
   const tenant = row.portal_account_id;
   if (tenant === null || tenant === undefined) return groups;
   return groups.filter((group) => group.portal_account_id === null
@@ -117,7 +113,7 @@ export function validGroupFilter(filter, groups) {
 
 // ---- Drafts of unsaved input ------------------------------------------------------------------
 
-export const serviceRowKey = (row) => `${row.company_id}:${row.service_id}`;
+const serviceRowKey = (row) => `${row.company_id}:${row.service_id}`;
 
 const serviceSelection = (row) => ({ kpi_group_id: row.kpi_group_id ?? null, reviewed: row.reviewed !== false });
 

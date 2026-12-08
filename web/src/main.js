@@ -154,7 +154,7 @@ import {
   levelSelection,
   selectableLevelOptions,
 } from './staffLevels.js';
-import { idListParam, keepListed, selectedValues, setSelectedValues } from './multiSelect.js';
+import { bindMutualExclusion, idListParam, keepListed, selectedValues, setSelectedValues } from './multiSelect.js';
 import { isMultiBranchAdministrator, personalBranchSelection } from './personalScope.js';
 import { initReports } from './reports/index.js';
 import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
@@ -3277,20 +3277,11 @@ function renderLevelOptions(filter, staffItems) {
   filter.level.closest('.toolbar')?.classList.toggle('toolbar--level', options.length > 0);
 }
 
-function clearSelection(select) {
-  setSelectedValues(select, []);
-  customFilterDropdowns[select.id]?.refresh();
-}
-
 // People and levels exclude each other: the last choice wins and clears the other select.
 function bindStaffLevelExclusion(filter, load) {
-  filter.staff.addEventListener('change', () => {
-    if (selectedValues(filter.staff).length) clearSelection(filter.level);
-    load();
-  });
-  filter.level.addEventListener('change', () => {
-    if (selectedValues(filter.level).length) clearSelection(filter.staff);
-    load();
+  bindMutualExclusion(filter.staff, filter.level, {
+    refresh: (select) => customFilterDropdowns[select.id]?.refresh(),
+    load,
   });
 }
 

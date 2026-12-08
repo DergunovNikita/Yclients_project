@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,7 +66,7 @@ def _assign(row: Staff, **values) -> bool:
 
 def is_mirror_row(row: Staff) -> bool:
     """The portal's own synthetic row. Twin of `mirror_staff_clause`: change both together."""
-    return row.source_type == SOURCE_PORTAL or (row.portal_user_id is not None and row.external_id is None)
+    return row.source_type == SOURCE_PORTAL
 
 
 def _is_crm_row(row: Staff, portal_user_id: int) -> bool:
@@ -74,13 +74,8 @@ def _is_crm_row(row: Staff, portal_user_id: int) -> bool:
 
 
 def mirror_staff_clause():
-    """Rows the portal made: marked `source_type = 'portal'`, or linked to a user without a YClients `external_id`.
-
-    The second half is for the deploy window between migration `0062` and the restart of the API: code that predates
-    the marker still inserts its mirrors as `'yclients'` and never gives them an `external_id`, while every row of
-    YClients (the sync, adoption by `0033`, the demo seed) has one.
-    """
-    return or_(Staff.source_type == SOURCE_PORTAL, and_(Staff.portal_user_id.is_not(None), Staff.external_id.is_(None)))
+    """Rows the portal made, marked `source_type = 'portal'`."""
+    return Staff.source_type == SOURCE_PORTAL
 
 
 def yclients_staff_clause():

@@ -159,12 +159,8 @@ def ranking_table(
     rows_by_metric: dict[str, list[dict[str, Any]]],
     default_metric: str,
     options: list[tuple[str, str]],
-    *,
-    hide_when_empty: bool = False,
 ) -> dict[str, Any]:
-    payload = table(
-        table_id, title, columns, rows_by_metric.get(default_metric, []), hide_when_empty=hide_when_empty
-    )
+    payload = table(table_id, title, columns, rows_by_metric.get(default_metric, []), hide_when_empty=True)
     payload['ranking'] = {
         'default_metric': default_metric,
         'options': [{'key': key, 'label': label} for key, label in options],

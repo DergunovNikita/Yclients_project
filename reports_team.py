@@ -190,7 +190,6 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
             boards.get('extra_services_barber_rankings', {}),
             'pct',
             money_ranking_options,
-            hide_when_empty=True,
         ),
         ranking_table(
             'extra_services_admin',
@@ -199,7 +198,6 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
             boards.get('extra_services_admin_rankings', {}),
             'pct',
             [('qty', 'По количеству'), ('pct', 'По проценту')],
-            hide_when_empty=True,
         ),
         ranking_table(
             'cosmo_barber',
@@ -216,7 +214,6 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
             boards.get('cosmo_barber_rankings', {}),
             'sum',
             money_ranking_options,
-            hide_when_empty=True,
         ),
         ranking_table(
             'cosmo_admin',
@@ -232,7 +229,6 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
             boards.get('cosmo_admin_rankings', {}),
             'sum',
             [option for option in money_ranking_options if option[0] != 'pct'],
-            hide_when_empty=True,
         ),
         ranking_table(
             'opz_barber',
@@ -241,7 +237,6 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
             boards.get('opz_barber_rankings', {}),
             'pct',
             [('qty', 'По количеству'), ('pct', 'По проценту')],
-            hide_when_empty=True,
         ),
         ranking_table(
             'opz_admin',
@@ -250,7 +245,6 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
             boards.get('opz_admin_rankings', {}),
             'pct',
             [('qty', 'По количеству'), ('pct', 'По проценту')],
-            hide_when_empty=True,
         ),
         # Not hide_when_empty: manual review facts are often unfilled, so this
         # top anchors the report (and shows its empty state) even when all

@@ -1019,10 +1019,10 @@ def test_execute_sync_skips_credentials_without_assigned_companies(monkeypatch):
 
 
 def test_checkpoint_steps_fail_when_source_is_unavailable():
-    assert sync_records(FakeRecordsAPI(None), None, '1') is False
-    assert sync_financial_transactions(FakeFinancialTransactionsAPI(None), None, '1') is False
-    assert sync_goods_transactions(FakeGoodsTransactionsAPI(None), None, '1') is False
-    assert sync_comments(FakeCommentsAPI(None), None, '1') is False
+    assert sync_records(FakeRecordsAPI(None), None, '1', db_company_id=1) is False
+    assert sync_financial_transactions(FakeFinancialTransactionsAPI(None), None, '1', db_company_id=1) is False
+    assert sync_goods_transactions(FakeGoodsTransactionsAPI(None), None, '1', db_company_id=1) is False
+    assert sync_comments(FakeCommentsAPI(None), None, '1', db_company_id=1) is False
 
 
 def test_empty_appointment_and_goods_windows_persist_source_coverage():
@@ -1045,6 +1045,7 @@ def test_empty_appointment_and_goods_windows_persist_source_coverage():
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is True
         assert sync_goods_transactions(
             FakeGoodsTransactionsAPI([]),
@@ -1052,6 +1053,7 @@ def test_empty_appointment_and_goods_windows_persist_source_coverage():
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is True
 
         appointment_state = db.get(
@@ -1112,8 +1114,8 @@ def test_sync_clients_scopes_external_id_by_internal_company():
             'phone': '+100',
             'visits_count': 1,
         }]
-        assert sync_clients(FakeClientsAPI(payload), db, '1') is True
-        assert sync_clients(FakeClientsAPI(payload), db, '2') is True
+        assert sync_clients(FakeClientsAPI(payload), db, '1', db_company_id=1) is True
+        assert sync_clients(FakeClientsAPI(payload), db, '2', db_company_id=2) is True
 
         rows = db.query(Client).order_by(Client.company_id).all()
         assert [(row.company_id, row.source_type, row.external_id) for row in rows] == [
@@ -1130,7 +1132,7 @@ def test_sync_clients_survives_a_client_repeated_in_the_listing():
         db.commit()
 
         payload = [{'id': 42, 'name': 'First'}, {'id': 7, 'name': 'Other'}, {'id': 42, 'name': 'Second'}]
-        assert sync_clients(FakeClientsAPI(payload), db, '1') is True
+        assert sync_clients(FakeClientsAPI(payload), db, '1', db_company_id=1) is True
 
         rows = {row.external_id: row.name for row in db.query(Client).all()}
         assert rows == {42: 'Second', 7: 'Other'}
@@ -1183,8 +1185,8 @@ def test_sync_staff_scopes_external_id_by_internal_company():
         db.commit()
 
         payload = [{'id': 7, 'name': 'Shared external staff', 'fired': 0}]
-        assert sync_staff(FakeYClientsAPI(payload), db, '1') is True
-        assert sync_staff(FakeYClientsAPI(payload), db, '2') is True
+        assert sync_staff(FakeYClientsAPI(payload), db, '1', db_company_id=1) is True
+        assert sync_staff(FakeYClientsAPI(payload), db, '2', db_company_id=2) is True
 
         rows = db.query(Staff).order_by(Staff.company_id).all()
         assert [(row.company_id, row.source_type, row.external_id) for row in rows] == [
@@ -1221,7 +1223,7 @@ def test_sync_records_uses_internal_client_and_appointment_keys():
             'services': [{'id': 10, 'title': 'Cut', 'cost': 1000.0}],
         }]
 
-        assert sync_records(FakeRecordsAPI(records), db, '1') is True
+        assert sync_records(FakeRecordsAPI(records), db, '1', db_company_id=1) is True
 
         client = db.query(Client).filter(Client.company_id == 1, Client.external_id == 42).one()
         appointment = db.query(Appointment).filter(Appointment.company_id == 1, Appointment.external_id == 500).one()
@@ -1261,7 +1263,7 @@ def test_sync_records_does_not_use_cross_tenant_staff_fallback():
             'services': [{'id': 10, 'title': 'Cut', 'cost': 1000.0}],
         }]
 
-        assert sync_records(FakeRecordsAPI(records), db, '1') is True
+        assert sync_records(FakeRecordsAPI(records), db, '1', db_company_id=1) is True
 
         appointment = db.query(Appointment).filter(Appointment.company_id == 1, Appointment.external_id == 500).one()
         assert appointment.staff_id is None
@@ -1328,7 +1330,7 @@ def test_sync_financial_transactions_persists_expense_article_and_source_coverag
             'account': {'id': 1},
         }])
         assert sync_financial_transactions(
-            api, db, '1', start_date='2025-01-01', end_date='2025-01-31'
+            api, db, '1', start_date='2025-01-01', end_date='2025-01-31', db_company_id=1
         ) is True
 
         transaction = db.get(FinancialTransaction, 10)
@@ -1376,7 +1378,7 @@ def test_sync_financial_transactions_coerces_blank_numeric_fields():
             'sold_item_id': '',
         }])
         assert sync_financial_transactions(
-            api, db, '1', start_date='2018-01-01', end_date='2018-12-31'
+            api, db, '1', start_date='2018-01-01', end_date='2018-12-31', db_company_id=1
         ) is True
 
         transaction = db.get(FinancialTransaction, 63998288)
@@ -1615,6 +1617,7 @@ def test_failed_reload_rolls_back_its_own_purge(monkeypatch):
             start_date='2025-01-01',
             end_date='2025-01-31',
             full_refresh=True,
+            db_company_id=1,
         ) is False
 
         surviving = db.query(FinancialTransaction).all()
@@ -1653,6 +1656,7 @@ def test_sync_financial_transactions_accepts_ids_past_int4(tmp_path):
             '1',
             start_date='2026-08-01',
             end_date='2026-08-31',
+            db_company_id=1,
         ) is True
 
         saved = db.query(FinancialTransaction).one()
@@ -1685,6 +1689,7 @@ def test_sync_records_tolerates_a_record_repeated_across_pages():
             start_date='2019-01-01',
             end_date='2019-12-31',
             full_refresh=True,
+            db_company_id=1,
         ) is True
 
         saved = db.query(Appointment).all()
@@ -1713,6 +1718,7 @@ def test_sync_comments_tolerates_a_comment_repeated_across_pages():
             start_date='2026-07-01',
             end_date='2026-07-31',
             full_refresh=True,
+            db_company_id=1,
         ) is True
 
         saved = db.query(Comment).all()
@@ -1808,6 +1814,7 @@ def test_full_refresh_purge_invalidates_coverage_until_each_source_succeeds():
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is True
         assert sync_financial_transactions(
             FakeFinancialTransactionsAPI(None),
@@ -1815,6 +1822,7 @@ def test_full_refresh_purge_invalidates_coverage_until_each_source_succeeds():
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is False
 
         appointment_state = db.get(
@@ -1863,6 +1871,7 @@ def test_sync_staff_schedules_uses_internal_staff_id_for_tenant_scoped_staff():
             '1',
             start_date='2025-01-10',
             end_date='2025-01-10',
+            db_company_id=1,
         ) is True
 
         schedule = db.query(StaffSchedule).one()
@@ -1906,6 +1915,7 @@ def test_sync_staff_schedules_deduplicates_slots_and_keeps_past_days_on_empty_an
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is True
         assert db.query(StaffSchedule).count() == 1
 
@@ -1915,6 +1925,7 @@ def test_sync_staff_schedules_deduplicates_slots_and_keeps_past_days_on_empty_an
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is True
         assert db.query(StaffSchedule).count() == 1
         coverage = db.get(
@@ -1951,6 +1962,7 @@ def test_sync_staff_schedules_empty_answer_clears_only_days_from_branch_today():
             '1',
             start_date=(today - timedelta(days=5)).isoformat(),
             end_date=(today + timedelta(days=5)).isoformat(),
+            db_company_id=1,
         ) is True
         assert [row.date for row in db.query(StaffSchedule).order_by(StaffSchedule.date)] == days[:1]
 
@@ -1960,6 +1972,7 @@ def test_sync_staff_schedules_empty_answer_clears_only_days_from_branch_today():
             '1',
             start_date=(today - timedelta(days=5)).isoformat(),
             end_date=(today + timedelta(days=5)).isoformat(),
+            db_company_id=1,
         ) is True
         # A non-empty answer is an authoritative statement about the whole window.
         assert db.query(StaffSchedule).count() == 0
@@ -1995,6 +2008,7 @@ def test_sync_staff_schedules_preserves_data_when_source_is_unavailable():
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is False
         assert db.query(StaffSchedule).count() == 1
         assert db.query(SyncSourceState).count() == 0
@@ -2108,6 +2122,7 @@ def test_sync_staff_schedules_rejects_unusable_snapshot_before_replacement(paylo
             '1',
             start_date='2025-01-01',
             end_date='2025-01-31',
+            db_company_id=1,
         ) is False
 
         schedule = db.query(StaffSchedule).one()
@@ -2141,7 +2156,7 @@ def test_sync_staff_marks_missing_staff_as_fired():
             },
         ])
 
-        assert sync_staff(api, db, '1') is True
+        assert sync_staff(api, db, '1', db_company_id=1) is True
 
         active = db.get(Staff, 1)
         stale = db.get(Staff, 2)
@@ -2170,7 +2185,7 @@ def test_sync_staff_fires_only_crm_rows_and_leaves_mirror_rows_that_share_their_
 
         api = FakeYClientsAPI([{'id': 1, 'name': 'Listed', 'fired': 0}])
 
-        assert sync_staff(api, db, '1') is True
+        assert sync_staff(api, db, '1', db_company_id=1) is True
 
         assert db.get(Staff, 1).fired == 0
         assert db.get(Staff, 5).fired == 1
@@ -2199,29 +2214,11 @@ def test_sync_staff_owns_the_fired_flag_of_a_row_linked_to_an_account_under_any_
             {'id': 3, 'name': 'Kept Renamed', 'fired': 0},
         ])
 
-        assert sync_staff(api, db, '1') is True
+        assert sync_staff(api, db, '1', db_company_id=1) is True
 
         assert db.get(Staff, 2).fired == 1
         kept = db.get(Staff, 3)
         assert (kept.fired, kept.name, kept.portal_user_id) == (0, 'Kept Renamed', 42)
-        assert db.get(Staff, 900).fired == 0
-
-
-def test_sync_staff_leaves_a_mirror_made_by_code_that_predates_the_portal_marker():
-    """Between the migration and the restart the old API still inserts mirrors as 'yclients' without external_id."""
-    with sqlite_session_with_system(
-        [Group.__table__, Company.__table__, Staff.__table__, StaffPositionMonth.__table__]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.add_all([
-            Staff(id=1, external_id=1, source_type='yclients', name='Listed', company_id=1, fired=0),
-            Staff(id=900, name='Old mirror', position='admin', company_id=1, fired=0, portal_user_id=43),
-        ])
-        db.commit()
-
-        assert sync_staff(FakeYClientsAPI([{'id': 1, 'name': 'Listed', 'fired': 0}]), db, '1') is True
-
         assert db.get(Staff, 900).fired == 0
 
 
@@ -2235,7 +2232,8 @@ def test_sync_staff_does_not_adopt_a_portal_mirror_whose_id_equals_an_employees(
                      source_type='portal'))
         db.commit()
 
-        assert sync_staff(FakeYClientsAPI([{'id': 77, 'name': 'Employee', 'fired': 0}]), db, '1') is True
+        api = FakeYClientsAPI([{'id': 77, 'name': 'Employee', 'fired': 0}])
+        assert sync_staff(api, db, '1', db_company_id=1) is True
 
         mirror = db.get(Staff, 77)
         assert (mirror.name, mirror.source_type, mirror.external_id, mirror.portal_user_id) == (
@@ -2262,7 +2260,7 @@ def test_sync_staff_ignores_invalid_staff_email():
             },
         ])
 
-        assert sync_staff(api, db, '1') is True
+        assert sync_staff(api, db, '1', db_company_id=1) is True
         assert db.get(Staff, 1).email is None
 
 
@@ -2287,8 +2285,8 @@ def test_sync_services_writes_shared_ids_to_branch_scoped_catalog():
             'category': {'id': 100, 'title': 'Уход'},
         }]
 
-        assert sync_services(FakeServicesAPI(service_payload), db, '1') is True
-        assert sync_services(FakeServicesAPI(service_payload), db, '2') is True
+        assert sync_services(FakeServicesAPI(service_payload), db, '1', db_company_id=1) is True
+        assert sync_services(FakeServicesAPI(service_payload), db, '2', db_company_id=2) is True
 
         rows = (
             db.query(ServiceCatalog)
@@ -2324,7 +2322,7 @@ def test_sync_services_fills_category_from_category_filtered_services():
             [{'id': 10, 'title': 'Воск', 'price_min': 500.0, 'duration': 900}],
             services_by_category={100: [{'id': 10, 'title': 'Воск'}]},
         )
-        assert sync_services(api, db, '1') is True
+        assert sync_services(api, db, '1', db_company_id=1) is True
 
         row = db.get(ServiceCatalog, {'company_id': 1, 'service_id': 10})
         assert row.category_id == 100
@@ -2366,8 +2364,9 @@ def test_sync_services_preserves_catalog_when_snapshot_is_incomplete():
             ),
             db,
             '1',
+            db_company_id=1,
         ) is False
-        assert sync_services(FakeServicesAPI([{'title': 'Missing id'}]), db, '1') is False
+        assert sync_services(FakeServicesAPI([{'title': 'Missing id'}]), db, '1', db_company_id=1) is False
 
         catalog = db.get(ServiceCatalog, {'company_id': 1, 'service_id': 10})
         assert catalog.is_active is True
@@ -2410,6 +2409,7 @@ def test_sync_services_marks_only_current_yclients_catalog_rows_active():
             }]),
             db,
             '1',
+            db_company_id=1,
         ) is True
 
         current = db.get(ServiceCatalog, {'company_id': 1, 'service_id': 10})
@@ -2418,11 +2418,11 @@ def test_sync_services_marks_only_current_yclients_catalog_rows_active():
         assert current.is_active is True
         assert archived.is_active is False
 
-        assert sync_services(FakeServicesAPI(None), db, '1') is False
+        assert sync_services(FakeServicesAPI(None), db, '1', db_company_id=1) is False
         db.refresh(current)
         assert current.is_active is True
 
-        assert sync_services(FakeServicesAPI([]), db, '1') is True
+        assert sync_services(FakeServicesAPI([]), db, '1', db_company_id=1) is True
         db.refresh(current)
         assert current.is_active is False
         assert archived.is_active is False
@@ -2453,7 +2453,7 @@ def test_sync_goods_transactions_preserves_embedded_titles():
             'create_date': '2026-01-02T10:00:00+0300',
         }]
 
-        assert sync_goods_transactions(FakeGoodsTransactionsAPI(txns), db, '1') is True
+        assert sync_goods_transactions(FakeGoodsTransactionsAPI(txns), db, '1', db_company_id=1) is True
 
         row = db.get(GoodTransaction, 100)
         assert row.good_id == 200

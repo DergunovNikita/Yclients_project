@@ -2,6 +2,7 @@
 // importable by node tests, and `mountSortHeaders`, which wires `<th data-sort="key">` cells to it.
 // A page gives each column a `value(row)`; a value of null, undefined or '' is "empty" and sorts last in both
 // directions, numbers compare as numbers, anything else through the collator the page passes in.
+import { safeLocalStorage } from './storage.js';
 
 const DIRECTIONS = ['asc', 'desc'];
 
@@ -72,20 +73,12 @@ export function writeSort(storage, storageKey, sort) {
   }
 }
 
-function localStore() {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Turns every `th[data-sort]` of `table` into a button with `aria-sort` and an arrow (tableSort.css), keeps the choice
  * in localStorage under `storageKey` and calls `onChange` after a click.
  * @returns {{apply: (rows: object[]) => object[], current: () => ({key: string, dir: string} | null)}}
  */
-export function mountSortHeaders(table, { storageKey, columns, collator, onChange, tie, storage = localStore() }) {
+export function mountSortHeaders(table, { storageKey, columns, collator, onChange, tie, storage = safeLocalStorage() }) {
   let sort = readSort(storage, storageKey, columns);
   const headers = [...table.querySelectorAll('th[data-sort]')];
 

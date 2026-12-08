@@ -3,7 +3,7 @@
 // not support it at all. The input stays in the DOM as the single source of truth — everything reads and writes its
 // `.value` and listens for `change` — and a trigger button plus a popover become the visible control.
 import { getLocale, t } from './i18n.js';
-import { branchToday, monthValue } from './period.js';
+import { branchToday, formatMonthValue, monthValue } from './period.js';
 
 const MONTH_PATTERN = /^(\d{4})-(\d{2})$/;
 
@@ -13,10 +13,6 @@ export function parseMonthValue(value) {
   if (!match) return null;
   const month = Number(match[2]);
   return month >= 1 && month <= 12 ? { year: Number(match[1]), month } : null;
-}
-
-export function formatMonthValue(year, month) {
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
 }
 
 // Months as one running number, so «next month» and «a year later» need no year-boundary code.
