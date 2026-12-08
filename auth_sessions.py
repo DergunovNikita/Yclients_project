@@ -11,8 +11,9 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException, Request, Response, status
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
-from auth_service import hash_token
+from auth_service import TOKEN_PURPOSE_RESET, hash_token, invalidate_email_tokens
 from clock import utcnow
 from config import (
     AUTH_COOKIE_DOMAIN,
@@ -27,7 +28,7 @@ from config import (
     AUTH_SESSION_MAX_AGE_DAYS,
     PROXY_SHARED_SECRET,
 )
-from models import PortalRefreshToken, PortalUser
+from models import PortalEmailToken, PortalRefreshToken, PortalUser
 from sync_security import secure_equals
 
 ACCESS_COOKIE_NAME = 'portal_access'
@@ -336,6 +337,35 @@ async def _load_rotatable_refresh(
 def bump_user_token_version(user: PortalUser) -> None:
     """Invalidate every live access token for the user without touching DB rows."""
     user.token_version = (user.token_version or 0) + 1
+
+
+def apply_new_password(user: PortalUser, password_hash: str) -> None:
+    """Set the hash and end every access token; callers must also drop refresh tokens and reset links."""
+    user.password_hash = password_hash
+    user.password_changed_at = utcnow()
+    bump_user_token_version(user)
+
+
+async def replace_password(db: AsyncSession, user: PortalUser, password_hash: str) -> None:
+    """Replace the password and end every session and outstanding reset link; the caller commits."""
+    apply_new_password(user, password_hash)
+    await revoke_user_sessions(db, user.id)
+    await invalidate_email_tokens(db, user.id, TOKEN_PURPOSE_RESET)
+
+
+def replace_password_sync(db: Session, user: PortalUser, password_hash: str) -> None:
+    """`replace_password` for the CLI scripts, which run on a sync session; the caller commits."""
+    apply_new_password(user, password_hash)
+    db.execute(delete(PortalRefreshToken).where(PortalRefreshToken.user_id == user.id))
+    db.execute(
+        update(PortalEmailToken)
+        .where(
+            PortalEmailToken.user_id == user.id,
+            PortalEmailToken.purpose == TOKEN_PURPOSE_RESET,
+            PortalEmailToken.used_at.is_(None),
+        )
+        .values(used_at=utcnow())
+    )
 
 
 # ---------- cookie helpers ----------

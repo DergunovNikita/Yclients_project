@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 import subprocess
+from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -17,7 +18,8 @@ import api
 import auth_service
 import create_portal_admin
 import database
-from models import Base, PortalAccount, PortalUser
+from clock import utcnow
+from models import Base, PortalAccount, PortalEmailToken, PortalRefreshToken, PortalUser
 
 
 
@@ -135,7 +137,15 @@ def admin_db(monkeypatch):
     engine = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread': False})
     with engine.begin() as conn:
         conn.execute(text("ATTACH DATABASE ':memory:' AS system"))
-    Base.metadata.create_all(engine, tables=[PortalAccount.__table__, PortalUser.__table__])
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            PortalAccount.__table__,
+            PortalUser.__table__,
+            PortalRefreshToken.__table__,
+            PortalEmailToken.__table__,
+        ],
+    )
     factory = sessionmaker(engine, expire_on_commit=False)
 
     class FakeDatabase:
@@ -208,6 +218,60 @@ def test_reset_password_flag_restores_the_old_overwrite(monkeypatch, admin_db):
     user = load_admin(admin_db, 'admin@example.com')
     assert auth_service.verify_password('forced-password-2', user.password_hash)
     assert user.is_active is True
+
+
+def _seed_a_live_session_and_reset_link(admin_db, user_id):
+    with admin_db() as db:
+        db.add(
+            PortalRefreshToken(
+                user_id=user_id,
+                token_hash=auth_service.hash_token('live-refresh'),
+                expires_at=utcnow() + timedelta(days=1),
+                created_at=utcnow(),
+            )
+        )
+        db.add(
+            PortalEmailToken(
+                user_id=user_id,
+                token_hash=auth_service.hash_token('live-reset'),
+                purpose=auth_service.TOKEN_PURPOSE_RESET,
+                expires_at=utcnow() + timedelta(hours=2),
+                created_at=utcnow(),
+            )
+        )
+        db.commit()
+
+
+def test_reset_password_flag_ends_the_users_sessions_and_reset_links(monkeypatch, admin_db):
+    monkeypatch.setenv('PORTAL_ADMIN_PASSWORD', 'first-password-1')
+    run_bootstrap(monkeypatch, '--email', 'admin@example.com')
+    user = load_admin(admin_db, 'admin@example.com')
+    _seed_a_live_session_and_reset_link(admin_db, user.id)
+
+    run_bootstrap(monkeypatch, '--email', 'admin@example.com', '--password', 'forced-password-2', '--reset-password')
+
+    after = load_admin(admin_db, 'admin@example.com')
+    assert after.token_version > (user.token_version or 0)
+    assert after.password_changed_at is not None
+    with admin_db() as db:
+        assert db.execute(select(PortalRefreshToken)).first() is None
+        assert db.execute(select(PortalEmailToken).where(PortalEmailToken.used_at.is_(None))).first() is None
+
+
+def test_bootstrap_of_an_existing_user_keeps_their_sessions(monkeypatch, admin_db):
+    monkeypatch.setenv('PORTAL_ADMIN_PASSWORD', 'first-password-1')
+    run_bootstrap(monkeypatch, '--email', 'admin@example.com')
+    before = load_admin(admin_db, 'admin@example.com')
+    _seed_a_live_session_and_reset_link(admin_db, before.id)
+
+    run_bootstrap(monkeypatch, '--email', 'admin@example.com')
+
+    after = load_admin(admin_db, 'admin@example.com')
+    assert after.token_version == before.token_version
+    assert after.password_changed_at is None
+    with admin_db() as db:
+        assert db.execute(select(PortalRefreshToken)).first() is not None
+        assert db.execute(select(PortalEmailToken).where(PortalEmailToken.used_at.is_(None))).first() is not None
 
 
 def test_bootstrap_without_a_password_is_a_usage_error(monkeypatch, admin_db):

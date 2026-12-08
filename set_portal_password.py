@@ -9,15 +9,14 @@ from __future__ import annotations
 
 import argparse
 import getpass
-from clock import utcnow
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from auth_service import PASSWORD_MAX_BYTES, PORTAL_PASSWORD_MIN_LENGTH, hash_password, normalize_email
-from auth_sessions import bump_user_token_version
+from auth_sessions import replace_password_sync
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from database import init_database
-from models import PortalRefreshToken, PortalUser
+from models import PortalUser
 
 
 def parse_args() -> argparse.Namespace:
@@ -49,10 +48,7 @@ def main() -> int:
             print(f'Portal user not found: {email}')
             return 1
 
-        user.password_hash = hash_password(password)
-        user.password_changed_at = utcnow()
-        bump_user_token_version(user)
-        db.execute(delete(PortalRefreshToken).where(PortalRefreshToken.user_id == user.id))
+        replace_password_sync(db, user, hash_password(password))
         db.commit()
         print(f'Password updated for user id={user.id} email={email}')
         return 0

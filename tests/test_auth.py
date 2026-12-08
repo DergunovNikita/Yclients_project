@@ -18,7 +18,7 @@ import api
 import auth_routes
 import auth_sessions
 from api import app
-from auth_sessions import ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME
+from auth_sessions import ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME, replace_password
 from auth_service import TOKEN_PURPOSE_RESET, create_access_token, create_email_token, hash_password
 from conftest import issue_access_token
 from helpers import cached_password_hash
@@ -4510,6 +4510,215 @@ async def test_invite_link_outlives_a_reset_link(auth_db, monkeypatch):
     assert str(auth_service.INVITE_TTL_HOURS) in bodies[-1]
 
 
+@pytest.mark.asyncio
+async def test_change_password_is_rate_limited(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_routes.AUTH_RATE_LIMIT_MAX_REQUESTS', 2)
+    monkeypatch.setattr('auth_routes.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 10)
+    monkeypatch.setattr('auth_routes.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
+    auth_routes._auth_rate_limit_hits.clear()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async def override_db():
+        yield auth_db
+
+    app.dependency_overrides[api.get_async_db] = override_db
+
+    async def attempt(ip: str):
+        transport = ASGITransport(app=app, client=(ip, 12345))
+        async with AsyncClient(transport=transport, base_url='http://test') as client:
+            return await client.post(
+                '/auth/change-password',
+                headers=headers,
+                json={'current_password': 'not-the-password', 'new_password': 'Changed12345!'},
+            )
+
+    first = await attempt('203.0.113.20')
+    second = await attempt('203.0.113.20')
+    limited = await attempt('203.0.113.20')
+    other_ip = await attempt('203.0.113.21')
+    app.dependency_overrides.clear()
+    auth_routes._auth_rate_limit_hits.clear()
+
+    assert first.status_code == 400
+    assert second.status_code == 400
+    assert limited.status_code == 429
+    assert limited.headers['retry-after']
+    assert other_ip.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_replace_password_makes_old_refresh_token_unusable(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    async with _Api(auth_db) as client:
+        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+        assert login.status_code == 200
+        assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+
+        user = (await auth_db.execute(select(PortalUser).where(PortalUser.id == 1))).scalar_one()
+        version_before = user.token_version or 0
+        await replace_password(auth_db, user, hash_password('Replaced12345!'))
+        await auth_db.commit()
+
+        refreshed = await client.post(
+            '/auth/refresh', headers={'X-CSRF-Token': client.cookies.get(AUTH_CSRF_COOKIE_NAME)}
+        )
+
+    assert user.token_version > version_before
+    assert user.password_changed_at is not None
+    assert refreshed.status_code == 401
+
+
+# ---------- admin account actions leave an audit trail ----------
+
+async def _audit_events(auth_db, action):
+    auth_db.expire_all()
+    return (await auth_db.execute(select(PortalAuditEvent).where(PortalAuditEvent.action == action))).scalars().all()
+
+
+def _add_staff(auth_db, staff_id, email=None):
+    auth_db.add(
+        Staff(id=staff_id, name=f'Worker {staff_id}', email=email, position='master', company_id=1, fired=0,
+              bookable=True)
+    )
+
+
+def _add_invitable_user(auth_db, user_id):
+    auth_db.add(
+        PortalUser(
+            id=user_id,
+            portal_account_id=1,
+            email=f'invite{user_id}@example.com',
+            password_hash=hash_password('Invite12345!'),
+            full_name='Invite',
+            role='barber',
+            is_active=True,
+            email_verified_at=utcnow(),
+            created_at=utcnow(),
+        )
+    )
+    auth_db.add(PortalUserBranch(user_id=user_id, company_id=1))
+
+
+@pytest.mark.asyncio
+async def test_create_staff_account_writes_an_audit_event_without_the_email(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    _add_staff(auth_db, 9101)
+    await auth_db.commit()
+    owner = (await auth_db.execute(select(PortalUser).where(PortalUser.id == 1))).scalar_one()
+    tenant_id = owner.portal_account_id
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        created = await client.post(
+            '/auth/admin/staff/9101/create-account',
+            headers=headers,
+            json={'role': 'barber', 'email': 'audited.worker@example.com', 'company_ids': [1]},
+        )
+
+    assert created.status_code == 200, created.text
+    user_id = created.json()['data']['user_id']
+    (event,) = await _audit_events(auth_db, 'portal_user.created')
+    assert event.actor_user_id == 1
+    assert event.portal_account_id == tenant_id
+    assert event.target_type == 'portal_user'
+    assert event.target_id == str(user_id)
+    assert event.metadata_json == {'role': 'barber', 'company_ids': [1], 'staff_id': 9101}
+    assert 'audited.worker@example.com' not in json.dumps(event.metadata_json)
+
+
+@pytest.mark.asyncio
+async def test_refused_create_account_writes_no_audit_event(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    _add_staff(auth_db, 9102)
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        wrong_role = await client.post(
+            '/auth/admin/staff/9102/create-account',
+            headers=headers,
+            json={'role': 'manager', 'email': 'wrong.role@example.com'},
+        )
+        taken = await client.post(
+            '/auth/admin/staff/9102/create-account',
+            headers=headers,
+            json={'role': 'barber', 'email': 'admin@example.com'},
+        )
+
+    assert wrong_role.status_code == 400
+    assert taken.status_code == 409
+    assert await _audit_events(auth_db, 'portal_user.created') == []
+
+
+@pytest.mark.asyncio
+async def test_bulk_provision_writes_one_event_per_created_account(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    _add_staff(auth_db, 9111, 'bulk.one@example.com')
+    _add_staff(auth_db, 9112, 'bulk.two@example.com')
+    _add_staff(auth_db, 9113)
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        response = await client.post('/auth/admin/provision-accounts', headers=headers)
+
+    assert response.status_code == 200, response.text
+    data = response.json()['data']
+    assert data['created_count'] == 2
+    assert any('9113' in error for error in data['errors'])
+    events = await _audit_events(auth_db, 'portal_user.created')
+    assert {event.target_id for event in events} == {str(item['user_id']) for item in data['created']}
+    assert all(event.metadata_json['bulk'] is True and event.actor_user_id == 1 for event in events)
+    assert all('@' not in json.dumps(event.metadata_json) for event in events)
+
+    async with _Api(auth_db) as client:
+        again = await client.post('/auth/admin/provision-accounts', headers=headers)
+    assert again.json()['data']['created_count'] == 0
+    assert len(await _audit_events(auth_db, 'portal_user.created')) == 2
+
+
+@pytest.mark.asyncio
+async def test_distribute_credentials_audits_each_sent_invite(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    for user_id in (21, 22):
+        _add_invitable_user(auth_db, user_id)
+    await auth_db.commit()
+    monkeypatch.setattr('auth_service.send_auth_email', lambda *args, **kwargs: None)
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        response = await client.post('/auth/admin/distribute-credentials', headers=headers, json={'user_ids': [21, 22]})
+
+    assert response.status_code == 200, response.text
+    events = await _audit_events(auth_db, 'portal_user.invite_sent')
+    assert {event.target_id for event in events} == {'21', '22'}
+    assert all(event.actor_user_id == 1 and event.metadata_json == {'role': 'barber'} for event in events)
+
+
+@pytest.mark.asyncio
+async def test_distribute_credentials_failed_send_leaves_no_audit_event_or_token(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    for user_id in (23, 24):
+        _add_invitable_user(auth_db, user_id)
+    await auth_db.commit()
+
+    def _smtp_down_for_the_first(to_email, *args, **kwargs):
+        if to_email == 'invite23@example.com':
+            raise OSError('smtp unavailable')
+
+    monkeypatch.setattr('auth_service.send_auth_email', _smtp_down_for_the_first)
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        response = await client.post('/auth/admin/distribute-credentials', headers=headers, json={'user_ids': [23, 24]})
+
+    assert response.status_code == 200, response.text
+    assert [error['user_id'] for error in response.json()['data']['errors']] == [23]
+    assert [event.target_id for event in await _audit_events(auth_db, 'portal_user.invite_sent')] == ['24']
+    token_owners = (await auth_db.execute(select(PortalEmailToken.user_id))).scalars().all()
+    assert token_owners == [24]
+
+
 # ---------- AUTH-19: the password CLI signs the user out everywhere ----------
 
 def test_set_portal_password_script_revokes_sessions(monkeypatch):
@@ -4525,6 +4734,7 @@ def test_set_portal_password_script_revokes_sessions(monkeypatch):
         conn.execute(text("ATTACH DATABASE ':memory:' AS system"))
         PortalUser.__table__.create(conn)
         PortalRefreshToken.__table__.create(conn)
+        PortalEmailToken.__table__.create(conn)
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory() as session:
         session.add(
@@ -4544,6 +4754,15 @@ def test_set_portal_password_script_revokes_sessions(monkeypatch):
                 user_id=1,
                 token_hash='h' * 64,
                 expires_at=utcnow() + timedelta(days=1),
+                created_at=utcnow(),
+            )
+        )
+        session.add(
+            PortalEmailToken(
+                user_id=1,
+                token_hash='r' * 64,
+                purpose='reset',
+                expires_at=utcnow() + timedelta(hours=2),
                 created_at=utcnow(),
             )
         )
@@ -4567,6 +4786,7 @@ def test_set_portal_password_script_revokes_sessions(monkeypatch):
         assert user.token_version == 5
         assert user.password_changed_at is not None
         assert session.scalar(select(func.count()).select_from(PortalRefreshToken)) == 0
+        assert session.scalar(select(PortalEmailToken).where(PortalEmailToken.used_at.is_(None))) is None
     from auth_service import verify_password
 
     assert verify_password('NewPassword123!', user.password_hash)

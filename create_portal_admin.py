@@ -13,6 +13,7 @@ from clock import utcnow
 from sqlalchemy import select
 
 from auth_service import PASSWORD_MAX_BYTES, hash_password, normalize_email
+from auth_sessions import replace_password_sync
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from database import init_database
 from models import PortalUser
@@ -71,7 +72,7 @@ def main() -> int:
         elif not args.reset_password:
             print(f'platform_admin user id={user.id} exists, skipped')
         else:
-            user.password_hash = hash_password(args.password)
+            replace_password_sync(db, user, hash_password(args.password))
             user.role = 'platform_admin'
             user.portal_account_id = None
             user.is_active = True

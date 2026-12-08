@@ -66,6 +66,7 @@ from auth_sessions import (
     list_user_sessions,
     revoke_refresh,
     revoke_session_by_id,
+    replace_password,
     revoke_user_sessions,
     rotate_session,
     set_auth_cookies,
@@ -120,6 +121,7 @@ AUTH_RATE_LIMIT_ROUTES = {
     'register': '/auth/register',
     'forgot_password': '/auth/forgot-password',
     'reset_password': '/auth/reset-password',
+    'change_password': '/auth/change-password',
 }
 
 
@@ -702,31 +704,25 @@ async def reset_password(
     user = await consume_email_token(db, body.token, TOKEN_PURPOSE_RESET)
     if user is None:
         raise HTTPException(status_code=400, detail='Invalid or expired token')
-    user.password_hash = await asyncio.to_thread(hash_password, body.password)
-    user.password_changed_at = utcnow()
-    bump_user_token_version(user)
-    await revoke_user_sessions(db, user.id)
-    await invalidate_email_tokens(db, user.id, TOKEN_PURPOSE_RESET)
+    await replace_password(db, user, await asyncio.to_thread(hash_password, body.password))
     await db.commit()
     return {'success': True, 'message': 'Пароль обновлён. Теперь можно войти в кабинет.'}
 
 
 @router.post('/change-password', dependencies=[Depends(forbid_demo)])
 async def change_password(
+    request: Request,
     body: ChangePasswordRequest,
     user: PortalUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_async_db),
 ):
+    enforce_auth_rate_limit(request, AUTH_RATE_LIMIT_ROUTES['change_password'], user.email)
     if not await asyncio.to_thread(verify_password, body.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail='Current password is incorrect')
     if body.current_password == body.new_password:
         raise HTTPException(status_code=400, detail='New password must differ from the current password')
 
-    user.password_hash = await asyncio.to_thread(hash_password, body.new_password)
-    user.password_changed_at = utcnow()
-    bump_user_token_version(user)
-    await revoke_user_sessions(db, user.id)
-    await invalidate_email_tokens(db, user.id, TOKEN_PURPOSE_RESET)
+    await replace_password(db, user, await asyncio.to_thread(hash_password, body.new_password))
     await db.commit()
     return {'success': True, 'message': 'Пароль успешно изменён. Войдите снова.'}
 
@@ -1298,6 +1294,24 @@ def _provisioned_payload(account) -> dict:
     }
 
 
+async def _audit_staff_account_created(
+    db: AsyncSession, actor: PortalUser, portal_account_id: int | None, account, company_ids: list[int], *,
+    bulk: bool = False,
+) -> None:
+    metadata = {'role': account.role, 'company_ids': company_ids, 'staff_id': account.staff_id}
+    if bulk:
+        metadata['bulk'] = True
+    await log_portal_audit(
+        db,
+        actor_user_id=actor.id,
+        portal_account_id=portal_account_id,
+        action='portal_user.created',
+        target_type='portal_user',
+        target_id=account.user_id,
+        metadata=metadata,
+    )
+
+
 @router.post('/admin/provision-accounts', dependencies=[Depends(forbid_demo)])
 async def admin_provision_accounts(
     x_portal_account_id: Int32Id | None = Header(default=None),
@@ -1308,8 +1322,10 @@ async def admin_provision_accounts(
         # Accounts made in bulk get no password: the invite mail is the only way in, and here it reaches nobody.
         raise HTTPException(status_code=400, detail='Bulk account creation needs e-mail delivery')
     actor_branch_ids = await _active_admin_branch_ids(db, actor, x_portal_account_id)
-    allowed = actor_branch_ids
-    created, errors = await provision_all_unlinked_staff(db, allowed)
+    created, errors = await provision_all_unlinked_staff(db, actor_branch_ids)
+    portal_account_id = await _active_admin_portal_account_id(db, actor, x_portal_account_id)
+    for account in created:
+        await _audit_staff_account_created(db, actor, portal_account_id, account, [account.company_id], bulk=True)
     await db.commit()
     return {
         'success': True,
@@ -1345,9 +1361,8 @@ async def admin_create_staff_account(
         # The account's only live staff row is in this branch: outside its scope every widget says "unknown staff_id".
         raise HTTPException(status_code=400, detail="company_ids must include the staff member's branch")
     validate_company_ids_for_role(actor.role, actor_branch_ids, role, company_ids)
-    await _validate_company_ids_in_tenant(
-        db, await _active_admin_portal_account_id(db, actor, x_portal_account_id), company_ids
-    )
+    portal_account_id = await _active_admin_portal_account_id(db, actor, x_portal_account_id)
+    await _validate_company_ids_in_tenant(db, portal_account_id, company_ids)
 
     try:
         async with _unique_conflict(db, 'The account could not be created: the e-mail or the staff member was taken'):
@@ -1364,6 +1379,7 @@ async def admin_create_staff_account(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    await _audit_staff_account_created(db, actor, portal_account_id, account, company_ids)
     await db.commit()
     return {'success': True, 'data': _provisioned_payload(account)}
 
@@ -1428,6 +1444,7 @@ async def admin_distribute_credentials(
     # is taken into locals now; a user about to be mailed is refreshed only if a rollback expired it.
     profiles = {user.id: (user.email, user.role) for user in users}
     actor_role = actor.role
+    actor_id = actor.id
     branch_ids_by_user = await _load_access_branch_ids_by_user(db, users)
 
     sent: list[dict] = []
@@ -1455,6 +1472,16 @@ async def admin_distribute_credentials(
         try:
             if sa_inspect(user).expired:
                 await db.refresh(user)
+            # Pending until the sender's own commit, so the event lands with the token or not at all.
+            await log_portal_audit(
+                db,
+                actor_user_id=actor_id,
+                portal_account_id=active_portal_account_id,
+                action='portal_user.invite_sent',
+                target_type='portal_user',
+                target_id=user_id,
+                metadata={'role': user_role},
+            )
             await send_account_invite_email(db, user)
         except Exception as exc:
             # The raw message can carry the SMTP host or DB internals; it must not reach the browser.
