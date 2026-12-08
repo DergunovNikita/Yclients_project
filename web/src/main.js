@@ -60,6 +60,7 @@ import {
 } from './kpiGroups.js';
 import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } from './dashboardRequestState.js';
 import { reportSearchParams } from './reports/filters.js';
+import { runViewLoad } from './viewLoad.js';
 import {
   filterServiceManagementResult,
   latestServiceManagementTimestamp,
@@ -3115,67 +3116,39 @@ function setActiveView(view) {
   els.periodLabel.textContent = labels[view] || labels.overview;
 }
 
-async function loadPlanFact() {
-  const filter = filterEls.plan;
-  const request = beginViewRequest('plan');
-  clearError();
-  setFilterLoading(filter, true);
+// Overview and Plan/fact each load one payload and draw it; the lifecycle (see viewLoad.js) is shared.
+const viewLoadHost = { beginViewRequest, clearError, loadSyncStatus, markViewLoaded, showError, isSupersededRequest };
 
-  // Sync status is independent of the view payload, so start it in parallel. It never rejects.
-  const syncStatus = loadSyncStatus();
-  try {
-    // The scope (branches, people, levels) rides along on these two requests only (plan/fact and the Overview bundle).
-    const payload = await fetchJson('/dashboard/widget/plan_fact', filterParams(filter), {
-      retry: () => loadPlanFact(),
-      signal: request.signal,
-    });
-    if (!request.isCurrent()) return;
-    currentPlanFactPayload = payload.data;
-    renderPlanColumnPicker();
-    renderCurrentPlanFact();
-    markViewLoaded('plan');
-    clearError();
-    await syncStatus;
-  } catch (error) {
-    if (isSupersededRequest(error) || !request.isCurrent()) return;
-    showError(error.message, { retry: () => loadPlanFact() });
-  } finally {
-    if (request.isCurrent()) {
-      setFilterLoading(filter, false);
-      request.finish();
-    }
-  }
+// The scope (branches, people, levels) rides along on this request and the Overview bundle only.
+function loadPlanFact() {
+  const filter = filterEls.plan;
+  const retry = () => loadPlanFact();
+  return runViewLoad({
+    view: 'plan',
+    setLoading: (on) => setFilterLoading(filter, on),
+    fetch: ({ signal }) => fetchJson('/dashboard/widget/plan_fact', filterParams(filter), { retry, signal }),
+    render: (data) => {
+      currentPlanFactPayload = data;
+      renderPlanColumnPicker();
+      renderCurrentPlanFact();
+    },
+    retry,
+  }, viewLoadHost);
 }
 
-async function loadDashboard() {
+function loadDashboard() {
   const filter = filterEls.overview;
-  const request = beginViewRequest('overview');
-  clearError();
-  setFilterLoading(filter, true);
-
-  const syncStatus = loadSyncStatus();
-  try {
-    const payload = await fetchJson('/dashboard/bundle', {
-      ...filterParams(filter),
-      period_preset: overviewPreset,
-    }, {
-      retry: () => loadDashboard(),
-      signal: request.signal,
-    });
-    if (!request.isCurrent()) return;
-    renderBundle(payload.data);
-    markViewLoaded('overview');
-    clearError();
-    await syncStatus;
-  } catch (error) {
-    if (isSupersededRequest(error) || !request.isCurrent()) return;
-    showError(error.message, { retry: () => loadDashboard() });
-  } finally {
-    if (request.isCurrent()) {
-      setFilterLoading(filter, false);
-      request.finish();
-    }
-  }
+  const retry = () => loadDashboard();
+  return runViewLoad({
+    view: 'overview',
+    setLoading: (on) => setFilterLoading(filter, on),
+    fetch: ({ signal }) => fetchJson('/dashboard/bundle', { ...filterParams(filter), period_preset: overviewPreset }, {
+      retry,
+      signal,
+    }),
+    render: renderBundle,
+    retry,
+  }, viewLoadHost);
 }
 
 async function loadCurrentView() {
