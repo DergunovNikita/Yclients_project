@@ -1,4 +1,4 @@
-"""Dashboard JSON API: branch and staff scoping: selectors, foreign branches and staff, scope on writes."""
+"""Dashboard JSON API, branch and staff scoping: selectors, foreign branches and staff, scope on writes."""
 
 from datetime import datetime
 

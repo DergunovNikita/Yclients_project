@@ -346,7 +346,7 @@ pytest tests/test_sync_parsing.py       # unit без БД
 pytest tests/test_api.py                # app-уровень: auth-гейты, sync control, health-пробы, middleware (SQLite in-memory)
 pytest tests/test_auth_*.py             # авторизация по темам: сессии, лимитер, пароли, демо, админ-пользователи, тенанты и креды, учётки сотрудников;
                                         # фикстуры `auth_db` / `two_tenants` — в `tests/conftest.py`, общие помощники — `tests/auth_helpers.py`
-pytest tests/test_dashboard_*.py        # тесты дашборда лежат по областям (суффикс файла = область): `overview` (Обзор, bundle, видимость денег, каталог услуг, отчёты на цифрах Обзора),
+pytest tests/test_dashboard_*.py        # тесты дашборда лежат по областям (суффикс файла = область; рядом — прежние узкие файлы `filters`, `redaction`, `service_*` и др.): `overview` (Обзор, bundle, видимость денег, каталог услуг, отчёты на цифрах Обзора),
                                         # `plan_fact` / `plan_settings` / `plan_rules`, `year_over_year`, `reporting_window`, `factual_cutoff`, `manual_fact_editor` / `manual_fact_values`,
                                         # `admin_attribution`, `reports_registry`, `branch_scope`; сиды, нужные нескольким областям, — `tests/report_helpers.py`
 
