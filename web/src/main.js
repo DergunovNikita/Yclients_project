@@ -3052,21 +3052,24 @@ function updateKpiGroupsDirtyFromForm() {
   setKpiGroupsDirty(JSON.stringify(collectKpiGroupsPayload()) !== kpiGroupsSavedSnapshot);
 }
 
-let kpiGroupsLoadSequence = 0;
+// Its own scope, not one of `viewRequestScopes`: the group panel reloads on its own, apart from the view's data.
+const kpiGroupsRequests = createLatestRequestScope();
 async function loadKpiGroups() {
-  const sequence = ++kpiGroupsLoadSequence;
+  const request = kpiGroupsRequests.start();
   try {
-    const payload = await fetchJson('/dashboard/kpi-groups', {});
-    if (sequence !== kpiGroupsLoadSequence || kpiGroupsDirty || kpiGroupsBusy) return;
+    const payload = await fetchJson('/dashboard/kpi-groups', {}, { signal: request.signal });
+    if (!request.isCurrent() || kpiGroupsDirty || kpiGroupsBusy) return;
     kpiGroupsData = { groups: sortedGroups(payload.data?.groups || []) };
     showKpiGroupsError('');
   } catch (error) {
     // Same rule as the success path: a failed background re-read must not wipe edits that are still unsaved.
-    if (isSupersededRequest(error) || sequence !== kpiGroupsLoadSequence || kpiGroupsDirty || kpiGroupsBusy) return;
+    if (isSupersededRequest(error) || !request.isCurrent() || kpiGroupsDirty || kpiGroupsBusy) return;
     kpiGroupsData = { groups: [] };
     showKpiGroupsError(error.message || t('dash.kpiGroupsLoadFailed'));
     renderKpiGroups();
     return;
+  } finally {
+    request.finish();
   }
   renderKpiGroups();
   restoreKpiGroupsDraft();
