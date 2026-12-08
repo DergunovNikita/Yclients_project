@@ -279,7 +279,19 @@ els.addCredForm.addEventListener('submit', async (event) => {
 let branchOrderSaved = [];
 let branchOrderWorking = [];
 
-registerUnsavedWork(() => branchOrderChanged(branchOrderSaved, branchOrderWorking));
+const branchOrderUnsaved = () => branchOrderChanged(branchOrderSaved, branchOrderWorking);
+registerUnsavedWork(branchOrderUnsaved);
+
+// Closing the tab with a reordering that was not saved asks first; a session that ends is not the user leaving.
+let sessionLeaving = false;
+window.addEventListener('portal:session-transition', () => {
+  sessionLeaving = true;
+});
+window.addEventListener('beforeunload', (event) => {
+  if (sessionLeaving || !branchOrderUnsaved()) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
 
 function renderBranchOrder() {
   const last = branchOrderWorking.length - 1;
