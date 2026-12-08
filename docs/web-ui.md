@@ -156,7 +156,8 @@
   `jumpNav.css`, хотя встроенный `<style>` шёл до него. Ничью равной специфичности решает порядок, поэтому правило, которое обязано выиграть у общего,
   выигрывает специфичностью (`table.admin-table th`, `.admin-modal .admin-modal__confirm-delete`, `.admin-page .admin-toolbar .btn`), а то, что обязано
   проиграть, — `:where()` (`[data-overview-section]` против `[data-jump-target]`), не перестановкой `import`. Проверка — computed-стили собранной страницы
-  до и после (`vite preview`, не dev: в dev порядок другой), на админке с открытыми модалками и при ≤ 640px.
+  до и после (`vite preview`, не dev: в dev порядок другой), на админке с открытыми модалками и при ≤ 640px. Единственное принятое изменение — `cursor` отключённой кнопки окна повторного входа: `button:disabled` из `dashboard.css` теперь побеждает
+  `.reauth-modal__actions button` (`not-allowed` вместо `pointer`); править не стали, `:where()` сдвинул бы её отношения с остальными правилами. Порядок чанков держится на Vite: после его обновления computed-стили сверять заново.
 - **Графики.** Цвета — токены `--chart-1…12`, `--chart-fill`, `--chart-opz-bar` / `--chart-opz-line`, `--chart-plan`, `--chart-text` / `-label` / `-grid`; читаются при
   построении (`chartColor` / `seriesColor` в `web/src/chartTheme.js`, он же переключает `Chart.defaults`). Без DOM (Node-тесты) `chartColor` даёт `''`, палитра —
   сгенерированные `hsl`-оттенки (`chartSeriesColor`). На `portal:theme-change` графики **пересобираются** из последних данных, не перекрашиваются на месте: дашборд —
