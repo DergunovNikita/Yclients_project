@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
+import dashboard_filters
 import dashboard_service
 from api import app
 from auth_scope import AccessContext
@@ -308,7 +309,7 @@ async def test_the_staff_list_of_a_personal_role_is_its_own_rows_in_the_chosen_b
 @pytest.mark.asyncio
 async def test_a_personal_role_is_told_where_its_latest_past_shift_was_and_other_roles_are_not(async_session):
     await _seed(async_session)
-    today = dashboard_service.factual_branch_date()
+    today = dashboard_filters.factual_branch_date()
     slot = {'slot_from': datetime(2000, 1, 1, 10).time(), 'slot_to': datetime(2000, 1, 1, 20).time()}
     async_session.add_all([
         StaffSchedule(staff_id=2, company_id=1, date=today - timedelta(days=10), **slot),

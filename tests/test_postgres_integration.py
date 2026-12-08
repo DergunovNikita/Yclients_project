@@ -10,6 +10,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+import dashboard_filters
 import dashboard_service
 from conftest import assert_safe_test_database
 from clock import utcnow
@@ -1021,7 +1022,7 @@ async def test_postgres_service_staff_name_sql_matches_the_python_rule(pg_sessio
             await db.commit()
 
             counted = set((await db.execute(
-                select(Appointment.id).where(dashboard_service.business_appointment_condition())
+                select(Appointment.id).where(dashboard_filters.business_appointment_condition())
             )).scalars())
 
         expected = {number for number, name in enumerate(names, start=1) if not is_service_staff_name(name)}

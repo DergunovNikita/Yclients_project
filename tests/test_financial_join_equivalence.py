@@ -2,7 +2,7 @@
 
 `financial_appointment_match_condition()` is an OR across two different columns, which
 PostgreSQL cannot hash- or merge-join, so nine hot call sites now join through
-`_financial_appointment_branches_union()` instead. That substitution is only valid because
+`financial_appointment_branches_union()` instead. That substitution is only valid because
 the two branches never match the same (FinancialTransaction, Appointment) pair: the direct
 branch needs `external_id` non-null (SQL `NULL = x` is never true) and the fallback branch
 requires `external_id IS NULL`.
@@ -22,7 +22,8 @@ from datetime import date, datetime
 import pytest
 from sqlalchemy import select
 
-from dashboard_service import fetch_top_services, financial_appointment_match_condition
+from dashboard_filters import financial_appointment_match_condition
+from dashboard_service import fetch_top_services
 from models import Appointment, Company, FinancialTransaction, Transaction
 
 

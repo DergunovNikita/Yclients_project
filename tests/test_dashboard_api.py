@@ -12,6 +12,7 @@ from clock import utcnow
 import api
 import auth_deps
 import config
+import dashboard_filters
 import dashboard_reports
 import dashboard_routes
 import dashboard_service
@@ -5945,7 +5946,7 @@ async def test_dashboard_summary_client_visit_frequency_respects_branch_and_date
 def test_previous_period_steps_back_by_the_presets_own_unit(
     preset, start, end, expected_start, expected_end,
 ):
-    period = dashboard_service.DateRange(start=start, end=end)
+    period = dashboard_filters.DateRange(start=start, end=end)
     previous = period.previous_period(preset)
     assert (previous.start, previous.end) == (expected_start, expected_end)
     assert previous.end < start, 'the baseline must not overlap the period it is measured against'
@@ -9706,12 +9707,12 @@ async def test_manual_fact_entry_keys_follow_the_branch_month(async_session, fre
 
     # 23:30 Moscow on 30 September: still September everywhere.
     freeze_now(datetime(2025, 9, 30, 20, 30))
-    assert dashboard_service.factual_branch_date() == date(2025, 9, 30)
+    assert dashboard_filters.factual_branch_date() == date(2025, 9, 30)
     assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset()
 
     # 01:30 Moscow on 1 October, which UTC still calls 30 September.
     freeze_now(datetime(2025, 9, 30, 22, 30))
-    assert dashboard_service.factual_branch_date() == date(2025, 10, 1)
+    assert dashboard_filters.factual_branch_date() == date(2025, 10, 1)
     assert await dashboard_service.manual_fact_entry_keys(async_session, ((1, 9),)) == frozenset({(1, 9)})
 
 
@@ -9721,10 +9722,10 @@ def test_factual_now_follows_the_clock_it_is_called_with(freeze_now):
     Bound by name at import, the clock would ignore the freeze and tests would quietly run on the real date.
     """
     freeze_now(datetime(2026, 3, 1, 9, 0))
-    assert dashboard_service.factual_now() == datetime(2026, 3, 1, 9, 0)
+    assert dashboard_filters.factual_now() == datetime(2026, 3, 1, 9, 0)
 
     freeze_now(lambda: datetime(2026, 3, 2, 10, 30))
-    assert dashboard_service.factual_now() == datetime(2026, 3, 2, 10, 30)
+    assert dashboard_filters.factual_now() == datetime(2026, 3, 2, 10, 30)
 
 
 @pytest.mark.asyncio

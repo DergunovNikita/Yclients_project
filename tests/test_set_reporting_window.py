@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from dashboard_service import factual_branch_date
+from dashboard_filters import factual_branch_date
 
 import scripts.set_reporting_window as set_reporting_window
 

@@ -43,7 +43,7 @@ config.py           — переменные окружения (.env) + prod-в
 clock.py            — `utcnow()`: наивный UTC, соглашение всех `DateTime`-колонок; синк и воркер (`sync_*.py`) берут время только
                       оттуда. Голый `datetime.now()` (время хоста) запрещён везде (ruff `DTZ005`, `DTZ011` для `date.today()` — в
                       `ruff.toml`); исключения: `sync_logging.build_log_path` (имя файла лога, ничего не хранит) и `tests/*` для `date.today()`.
-                      Дашборд берёт «сейчас» из `dashboard_service.factual_now()` → `clock.utcnow()` **в момент вызова**: тесты замораживают
+                      Дашборд берёт «сейчас» из `dashboard_filters.factual_now()` → `clock.utcnow()` **в момент вызова**: тесты замораживают
                       `clock.utcnow` фикстурой `freeze_now` (`tests/conftest.py`, не autouse; datetime или вызываемый объект для тикающих
                       часов), а не `factual_now` — патч имени модуля не достанет вызывающего из другого модуля. Любой модуль с `from clock
                       import utcnow` (список — `grep -rn 'from clock import utcnow' *.py`; среди них синк, auth, `portal_audit`,
@@ -93,6 +93,10 @@ kpi_groups.py      — KPI-группы услуг: каталог групп з
 kpi_group_admin.py — запись групп и привязки услуг к ним, список вкладки «Услуги» (`/dashboard/services`, `/dashboard/kpi-groups`)
 onboarding_routes.py — онбординг владельца (источник данных, выбор филиалов)
 dashboard_routes.py / dashboard_service.py — API и агрегации дашборда (Обзор, План/факт, виджеты)
+dashboard_filters.py — листовой модуль предикатов и окон: SQL-условия по фактам (`business_appointment_condition`,
+                      `appt_revenue_filters`, `service_paid_filters`, `physical_account_condition`, …), окно отчётности
+                      (`reporting_window_clause`, `ReportingWindow`), `DateRange`, `StaffSelection` (`staff_match` / `staff_in`),
+                      `factual_now`; БД читает только `fetch_reporting_windows`, `dashboard_service` не импортирует
 dashboard_reports.py — реестр отчётов (`REPORT_DEFINITIONS`), диспетчер `fetch_report_data`, сравнение периодов
 report_payload.py   — форма ответа отчёта: `ReportRequest`, `card`/`chart`/`table`/`ranking_table`, `ReportInputError`,
                       константы форматов колонок (`MONEY_FORMAT` … `TEXT_FORMAT`, `DATE_FORMAT`)
@@ -120,7 +124,7 @@ deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршру�
 
 | Правишь | Читай |
 |---|---|
-| `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
+| `dashboard_filters.py`, `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
 | ОПЗ, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
 | `manual_fact*`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики; на фронте `manualEntryEditor.js`, `manualEditors.js`, `editorDrafts.js` | `docs/manual-facts-and-payments.md` |
 | `auth_*.py`, `portal_*.py`, `open_paths.py`, `onboarding_routes.py`, `data_sources.py`, `yclients_credential*.py`, роли и зеркальные строки `staff` (`models.py`), скоуп `company_ids` / `staff_ids`, скрытие денег и блоков; на фронте `auth.js`, `idleSession.js`, `personalScope.js`, `multiSelect.js` | `docs/roles-and-access.md` |

@@ -38,17 +38,20 @@ from auth_scope import (
     require_tenant_context,
     user_branch_ids,
 )
-import dashboard_service
+import dashboard_filters
 from clock import utcnow
+from dashboard_filters import (
+    MAX_REPORT_DATE,
+    MIN_REPORT_DATE,
+    OverviewPeriodPreset,
+    StaffSelection,
+)
 from dashboard_service import (
     MANUAL_FACT_CONFLICT_DETAIL,
     ManualFactConflict,
     ManualFactRowNotOpen,
-    OverviewPeriodPreset,
     PLAN_SETTINGS_CONFLICT_DETAIL,
     PlanSettingsConflict,
-    MAX_REPORT_DATE,
-    MIN_REPORT_DATE,
     fetch_branches,
     fetch_tenant_branch_order,
     fetch_manual_opz_facts,
@@ -63,7 +66,6 @@ from dashboard_service import (
     fetch_staff,
     fetch_summary,
     fetch_top_services,
-    StaffSelection,
     level_group_staff_count,
     staff_filter_echo,
     staff_ids_for_levels,
@@ -1559,7 +1561,7 @@ async def dashboard_bundle(
     start, end = _parse_range(start_date, end_date)
     position_ids = _parse_id_list(staff_position_ids, 'staff_position_ids')
     scope, staff_id = await _validated_widget_scope(db, ctx, company_id, company_ids, staff_id, staff_ids)
-    factual_at = dashboard_service.factual_now()
+    factual_at = dashboard_filters.factual_now()
     level_filter = None
     if position_ids is not None and staff_id is None:
         # The selected barbers stand in for the staff filter as a group, the same people in every window. A selected

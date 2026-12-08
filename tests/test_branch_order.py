@@ -7,6 +7,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 import auth_deps
+import dashboard_filters
 import dashboard_service
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
@@ -271,7 +272,7 @@ async def _leave(seeded, company_id, end):
 @pytest.mark.asyncio
 async def test_a_branch_that_left_is_not_listed_but_one_ending_today_is(client, seeded):
     await _leave(seeded, 7, date(2026, 8, 31))
-    await _leave(seeded, 2, dashboard_service.factual_branch_date())
+    await _leave(seeded, 2, dashboard_filters.factual_branch_date())
 
     listed = await client.get(ENDPOINT, headers=_auth('owner'))
 

@@ -12,7 +12,8 @@ import reports_finance
 import yandex_pay_daily
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
-from dashboard_service import ACCOUNT_TYPE_BUCKETS, DateRange, fetch_revenue_by_account_type
+from dashboard_filters import DateRange
+from dashboard_service import ACCOUNT_TYPE_BUCKETS, fetch_revenue_by_account_type
 from models import (
     AccountCatalog,
     Company,

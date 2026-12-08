@@ -10,16 +10,18 @@ from typing import Any
 from sqlalchemy import and_, case, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dashboard_service import (
+from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     StaffSelection,
+    financial_appointment_match_condition,
+    physical_account_condition,
+    service_paid_filters,
+)
+from dashboard_service import (
     _branch_timezone,
     _company_timezone_names,
     _local_moment,
-    _physical_account_condition,
-    _service_paid_filters,
     fetch_appointments_breakdown,
-    financial_appointment_match_condition,
 )
 from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
 from report_common import appointment_conditions, percent, period_key, period_starts
@@ -515,7 +517,7 @@ async def _staff_rows(
         .outerjoin(Staff, Staff.id == Appointment.staff_id)
         .outerjoin(Company, Company.id == Staff.company_id)
         .where(
-            _service_paid_filters(
+            service_paid_filters(
                 start,
                 end,
                 company_id,
@@ -523,7 +525,7 @@ async def _staff_rows(
                 allowed_company_ids=allowed_company_ids,
                 factual_at=factual_at,
             ),
-            _physical_account_condition(),
+            physical_account_condition(),
         )
         .group_by(Appointment.staff_id)
     )

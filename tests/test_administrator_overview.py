@@ -7,6 +7,7 @@ from httpx import ASGITransport, AsyncClient
 
 import api
 import auth_deps
+import dashboard_filters
 import dashboard_service
 from api import app
 from clock import utcnow
@@ -392,7 +393,7 @@ async def _personal_block(async_session, monkeypatch, caplog, *, plan_fact, calc
     try:
         with caplog.at_level(logging.WARNING, logger='yclients.dashboard'):
             result = await dashboard_service._administrator_personal_block(
-                async_session, dashboard_service.DateRange(*MARCH), dashboard_service.DateRange(*FEBRUARY),
+                async_session, dashboard_filters.DateRange(*MARCH), dashboard_filters.DateRange(*FEBRUARY),
                 1, ADMIN_ID, NOW, calculated,
             )
     finally:

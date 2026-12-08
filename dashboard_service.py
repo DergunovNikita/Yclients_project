@@ -11,13 +11,11 @@ from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any, Literal, Optional, get_args
+from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import Date as SQLDate
-from sqlalchemy import DateTime as SQLDateTime
 from sqlalchemy import (
-    Boolean,
     String,
     Time as SQLTime,
     and_,
@@ -26,7 +24,6 @@ from sqlalchemy import (
     delete,
     exists,
     extract,
-    false,
     func,
     literal,
     not_,
@@ -37,23 +34,16 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased
-from sqlalchemy.sql.expression import FunctionElement
-from sqlalchemy.sql.visitors import InternalTraversal
 
-import clock
 import yclients_analytics
 from config import DEFAULT_BRANCH_TIMEZONE
 from models import (
-    ADMIN_PLACEHOLDER_STAFF_PREFIX,
-    WAITLIST_STAFF_NAME,
     AccountCatalog,
     Appointment,
     Company,
     FinancialTransaction,
     GoodCatalog,
-    GoodCategoryCatalog,
     GoodTransaction,
     KpiGroup,
     ManualFactMetric,
@@ -98,14 +88,48 @@ from kpi_groups import (
     transaction_group_on,
 )
 from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE
+from dashboard_filters import (
+    COMPLETED_ATTENDANCE,
+    MIN_REPORT_DATE,
+    SERVICE_SOLD_ITEM_TYPE,
+    DateRange,
+    DayShift,
+    StaffSelection,
+    appointment_factual_at_condition,
+    appt_revenue_filters,
+    branch_window_overlap_clause,
+    branches_not_yet_left,
+    business_appointment_condition,
+    coerce_date,
+    company_scope_clause,
+    cosmetics_goods_clause,
+    day_window,
+    _direct_payment_filters,
+    direct_revenue_classifiers,
+    _direct_revenue_stmt,
+    factual_branch_date,
+    factual_now,
+    fetch_reporting_windows,
+    _financial_account_join,
+    financial_appointment_branches_union,
+    _financial_attributed_staff_id,
+    financial_goods_transaction_match_condition,
+    _financial_service_catalog_join,
+    goods_paid_filters,
+    goods_revenue_filters,
+    physical_account_condition,
+    reporting_window_clause,
+    service_group_key,
+    service_paid_filters,
+    service_revenue_union,
+    staff_in,
+    staff_match,
+    transaction_service_catalog_join,
+)
 
 logger = logging.getLogger('yclients.dashboard')
 
-GOODS_SALE_TYPE_ID = 1
-SERVICE_SOLD_ITEM_TYPE = 'service'
-GOODS_SOLD_ITEM_TYPE = 'goods_transaction'
 PLAN_SETTINGS_SOURCE = 'dashboard_plan_settings'
-COMPLETED_ATTENDANCE = 1
 # Months asked per query of `_fired_staff_active_months`: every month binds its own dates and branch ids, and one
 # query for a window of the whole allowed calendar (2000-2099) would exceed the driver's limit on parameters.
 FIRED_STAFF_MONTHS_PER_QUERY = 100
@@ -114,14 +138,6 @@ OPZ_SURVIVOR_ID_LIMIT = 20000
 # Same ceiling as the Yandex Pay amount (`payment_methods.MAX_AMOUNT`): an unbounded typed value overflows to inf
 # downstream (OPZ percent, plan revenue) and inf cannot be serialized.
 MAX_INPUT_VALUE = 1e9
-# Facts start in 2018; the bounds keep one request from sweeping thousands of empty months (and keep the
-# half-open window arithmetic far from the ends of the calendar).
-MIN_REPORT_DATE = date(2000, 1, 1)
-MAX_REPORT_DATE = date(2099, 12, 31)
-PERSONAL_ACCOUNT_TYPES = ('client_account', 'personal_account', 'account_replenishment')
-PERSONAL_ACCOUNT_EXPENSE_MARKERS = ('пополн', 'личн', 'депозит')
-NON_CASH_ACCOUNT_MARKERS = ('бонус', 'скид', 'лояльн', 'сертификат')
-NON_COSMETICS_GOODS_MARKERS = ('сертификат', 'абонемент', 'налог')
 
 BRANCH_SETTING_FIELDS = (
     'cosmo_pct',
@@ -144,88 +160,6 @@ STAFF_INPUT_FIELDS = (
     'extra_services_qty',
     'extra_services_pct',
 )
-
-
-# Overview period presets, and how far back each one reaches for its baseline. The
-# presets all run "since the start of X until today", so stepping back by one of their
-# own units lands on the same stretch of the previous X. `week` steps by days instead,
-# which is what keeps the weekdays lined up.
-OverviewPeriodPreset = Literal['today', 'week', 'month', 'quarter', 'year']
-PRESET_MONTHS_BACK = {'today': 1, 'month': 1, 'quarter': 3, 'year': 12}
-if set(get_args(OverviewPeriodPreset)) != {*PRESET_MONTHS_BACK, 'week'}:
-    raise RuntimeError('OverviewPeriodPreset and PRESET_MONTHS_BACK disagree')
-
-
-def shift_months_back(day: date, months: int) -> date:
-    """Same day of month `months` earlier, clamped to the target month's last day."""
-    index = day.year * 12 + day.month - 1 - months
-    year, month_index = divmod(index, 12)
-    month = month_index + 1
-    return date(year, month, min(day.day, monthrange(year, month)[1]))
-
-
-class PeriodOutOfRangeError(ValueError):
-    """A window at the very start of the calendar has no earlier window to be measured against."""
-
-
-@dataclass(frozen=True)
-class DateRange:
-    start: date
-    end: date
-
-    @property
-    def days(self) -> int:
-        return (self.end - self.start).days + 1
-
-    def _preceding_window(self) -> DateRange:
-        prev_end = self.start - timedelta(days=1)
-        return DateRange(start=prev_end - timedelta(days=self.days - 1), end=prev_end)
-
-    def previous_period(self, preset: Optional[str] = None) -> DateRange:
-        """The window this one is measured against.
-
-        A month-to-date is measured against the same dates a month earlier, a quarter
-        against the same stretch of the previous quarter, a year against the previous
-        year, and a week against the same weekdays seven days back. Stepping back by the
-        window's length instead would put 1-5 September against 27-31 August — the end of
-        the month, its busiest days, and a different mix of weekdays. `today` follows the
-        month rather than the weekday: the same date one month back, which is what the
-        month-over-month reading of the rest of the page compares against.
-
-        Without a preset the window keeps the plain range of equal length immediately
-        before it. Guessing month-to-date from the dates alone would put the reports page
-        at odds with itself: its compare field is pre-filled by `defaultComparePeriod`,
-        which steps back by days, and the two would then render different deltas for the
-        same metric on the same screen.
-
-        The baseline never overlaps the period it measures. A preset that does not match
-        the window it arrived with (only reachable by calling the API directly) would
-        otherwise compare the period against itself.
-
-        Raises:
-            PeriodOutOfRangeError: the baseline would start before year 1; the API answers 400.
-        """
-        try:
-            previous = self._shifted_period(preset)
-            return previous if previous.end < self.start else self._preceding_window()
-        except (OverflowError, ValueError) as exc:
-            raise PeriodOutOfRangeError('the period has no previous period to compare with') from exc
-
-    def _shifted_period(self, preset: Optional[str]) -> DateRange:
-        if preset == 'week':
-            week = timedelta(days=7)
-            return DateRange(start=self.start - week, end=self.end - week)
-        months = PRESET_MONTHS_BACK.get(preset or '')
-        if months is None:
-            return self._preceding_window()
-        start = shift_months_back(self.start, months)
-        end = shift_months_back(self.end, months)
-        # A window covering whole months must land on whole months. Carrying the day
-        # number alone would measure February against 1-28 January and report the three
-        # dropped days as growth.
-        if self.start.day == 1 and self.end.day == monthrange(self.end.year, self.end.month)[1]:
-            end = end.replace(day=monthrange(end.year, end.month)[1])
-        return DateRange(start=start, end=end)
 
 
 @dataclass(frozen=True)
@@ -367,9 +301,9 @@ async def _local_appointments_breakdown(
         reporting_window_clause(Appointment.company_id, Appointment.date),
     ]
     if factual_at is not None:
-        filters.append(_appointment_factual_at_condition(factual_at))
+        filters.append(appointment_factual_at_condition(factual_at))
     if staff_id is not None:
-        filters.append(_staff_match(Appointment.staff_id, staff_id))
+        filters.append(staff_match(Appointment.staff_id, staff_id))
     row = (
         await db.execute(
             select(
@@ -520,460 +454,6 @@ async def fetch_appointments_breakdown(
     )
 
 
-# A staff filter is one person (`int`) or a group of people (`frozenset[int]`, see `staff_ids_for_levels`). Every
-# `staff_id` parameter annotated `Optional[StaffSelection]` takes either, so it must never be passed to `int()` or
-# compared with `==`: use `_staff_match` (SQL) / `_staff_in` (rows in memory). `is not None` still means "a staff
-# filter is active", and an EMPTY group is a filter that matches nobody, never "no filter". The administrator
-# paths keep `Optional[int]`: a group never reaches them (`_administrator_service_scope` answers "not an
-# administrator" for a group). Plan/fact and the reports take a group too (several chosen people).
-StaffSelection = int | frozenset[int]
-
-
-def _staff_match(column, selection: StaffSelection):
-    """`column` is the selected person, or one of the selected group (nobody for an empty group)."""
-    if isinstance(selection, frozenset):
-        return column.in_(sorted(selection)) if selection else false()
-    return column == selection
-
-
-def _staff_in(selection: StaffSelection, staff_id: Any) -> bool:
-    """Python mirror of `_staff_match` for rows already in memory."""
-    if isinstance(selection, frozenset):
-        return staff_id in selection
-    return staff_id == selection
-
-
-def _business_staff_id_condition(staff_id_column):
-    staff_alias = aliased(Staff)
-    staff_name_raw = func.trim(func.coalesce(staff_alias.name, ''))
-    staff_name = func.lower(staff_name_raw)
-    non_business_staff = exists(
-        select(1).where(
-            staff_alias.id == staff_id_column,
-            or_(
-                staff_name == WAITLIST_STAFF_NAME,
-                staff_name_raw == 'Лист ожидания',
-                staff_name.like(f'{ADMIN_PLACEHOLDER_STAFF_PREFIX}%'),
-                staff_name_raw.like('Администратор%'),
-            ),
-        )
-    )
-    return or_(staff_id_column.is_(None), ~non_business_staff)
-
-
-def business_appointment_condition():
-    return _business_staff_id_condition(Appointment.staff_id)
-
-
-def _financial_appointment_direct_condition():
-    """Direct branch of financial_appointment_match_condition(): the payment's
-    record_id is the appointment's own external (YClients) id.
-
-    A plain equality on two columns each side, unlike the OR'd condition below, so
-    PostgreSQL can hash- or merge-join on it instead of falling back to a nested loop.
-    Split out so callers that need a hash-joinable UNION ALL of the two branches (see
-    e.g. fetch_top_services) can reuse the exact same conditions the OR is built from,
-    instead of re-deriving them and risking drift.
-    """
-    return and_(
-        FinancialTransaction.company_id == Appointment.company_id,
-        FinancialTransaction.record_id == Appointment.external_id,
-    )
-
-
-def _financial_appointment_fallback_condition():
-    """Fallback branch of financial_appointment_match_condition(): record_id matches
-    the appointment's internal id when the appointment has no external id and no other
-    appointment in the company claims this record_id as its own external id.
-
-    Mutually exclusive with the direct branch by construction: `external_id IS NULL`
-    here rules out every row the direct branch could have matched (which requires
-    `external_id` to equal a value `record_id` already holds). That is what makes it
-    safe to UNION ALL the two branches — see financial_appointment_match_condition().
-    """
-    external_candidate = aliased(Appointment)
-    has_external_match = exists(
-        select(1)
-        .where(
-            external_candidate.company_id == FinancialTransaction.company_id,
-            external_candidate.external_id == FinancialTransaction.record_id,
-        )
-        .correlate(FinancialTransaction)
-    )
-    return and_(
-        FinancialTransaction.company_id == Appointment.company_id,
-        Appointment.external_id.is_(None),
-        FinancialTransaction.record_id == Appointment.id,
-        ~has_external_match,
-    )
-
-
-def financial_appointment_match_condition():
-    """A payment (FinancialTransaction) belongs to an Appointment.
-
-    Two mutually exclusive branches (see _financial_appointment_fallback_condition()):
-    matched directly via the appointment's external id, or — only when no appointment
-    anywhere in the company claims this record_id as its external id — via the
-    appointment's own internal id. The OR across those two different columns defeats
-    PostgreSQL's hash/merge join for any caller that joins on this condition directly;
-    callers on a hot path instead UNION ALL _financial_appointment_direct_condition()
-    with _financial_appointment_fallback_condition(), which are hash-joinable on their
-    own and — because the branches never overlap — reproduce exactly the same rows.
-    """
-    return or_(
-        _financial_appointment_direct_condition(),
-        _financial_appointment_fallback_condition(),
-    )
-
-
-def _financial_appointment_branches_union(build_select):
-    """UNION ALL the two hash-joinable branches of financial_appointment_match_condition().
-
-    `build_select(join_condition)` must return a plain (unaggregated) Select that joins
-    Appointment to FinancialTransaction with the given condition and projects whatever
-    raw columns the caller's aggregation needs. Called once per branch. Because the two
-    branches never match the same (FinancialTransaction, Appointment) pair (see
-    _financial_appointment_fallback_condition()), concatenating their rows reproduces
-    exactly the row set `.join(Appointment, financial_appointment_match_condition())`
-    would have produced — just via two independent hash joins instead of one nested
-    loop with a BitmapOr probe per row.
-
-    Only a drop-in for callers that aggregate (SUM/COUNT/MIN/MAX/GROUP BY) the unioned
-    rows afterwards, not for callers that need a single joined row per input row (e.g.
-    an ORDER BY ... LIMIT 1 pick), and not for OUTER joins (splitting those would
-    duplicate the NULL-extended row for every branch that fails to match).
-
-    Three eligible sites are deliberately still on the plain OR join:
-    reports_finance.py's _year_over_year_activity_bounds, reports_operations.py's _staff_rows
-    and reports_clients.py's _clients_rows.
-    They qualify by the rule above, but they sit in report builders outside the set whose
-    latency was actually measured, and each conversion carries the same risk as the
-    conversions that were done. Converting them is a follow-up with its own before/after, not an
-    oversight — tests/test_financial_join_equivalence.py pins the invariant either way.
-    """
-    return union_all(
-        build_select(_financial_appointment_direct_condition()),
-        build_select(_financial_appointment_fallback_condition()),
-    ).subquery()
-
-
-def financial_goods_transaction_match_condition():
-    external_candidate = aliased(GoodTransaction)
-    has_external_match = exists(
-        select(1)
-        .where(
-            external_candidate.company_id == FinancialTransaction.company_id,
-            external_candidate.external_id == FinancialTransaction.sold_item_id,
-        )
-        .correlate(FinancialTransaction)
-    )
-    return and_(
-        FinancialTransaction.company_id == GoodTransaction.company_id,
-        or_(
-            FinancialTransaction.sold_item_id == GoodTransaction.external_id,
-            and_(
-                GoodTransaction.external_id.is_(None),
-                FinancialTransaction.sold_item_id == GoodTransaction.id,
-                ~has_external_match,
-            ),
-        ),
-    )
-
-
-def _goods_seller_staff_id():
-    linked_seller_id = (
-        select(GoodTransaction.master_id)
-        .where(
-            financial_goods_transaction_match_condition(),
-            GoodTransaction.type_id == GOODS_SALE_TYPE_ID,
-        )
-        .correlate(FinancialTransaction)
-        .order_by(GoodTransaction.id.asc())
-        .limit(1)
-        .scalar_subquery()
-    )
-    return func.coalesce(linked_seller_id, FinancialTransaction.master_id)
-
-
-def _financial_attributed_staff_id():
-    linked_staff_id = (
-        select(Appointment.staff_id)
-        .where(
-            financial_appointment_match_condition(),
-            business_appointment_condition(),
-        )
-        .correlate(FinancialTransaction)
-        .order_by(Appointment.id.asc())
-        .limit(1)
-        .scalar_subquery()
-    )
-    appointment_staff_id = func.coalesce(FinancialTransaction.master_id, linked_staff_id)
-    return case(
-        (
-            FinancialTransaction.sold_item_type == GOODS_SOLD_ITEM_TYPE,
-            _goods_seller_staff_id(),
-        ),
-        else_=appointment_staff_id,
-    )
-
-
-def _business_financial_master_condition(factual_at: Optional[datetime] = None):
-    linked_conditions = [
-        financial_appointment_match_condition(),
-        business_appointment_condition(),
-    ]
-    if factual_at is not None:
-        linked_conditions.append(_appointment_factual_at_condition(factual_at))
-    linked_business_appointment = exists(
-        select(1).where(*linked_conditions)
-    )
-    fallback_condition = or_(
-        and_(
-            FinancialTransaction.master_id.is_not(None),
-            _business_staff_id_condition(FinancialTransaction.master_id),
-        ),
-        and_(
-            FinancialTransaction.master_id.is_(None),
-            or_(FinancialTransaction.record_id.is_(None), linked_business_appointment),
-        ),
-    )
-    goods_seller_id = _goods_seller_staff_id()
-    return or_(
-        and_(
-            FinancialTransaction.sold_item_type == GOODS_SOLD_ITEM_TYPE,
-            or_(
-                and_(
-                    goods_seller_id.is_not(None),
-                    _business_staff_id_condition(goods_seller_id),
-                ),
-                and_(goods_seller_id.is_(None), fallback_condition),
-            ),
-        ),
-        and_(
-            func.coalesce(FinancialTransaction.sold_item_type, '') != GOODS_SOLD_ITEM_TYPE,
-            fallback_condition,
-        ),
-    )
-
-
-def _coerce_date(value: Any) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    return date.fromisoformat(str(value)[:10])
-
-
-def _company_scope_clause(column, company_id: Optional[int], allowed_company_ids: Optional[list[int]]):
-    """Branch filter: one branch and/or the allowed set (`None` — unrestricted, `[]` — nothing allowed).
-
-    A branch outside a given allowed set matches nothing even though the routes already refuse it.
-    """
-    if company_id is not None and allowed_company_ids is not None:
-        return and_(column == company_id, column.in_(allowed_company_ids))
-    if company_id is not None:
-        return column == company_id
-    if allowed_company_ids is not None:
-        return column.in_(allowed_company_ids)
-    return None
-
-
-def day_window(column, start: date, end: date):
-    """Half-open range on the raw timestamp, replacing `date(column) BETWEEN start AND end`.
-
-    Wrapping the column in `date()` makes the predicate unsargable: no index on that column
-    can serve it, so the planner falls back to scanning the branch's whole history and
-    discarding almost all of it. The columns this is used on are `timestamp without time
-    zone`, so a half-open range selects exactly the same rows — verified across every row
-    of the fact tables against 134 boundary dates.
-    """
-    return (column >= start, column < end + timedelta(days=1))
-
-
-@dataclass(frozen=True)
-class ReportingWindow:
-    """Days a branch's facts belong to its tenant. Both bounds are inclusive, both optional.
-
-    `start` trims records that predate the branch opening (test bookings, a previous
-    location on the same YClients id). `end` trims a branch that left the tenant: the
-    history stays readable, everything after the handover stops counting.
-    """
-
-    start: date | None = None
-    end: date | None = None
-
-    def covers(self, day: date) -> bool:
-        return not (
-            (self.start is not None and day < self.start)
-            or (self.end is not None and day > self.end)
-        )
-
-    def intersect(self, start: date, end: date) -> tuple[date, date] | None:
-        """The part of [start, end] this branch reports on, or None when they do not meet."""
-        low = max(start, self.start) if self.start is not None else start
-        high = min(end, self.end) if self.end is not None else end
-        return (low, high) if low <= high else None
-
-
-def _reporting_day(day_expr):
-    """The calendar day of a fact, for comparing against an inclusive window bound.
-
-    Half the call sites pass a `timestamp` column. The lower bound survives that by luck —
-    an instant on the opening day is still not before midnight of that day — but the upper
-    bound would drop the closing day whole: 31.08 14:30 is greater than 31.08. Normalising
-    here rather than at every call site is what keeps a new query from forgetting it.
-    """
-    return func.date(day_expr) if isinstance(day_expr.type, SQLDateTime) else day_expr
-
-
-def reporting_window_clause(company_column, day_expr):
-    """Drop facts dated outside the branch's configured reporting window.
-
-    Branches without a window keep their full upstream history. The window is per branch,
-    so a multi-branch scope still cuts each branch at its own opening and its own departure
-    instead of at one date for the whole scope. Both bounds are inclusive days.
-    """
-    branch = aliased(Company)
-    day = _reporting_day(day_expr)
-    # NOT EXISTS lets PostgreSQL plan an anti-join against the tiny companies table
-    # instead of re-running a scalar subquery for every fact row. A missing bound and a
-    # NULL fact date both make the comparison NULL, so the row is kept rather than silently
-    # dropped. The IS NOT NULL test is redundant for correctness but is a filter on
-    # `companies` alone, so the planner can drop branches without any cutoff before the
-    # join and tenants that never configure one probe an empty anti-join.
-    return ~exists(
-        select(1)
-        .select_from(branch)
-        .where(
-            branch.id == company_column,
-            or_(
-                branch.reporting_start_date.is_not(None),
-                branch.reporting_end_date.is_not(None),
-            ),
-            or_(
-                day < branch.reporting_start_date,
-                day > branch.reporting_end_date,
-            ),
-        )
-    )
-
-
-async def branches_not_yet_left(
-    db: AsyncSession,
-    branches: list[dict[str, Any]],
-    start: date,
-) -> list[dict[str, Any]]:
-    """Branches the tenant had not yet lost by the start of the period.
-
-    Editors cut on the upper bound only. A month before a branch opened still belongs to
-    the tenant, and a value typed there has to stay visible to be corrected — that is what
-    the `counted` flag is for. A branch that left is a different case: those months are not
-    the tenant's to edit at all, so the branch leaves the editor entirely.
-    """
-    windows = await fetch_reporting_windows(db, [int(branch['id']) for branch in branches])
-    return [
-        branch
-        for branch in branches
-        if (window := windows.get(int(branch['id']))) is None
-        or window.end is None
-        or window.end >= start
-    ]
-
-
-def branch_window_overlap_clause(company_column, start: date, end: date):
-    """Keep rows whose branch belonged to the tenant at some point inside [start, end].
-
-    `reporting_window_clause` asks the question of a fact — is this day inside the window.
-    This asks it of the branch itself, which is what the listings need: the employee filter,
-    the service catalogue and the plan editors are lists of branches, not of dated facts.
-    Passing the same day twice answers "is the branch ours on that day", which is how a
-    listing with no period of its own (a catalogue) decides.
-    """
-    branch = aliased(Company)
-    return ~exists(
-        select(1)
-        .select_from(branch)
-        .where(
-            branch.id == company_column,
-            or_(
-                branch.reporting_start_date.is_not(None),
-                branch.reporting_end_date.is_not(None),
-            ),
-            or_(
-                branch.reporting_start_date > end,
-                branch.reporting_end_date < start,
-            ),
-        )
-    )
-
-
-async def fetch_reporting_windows(
-    db: AsyncSession,
-    company_ids: list[int],
-) -> dict[int, ReportingWindow]:
-    """Configured reporting window per branch, omitting branches without one.
-
-    Cached on the session, which lives for one request: plan/fact asks per branch and
-    would otherwise pay a round trip each time for a table of a few rows.
-    """
-    if not company_ids:
-        return {}
-    cache: dict[int, ReportingWindow] = db.info.setdefault('reporting_windows', {})
-    unknown = [int(company_id) for company_id in company_ids if int(company_id) not in cache]
-    if unknown:
-        rows = (
-            await db.execute(
-                select(Company.id, Company.reporting_start_date, Company.reporting_end_date)
-                .where(Company.id.in_(unknown))
-            )
-        ).all()
-        found = {
-            int(row.id): ReportingWindow(
-                start=_coerce_date(row.reporting_start_date) if row.reporting_start_date else None,
-                end=_coerce_date(row.reporting_end_date) if row.reporting_end_date else None,
-            )
-            for row in rows
-        }
-        # Cache the misses too, so branches without a cutoff stop being re-queried.
-        cache.update(
-            {company_id: found.get(company_id, ReportingWindow()) for company_id in unknown}
-        )
-    return {
-        int(company_id): cache[int(company_id)]
-        for company_id in company_ids
-        if cache[int(company_id)] != ReportingWindow()
-    }
-
-
-def factual_now() -> datetime:
-    """Wall clock every dashboard surface treats as 'now'."""
-    return clock.utcnow()
-
-
-def factual_branch_date(factual_at: Optional[datetime] = None) -> date:
-    """Business day of a naive-UTC moment — branch time, not UTC.
-
-    `factual_now()` is UTC, so taking `.date()` off it moves the business day three hours
-    early for Moscow branches: between 00:00 and 03:00 local it still reads as yesterday.
-    """
-    moment = factual_at if factual_at is not None else factual_now()
-    return moment.replace(tzinfo=UTC).astimezone(ZoneInfo(DEFAULT_BRANCH_TIMEZONE)).date()
-
-
-def _appointment_factual_at_condition(factual_at: datetime):
-    factual_date = factual_branch_date(factual_at)
-    return or_(
-        and_(
-            Appointment.datetime.is_not(None),
-            Appointment.datetime <= factual_at,
-        ),
-        and_(
-            Appointment.datetime.is_(None),
-            Appointment.date <= factual_date,
-        ),
-    )
-
-
 def _coerce_time(value: Any) -> time | None:
     if value is None:
         return None
@@ -987,206 +467,6 @@ def _coerce_time(value: Any) -> time | None:
     elif ' ' in text:
         text = text.split(' ', 1)[1]
     return time.fromisoformat(text[:8])
-
-
-def _appt_revenue_filters(
-    start: date,
-    end: date,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-):
-    """Completed-visit filter; `staff_id` is a person or a group of people (`StaffSelection`)."""
-    parts = [
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        Appointment.date >= start,
-        Appointment.date <= end,
-        business_appointment_condition(),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-    ]
-    scope = _company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        parts.append(scope)
-    if staff_id is not None:
-        parts.append(_staff_match(Appointment.staff_id, staff_id))
-    if factual_at is not None:
-        parts.append(_appointment_factual_at_condition(factual_at))
-    return and_(*parts)
-
-
-def _goods_revenue_filters(
-    start: date,
-    end: date,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-):
-    """Goods-sale filter; `staff_id` is a person or a group of people (`StaffSelection`)."""
-    parts = [
-        GoodTransaction.type_id == GOODS_SALE_TYPE_ID,
-        *day_window(GoodTransaction.date, start, end),
-        _business_staff_id_condition(GoodTransaction.master_id),
-        reporting_window_clause(GoodTransaction.company_id, GoodTransaction.date),
-    ]
-    scope = _company_scope_clause(GoodTransaction.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        parts.append(scope)
-    if staff_id is not None:
-        parts.append(_staff_match(GoodTransaction.master_id, staff_id))
-    if factual_at is not None:
-        parts.append(GoodTransaction.date <= factual_at)
-    return and_(*parts)
-
-
-class _TitleContains(FunctionElement):
-    """`text` contains the lower-case `marker`, whatever the case of the Cyrillic letters.
-
-    PostgreSQL gets `ILIKE`, but whether it folds Cyrillic depends on the database ctype (musl
-    builds of the image may not), so the lower-case and Capitalized spellings the old `LIKE` pair
-    matched stay as a floor: the result is never narrower than before. SQLite's `LIKE` only folds
-    ASCII, so there the lower-case, Capitalized and UPPER spellings are spelled out. Compiled per
-    dialect; the markers are module constants, which is why they are rendered into the SQL text.
-    """
-
-    type = Boolean()
-    inherit_cache = True
-    name = 'title_contains'
-    _traverse_internals = FunctionElement._traverse_internals + [('marker', InternalTraversal.dp_string)]
-
-    def __init__(self, text, marker: str):
-        self.marker = marker
-        super().__init__(text)
-
-
-def _render_pattern(compiler, text: str) -> str:
-    return compiler.render_literal_value(f'%{text}%', String())
-
-
-@compiles(_TitleContains)
-def _compile_title_contains(element, compiler, **kw):
-    (text,) = element.clauses
-    column = compiler.process(text, **kw)
-    marker = element.marker
-    return (
-        f'({column} ILIKE {_render_pattern(compiler, marker)}'
-        f' OR {column} LIKE {_render_pattern(compiler, marker)}'
-        f' OR {column} LIKE {_render_pattern(compiler, marker.capitalize())})'
-    )
-
-
-@compiles(_TitleContains, 'sqlite')
-def _compile_title_contains_sqlite(element, compiler, **kw):
-    (text,) = element.clauses
-    column = compiler.process(text, **kw)
-    spellings = (element.marker, element.marker.capitalize(), element.marker.upper())
-    return '(' + ' OR '.join(f'{column} LIKE {_render_pattern(compiler, spelling)}' for spelling in spellings) + ')'
-
-
-def _title_contains_marker(column):
-    return or_(*[_TitleContains(func.coalesce(column, ''), marker) for marker in NON_COSMETICS_GOODS_MARKERS])
-
-
-def cosmetics_goods_clause():
-    """Keep only cosmetics among goods sales.
-
-    Certificates and passes are sold through the same stock movements as shampoo, so
-    they inflate «Космо» while being neither cosmetics nor a barber's product sale.
-    They stay in revenue and in the average check — only the cosmetics metrics drop them.
-    The catalog carries them in a dedicated category, but it does not cover every sold
-    item, so the transaction title is checked as well. Unknown goods count as cosmetics:
-    an incomplete catalog must not silently erase a barber's sales.
-    """
-    non_cosmetics_category = (
-        select(1)
-        .select_from(GoodCatalog)
-        .join(
-            GoodCategoryCatalog,
-            and_(
-                GoodCategoryCatalog.company_id == GoodCatalog.company_id,
-                GoodCategoryCatalog.category_id == GoodCatalog.category_id,
-            ),
-        )
-        .where(
-            GoodCatalog.company_id == GoodTransaction.company_id,
-            GoodCatalog.good_id == GoodTransaction.good_id,
-            _title_contains_marker(GoodCategoryCatalog.title),
-        )
-        .correlate(GoodTransaction)
-        .exists()
-    )
-    return and_(
-        ~_title_contains_marker(GoodTransaction.good_title),
-        ~non_cosmetics_category,
-    )
-
-
-def _service_paid_filters(
-    start: date,
-    end: date,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-):
-    """Paid-service filter; `staff_id` is a person or a group of people (`StaffSelection`)."""
-    parts = [
-        FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        FinancialTransaction.amount > 0,
-        *day_window(FinancialTransaction.date, start, end),
-        business_appointment_condition(),
-        # A service fact belongs to the branch only if both its visit and its payment
-        # fall on or after the opening. The visit clause keeps the average-check
-        # numerator and denominator on the same side of the cutoff; the payment clause
-        # keeps revenue — which is bucketed by payment date — out of years the branch
-        # predates. Every path that sums service revenue must apply both.
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-        reporting_window_clause(FinancialTransaction.company_id, FinancialTransaction.date),
-    ]
-    scope = _company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        parts.append(scope)
-    if staff_id is not None:
-        parts.append(_staff_match(Appointment.staff_id, staff_id))
-    if factual_at is not None:
-        parts.extend((
-            FinancialTransaction.date <= factual_at,
-            _appointment_factual_at_condition(factual_at),
-        ))
-    return and_(*parts)
-
-
-def _goods_paid_filters(
-    start: date,
-    end: date,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-):
-    """Paid-goods filter; `staff_id` is a person or a group of people (`StaffSelection`)."""
-    parts = [
-        FinancialTransaction.sold_item_type == GOODS_SOLD_ITEM_TYPE,
-        FinancialTransaction.amount > 0,
-        *day_window(FinancialTransaction.date, start, end),
-        _business_financial_master_condition(factual_at),
-        reporting_window_clause(FinancialTransaction.company_id, FinancialTransaction.date),
-    ]
-    scope = _company_scope_clause(FinancialTransaction.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        parts.append(scope)
-    if staff_id is not None:
-        parts.append(_financial_staff_attribution_condition(staff_id))
-    if factual_at is not None:
-        parts.append(FinancialTransaction.date <= factual_at)
-    return and_(*parts)
-
-
-def _financial_staff_attribution_condition(staff_id: StaffSelection):
-    """Use the same deterministic master for filtering and returned rows."""
-    return _staff_match(_financial_attributed_staff_id(), staff_id)
 
 
 async def _goods_sold_count(
@@ -1204,7 +484,7 @@ async def _goods_sold_count(
     stmt = (
         select(sold_qty.label('qty'))
         .where(
-            _goods_revenue_filters(
+            goods_revenue_filters(
                 dr.start,
                 dr.end,
                 company_id,
@@ -1216,19 +496,6 @@ async def _goods_sold_count(
     )
     row = (await db.execute(stmt)).one()
     return float(row.qty or 0)
-
-
-def _physical_account_condition():
-    title = func.coalesce(AccountCatalog.title, '')
-    return and_(*[~_TitleContains(title, marker) for marker in NON_CASH_ACCOUNT_MARKERS])
-
-
-def _personal_account_condition():
-    expense_title = func.coalesce(FinancialTransaction.expense_title, '')
-    return or_(
-        func.coalesce(FinancialTransaction.sold_item_type, '').in_(PERSONAL_ACCOUNT_TYPES),
-        *[_TitleContains(expense_title, marker) for marker in PERSONAL_ACCOUNT_EXPENSE_MARKERS],
-    )
 
 
 async def _personal_account_coverage(
@@ -1246,7 +513,7 @@ async def _personal_account_coverage(
     if not company_ids:
         return {}
     return {
-        int(row.company_id): (_coerce_date(row.period_start), _coerce_date(row.period_end))
+        int(row.company_id): (coerce_date(row.period_start), coerce_date(row.period_end))
         for row in (
             await db.execute(
                 select(
@@ -1302,109 +569,6 @@ async def _source_coverage_status(
     return 'ready', []
 
 
-def _service_revenue_union(
-    dr: DateRange,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection],
-    company_ids: Optional[list[int]],
-    factual_at: Optional[datetime],
-    extra_columns: tuple = (),
-):
-    """Paid service rows of completed visits, exactly the set the Overview's revenue sums.
-
-    The rows are `_service_paid_filters(...)` + `_physical_account_condition()` — the filters
-    fetch_top_services / fetch_revenue_daily / etc. share. `extra_columns` are labelled columns
-    the caller wants to group by; they never change which rows are selected.
-    """
-    return _financial_appointment_branches_union(
-        lambda join_condition: (
-            select(FinancialTransaction.amount.label('amount'), *extra_columns)
-            .select_from(FinancialTransaction)
-            .join(Appointment, join_condition)
-            .outerjoin(AccountCatalog, _financial_account_join())
-            .where(
-                _service_paid_filters(
-                    dr.start,
-                    dr.end,
-                    company_id,
-                    staff_id,
-                    allowed_company_ids=company_ids,
-                    factual_at=factual_at,
-                ),
-                _physical_account_condition(),
-            )
-        )
-    )
-
-
-def _direct_payment_filters(
-    dr: DateRange,
-    company_id: Optional[int],
-    company_ids: Optional[list[int]],
-    factual_at: Optional[datetime],
-) -> list:
-    """Row filter shared by goods, top-up and unclassified revenue (no Appointment join)."""
-    filters = [
-        FinancialTransaction.amount > 0,
-        *day_window(FinancialTransaction.date, dr.start, dr.end),
-        _physical_account_condition(),
-        reporting_window_clause(FinancialTransaction.company_id, FinancialTransaction.date),
-    ]
-    if factual_at is not None:
-        filters.append(FinancialTransaction.date <= factual_at)
-    filters.append(_business_financial_master_condition(factual_at))
-    scope = _company_scope_clause(FinancialTransaction.company_id, company_id, company_ids)
-    if scope is not None:
-        filters.append(scope)
-    return filters
-
-
-def _direct_revenue_classifiers(staff_id: Optional[StaffSelection] = None) -> tuple[Any, Any]:
-    """Goods and top-up classifiers over the `_direct_payment_filters` rows, attributed to `staff_id` if given.
-
-    Not asserted mutually exclusive: a row matching both is counted in both buckets everywhere.
-    """
-    goods = FinancialTransaction.sold_item_type == GOODS_SOLD_ITEM_TYPE
-    topup = _personal_account_condition()
-    if staff_id is not None:
-        attributed = _financial_staff_attribution_condition(staff_id)
-        goods, topup = and_(goods, attributed), and_(topup, attributed)
-    return goods, topup
-
-
-def _direct_revenue_stmt(
-    filters: list,
-    staff_id: Optional[StaffSelection] = None,
-    *,
-    columns: tuple = (),
-    group_by: tuple = (),
-    classified_only: bool = False,
-):
-    """`goods_revenue` / `topup_revenue` sums over the `_direct_payment_filters` rows, one row per `group_by` key.
-
-    `classified_only` adds the goods-or-top-up WHERE: sums do not change, but a key with no classified row then
-    yields no row instead of a zero row, which callers that enumerate the keys rely on.
-    """
-    goods_condition, topup_condition = _direct_revenue_classifiers(staff_id)
-    stmt = (
-        select(
-            *columns,
-            func.coalesce(func.sum(case((goods_condition, FinancialTransaction.amount), else_=0.0)), 0.0).label(
-                'goods_revenue'
-            ),
-            func.coalesce(func.sum(case((topup_condition, FinancialTransaction.amount), else_=0.0)), 0.0).label(
-                'topup_revenue'
-            ),
-        )
-        .select_from(FinancialTransaction)
-        .outerjoin(AccountCatalog, _financial_account_join())
-        .where(*filters)
-    )
-    if classified_only:
-        stmt = stmt.where(or_(goods_condition, topup_condition))
-    return stmt.group_by(*group_by) if group_by else stmt
-
-
 async def _completed_visit_counts(
     db: AsyncSession,
     dr: DateRange,
@@ -1420,7 +584,7 @@ async def _completed_visit_counts(
                 func.count(func.distinct(Appointment.id)).label('completed_appointments'),
                 func.count(func.distinct(Appointment.client_id)).label('unique_clients'),
             ).where(
-                _appt_revenue_filters(
+                appt_revenue_filters(
                     dr.start,
                     dr.end,
                     company_id,
@@ -1460,7 +624,7 @@ async def _average_check_block(
         db, dr, company_id, staff_id, company_ids, factual_at
     )
 
-    service_revenue_branches = _service_revenue_union(dr, company_id, staff_id, company_ids, factual_at)
+    service_revenue_branches = service_revenue_union(dr, company_id, staff_id, company_ids, factual_at)
     service_revenue = float(
         await db.scalar(
             select(func.coalesce(func.sum(service_revenue_branches.c.amount), 0.0))
@@ -1535,7 +699,7 @@ async def fetch_revenue_by_account_type(
 ) -> dict[Any, dict[str, float]]:
     """Overview revenue split by the type of the account it was paid into, per branch.
 
-    Built from the same row sets `_average_check_block` sums (`_service_revenue_union` plus
+    Built from the same row sets `_average_check_block` sums (`service_revenue_union` plus
     the goods and top-up conditions over `_direct_payment_filters`), only grouped by branch
     and account type instead of collapsed, so the buckets add up to that revenue to the
     kopeck. No staff attribution: this is a branch-level view.
@@ -1568,7 +732,7 @@ async def fetch_revenue_by_account_type(
         branch = buckets.setdefault(key, {name: 0.0 for name in (*ACCOUNT_TYPE_BUCKETS.values(), OTHER_ACCOUNT_BUCKET)})
         branch[bucket] += float(amount or 0)
 
-    service_union = _service_revenue_union(
+    service_union = service_revenue_union(
         dr,
         None,
         None,
@@ -1628,11 +792,11 @@ def _client_scope_filters(
         business_appointment_condition(),
         reporting_window_clause(Appointment.company_id, Appointment.date),
     ]
-    scope = _company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
+    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
     if scope is not None:
         filters.append(scope)
     if factual_at is not None:
-        filters.append(_appointment_factual_at_condition(factual_at))
+        filters.append(appointment_factual_at_condition(factual_at))
     return filters
 
 
@@ -1673,9 +837,9 @@ def _first_visit_join(dr: DateRange, company_id: Optional[int], company_ids: Opt
     Only clients with a completed visit in `dr` are grouped: the others cannot match, and the
     history of a whole network costs more than the period's visits.
     """
-    scope = _company_scope_clause(Appointment.company_id, company_id, company_ids)
+    scope = company_scope_clause(Appointment.company_id, company_id, company_ids)
     period_visit = aliased(Appointment)
-    period_scope = _company_scope_clause(period_visit.company_id, company_id, company_ids)
+    period_scope = company_scope_clause(period_visit.company_id, company_id, company_ids)
     period_clients = select(period_visit.company_id, period_visit.client_id).where(
         period_visit.attendance == COMPLETED_ATTENDANCE,
         period_visit.date >= dr.start,
@@ -1713,7 +877,7 @@ async def _client_visit_frequency_block(
 
     period_filters = [*scope_filters, Appointment.date >= dr.start, Appointment.date <= dr.end]
     if staff_id is not None:
-        period_filters.append(_staff_match(Appointment.staff_id, staff_id))
+        period_filters.append(staff_match(Appointment.staff_id, staff_id))
 
     current_clients = (
         select(Appointment.client_id.label('client_id'))
@@ -1794,7 +958,7 @@ async def _client_recency_block(
     scope_filters = _client_scope_filters(company_id, allowed_company_ids, factual_at)
     current_filters = list(scope_filters)
     if staff_id is not None:
-        current_filters.append(_staff_match(Appointment.staff_id, staff_id))
+        current_filters.append(staff_match(Appointment.staff_id, staff_id))
 
     current_clients = (
         select(Appointment.client_id.label('client_id'))
@@ -1849,11 +1013,6 @@ async def _client_recency_block(
     }
 
 
-def _service_group_key(title_expr, service_id_expr):
-    normalized_title = func.lower(func.replace(title_expr, 'ё', 'е'))
-    return func.coalesce(func.nullif(normalized_title, ''), cast(service_id_expr, String))
-
-
 def _transaction_title_lookup():
     """Visit lines' own service titles, keyed by internal visit id and service id.
 
@@ -1868,27 +1027,6 @@ def _transaction_title_lookup():
         )
         .group_by(Transaction.appointment_id, Transaction.service_id)
         .subquery()
-    )
-
-
-def _financial_account_join():
-    return and_(
-        AccountCatalog.company_id == FinancialTransaction.company_id,
-        AccountCatalog.account_id == FinancialTransaction.account_id,
-    )
-
-
-def _transaction_service_catalog_join():
-    return and_(
-        ServiceCatalog.service_id == Transaction.service_id,
-        ServiceCatalog.company_id == Appointment.company_id,
-    )
-
-
-def _financial_service_catalog_join():
-    return and_(
-        ServiceCatalog.service_id == FinancialTransaction.sold_item_id,
-        ServiceCatalog.company_id == Appointment.company_id,
     )
 
 
@@ -1990,9 +1128,9 @@ async def _revenue_block(
     is the single implementation of "revenue for a period". Computing them here too used to
     mean the same business rule lived in two places kept in sync by hand, for a value that
     was thrown away on every call. The visit and client counts are the same two COUNT
-    DISTINCTs over the same `_appt_revenue_filters` that block runs.
+    DISTINCTs over the same `appt_revenue_filters` that block runs.
     """
-    cond = _appt_revenue_filters(
+    cond = appt_revenue_filters(
         dr.start,
         dr.end,
         company_id,
@@ -2034,7 +1172,7 @@ async def _revenue_block(
     # Only extra_amount is projected: the plain per-row amount would let us sum a
     # "service revenue" here too, but every caller already gets that number from
     # _average_check_block and discards this one (see the docstring above).
-    extra_branches = _financial_appointment_branches_union(
+    extra_branches = financial_appointment_branches_union(
         lambda join_condition: (
             select(
                 case(
@@ -2047,7 +1185,7 @@ async def _revenue_block(
             .outerjoin(ACTIVE_GROUP_LINK, financial_group_on())
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
-                _service_paid_filters(
+                service_paid_filters(
                     dr.start,
                     dr.end,
                     company_id,
@@ -2055,7 +1193,7 @@ async def _revenue_block(
                     allowed_company_ids=allowed_company_ids,
                     factual_at=factual_at,
                 ),
-                _physical_account_condition(),
+                physical_account_condition(),
             )
         )
     )
@@ -2527,7 +1665,7 @@ async def fetch_year_over_year_facts(
     appointment_year = extract('year', Appointment.date)
     appointment_month = extract('month', Appointment.date)
     appointment_filters = [
-        _appt_revenue_filters(
+        appt_revenue_filters(
             start,
             end,
             company_id,
@@ -2599,7 +1737,7 @@ async def fetch_year_over_year_facts(
     payment_year = extract('year', FinancialTransaction.date)
     payment_month = extract('month', FinancialTransaction.date)
     service_filters = [
-        _service_paid_filters(
+        service_paid_filters(
             start,
             end,
             company_id,
@@ -2607,9 +1745,9 @@ async def fetch_year_over_year_facts(
             allowed_company_ids=allowed_company_ids,
             factual_at=factual_at,
         ),
-        _physical_account_condition(),
+        physical_account_condition(),
     ]
-    service_branches = _financial_appointment_branches_union(
+    service_branches = financial_appointment_branches_union(
         lambda join_condition: (
             select(
                 payment_year.label('year'),
@@ -2639,7 +1777,7 @@ async def fetch_year_over_year_facts(
         annual[year]['service_revenue'] += service_revenue
         monthly[year][month]['service_revenue'] = service_revenue
 
-    direct_component = or_(*_direct_revenue_classifiers(staff_id))
+    direct_component = or_(*direct_revenue_classifiers(staff_id))
     direct_rows = (
         await db.execute(
             _direct_revenue_stmt(
@@ -2676,15 +1814,15 @@ async def fetch_year_over_year_facts(
     dependency_filters = [
         FinancialTransaction.amount > 0,
         *day_window(FinancialTransaction.date, start, end),
-        _physical_account_condition(),
+        physical_account_condition(),
         dependency_component,
-        # Both anchors, matching _service_paid_filters. Without the visit anchor a
+        # Both anchors, matching service_paid_filters. Without the visit anchor a
         # payment this report already excludes would still widen the appointment
         # coverage this year demands, blanking the branch's opening year.
         reporting_window_clause(FinancialTransaction.company_id, FinancialTransaction.date),
         reporting_window_clause(Appointment.company_id, Appointment.date),
     ]
-    dependency_scope = _company_scope_clause(
+    dependency_scope = company_scope_clause(
         FinancialTransaction.company_id, company_id, allowed_company_ids
     )
     if dependency_scope is not None:
@@ -2693,7 +1831,7 @@ async def fetch_year_over_year_facts(
         dependency_filters.append(or_(
             and_(
                 FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
-                _staff_match(Appointment.staff_id, staff_id),
+                staff_match(Appointment.staff_id, staff_id),
             ),
             and_(
                 FinancialTransaction.master_id.is_(None),
@@ -2703,9 +1841,9 @@ async def fetch_year_over_year_facts(
     if factual_at is not None:
         dependency_filters.extend((
             FinancialTransaction.date <= factual_at,
-            _appointment_factual_at_condition(factual_at),
+            appointment_factual_at_condition(factual_at),
         ))
-    dependency_branches = _financial_appointment_branches_union(
+    dependency_branches = financial_appointment_branches_union(
         lambda join_condition: (
             select(
                 FinancialTransaction.company_id.label('company_id'),
@@ -2740,8 +1878,8 @@ async def fetch_year_over_year_facts(
         int, defaultdict[int, dict[int, tuple[date, date]]]
     ] = defaultdict(lambda: defaultdict(dict))
     for row in dependency_rows:
-        dependency_start = _coerce_date(row.appointment_start)
-        dependency_end = _coerce_date(row.appointment_end)
+        dependency_start = coerce_date(row.appointment_start)
+        dependency_end = coerce_date(row.appointment_end)
         year = int(row.year)
         month = int(row.month)
         item_company_id = int(row.company_id)
@@ -2815,7 +1953,7 @@ async def fetch_revenue_daily(
         )
         .select_from(Appointment)
         .where(
-            _appt_revenue_filters(
+            appt_revenue_filters(
                 start,
                 end,
                 company_id,
@@ -2829,7 +1967,7 @@ async def fetch_revenue_daily(
 
     if include_financials:
         payment_day = func.date(FinancialTransaction.date)
-        svc_branches = _service_revenue_union(
+        svc_branches = service_revenue_union(
             DateRange(start, end),
             company_id,
             staff_id,
@@ -2877,17 +2015,17 @@ async def fetch_revenue_daily(
 
     by_date: dict[date, dict[str, float | int]] = defaultdict(_empty_day)
     for r in svc_rows:
-        by_date[_coerce_date(r.d)]['service_revenue'] = float(r.revenue or 0)
+        by_date[coerce_date(r.d)]['service_revenue'] = float(r.revenue or 0)
     for r in appt_rows:
-        by_date[_coerce_date(r.d)]['appointments'] = int(r.appointments or 0)
+        by_date[coerce_date(r.d)]['appointments'] = int(r.appointments or 0)
     if administrator_days is not None:
         for day in by_date:
             by_date[day]['appointments'] = 0
         for day, (_, visits) in administrator_days.items():
             by_date[day]['appointments'] = visits
     for r in direct_rows:
-        by_date[_coerce_date(r.d)]['goods_revenue'] = float(r.goods_revenue or 0)
-        by_date[_coerce_date(r.d)]['topup_revenue'] = float(r.topup_revenue or 0)
+        by_date[coerce_date(r.d)]['goods_revenue'] = float(r.goods_revenue or 0)
+        by_date[coerce_date(r.d)]['topup_revenue'] = float(r.topup_revenue or 0)
     for day, opz_qty in opz_by_date.items():
         by_date[day]['opz_qty'] = opz_qty
 
@@ -2961,7 +2099,7 @@ async def fetch_top_services(
         else None
     )
     title_expr = func.trim(func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, ''))
-    group_key = _service_group_key(title_expr, Transaction.service_id)
+    group_key = service_group_key(title_expr, Transaction.service_id)
     staff_group = (Appointment.staff_id,) if group_by_staff else ()
     extra_filter = [IS_EXTRA_GROUP] if only_extra else []
     count_stmt = (
@@ -2988,9 +2126,9 @@ async def fetch_top_services(
     if only_extra:
         count_stmt = count_stmt.join(ACTIVE_GROUP_LINK, transaction_group_on())
     count_stmt = (
-        count_stmt.outerjoin(ServiceCatalog, _transaction_service_catalog_join())
+        count_stmt.outerjoin(ServiceCatalog, transaction_service_catalog_join())
         .where(
-            _appt_revenue_filters(
+            appt_revenue_filters(
                 start,
                 end,
                 company_id,
@@ -3015,7 +2153,7 @@ async def fetch_top_services(
             cast(FinancialTransaction.sold_item_id, String),
         )
     )
-    paid_group_key = _service_group_key(paid_title_expr, FinancialTransaction.sold_item_id)
+    paid_group_key = service_group_key(paid_title_expr, FinancialTransaction.sold_item_id)
     # Row-level UNION ALL, like every other call site of the helper — it requires an
     # unaggregated Select, so none of them pre-aggregate per branch. Spelled out here
     # because this is the site where doing so would actually be wrong rather than merely
@@ -3059,7 +2197,7 @@ async def fetch_top_services(
             branch.outerjoin(ServiceCatalog, _financial_service_catalog_join())
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
-                _service_paid_filters(
+                service_paid_filters(
                     start,
                     end,
                     company_id,
@@ -3069,7 +2207,7 @@ async def fetch_top_services(
                 ),
                 *([administrator_filter] if administrator_filter is not None else []),
                 *extra_filter,
-                _physical_account_condition(),
+                physical_account_condition(),
             )
         )
         if group_by_staff:
@@ -3078,7 +2216,7 @@ async def fetch_top_services(
             )
         return branch
 
-    paid_branches = _financial_appointment_branches_union(paid_branch)
+    paid_branches = financial_appointment_branches_union(paid_branch)
     paid_revenue = func.coalesce(func.sum(paid_branches.c.amount), 0.0)
     paid_stmt = (
         select(
@@ -3141,7 +2279,7 @@ async def fetch_top_services(
             ),
         })
     # service_id as the final tiebreaker: two different groups can share a blank title
-    # (the fallback in _service_group_key uses the id itself once title is empty), so
+    # (the fallback in service_group_key uses the id itself once title is empty), so
     # (revenue, sold, title) alone is not always total and ties would otherwise be
     # ordered by whatever order the query plan happened to produce.
     #
@@ -3210,7 +2348,7 @@ async def fetch_paid_goods_rows(
         )
         .outerjoin(Staff, Staff.id == attributed_staff_id)
         .where(
-            _goods_paid_filters(
+            goods_paid_filters(
                 start,
                 end,
                 company_id,
@@ -3218,7 +2356,7 @@ async def fetch_paid_goods_rows(
                 allowed_company_ids,
                 factual_at,
             ),
-            _physical_account_condition(),
+            physical_account_condition(),
         )
         .order_by(FinancialTransaction.date.asc(), FinancialTransaction.id.asc())
     )
@@ -3255,7 +2393,7 @@ async def _service_group_counts(
         .select_from(Transaction)
         .join(Appointment, Appointment.id == Transaction.appointment_id)
         .join(ACTIVE_GROUP_LINK, transaction_group_on())
-        .where(_appt_revenue_filters(start, end, company_id, factual_at=factual_at))
+        .where(appt_revenue_filters(start, end, company_id, factual_at=factual_at))
         .group_by(KpiGroup.code, KpiGroup.counts_as_extra)
     )
     return _group_facts(groups, (await db.execute(stmt)).all())
@@ -3285,7 +2423,7 @@ async def _extra_service_revenue_by_staff(
     """
     if company_ids is not None and not company_ids:
         return {}
-    branches = _financial_appointment_branches_union(
+    branches = financial_appointment_branches_union(
         lambda join_condition: (
             select(
                 Appointment.staff_id.label('staff_id'),
@@ -3296,7 +2434,7 @@ async def _extra_service_revenue_by_staff(
             .join(ACTIVE_GROUP_LINK, financial_group_on())
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
-                _service_paid_filters(
+                service_paid_filters(
                     start,
                     end,
                     None,
@@ -3304,7 +2442,7 @@ async def _extra_service_revenue_by_staff(
                     allowed_company_ids=company_ids,
                     factual_at=factual_at,
                 ),
-                _physical_account_condition(),
+                physical_account_condition(),
                 IS_EXTRA_GROUP,
                 Appointment.staff_id.is_not(None),
             )
@@ -3346,7 +2484,7 @@ async def _goods_sales_metrics(
             func.coalesce(sold_sum, 0.0).label('revenue'),
         )
         .where(
-            _goods_revenue_filters(start, end, company_id, factual_at=factual_at),
+            goods_revenue_filters(start, end, company_id, factual_at=factual_at),
             cosmetics_goods_clause(),
         )
     )
@@ -3357,38 +2495,6 @@ async def _goods_sales_metrics(
     }
 
 
-class _DayShift(FunctionElement):
-    """`expr` as a calendar day, moved by a constant number of days.
-
-    PostgreSQL (`date + n`) and SQLite (`date(x, '+n days')`) spell this differently, so it is
-    compiled per dialect and the query stays one query.
-    """
-
-    type = SQLDate()
-    inherit_cache = True
-    name = 'day_shift'
-    # `days` is rendered into the SQL text, so it must be part of the statement cache key;
-    # otherwise two shifts would share one compiled string.
-    _traverse_internals = FunctionElement._traverse_internals + [('days', InternalTraversal.dp_plain_obj)]
-
-    def __init__(self, expr, days: int):
-        self.days = int(days)
-        super().__init__(expr)
-
-
-@compiles(_DayShift)
-def _compile_day_shift(element, compiler, **kw):
-    (expr,) = element.clauses
-    sign = '+' if element.days >= 0 else '-'
-    return f'(CAST({compiler.process(expr, **kw)} AS DATE) {sign} {abs(element.days)})'
-
-
-@compiles(_DayShift, 'sqlite')
-def _compile_day_shift_sqlite(element, compiler, **kw):
-    (expr,) = element.clauses
-    return f"date({compiler.process(expr, **kw)}, '{element.days:+d} days')"
-
-
 def _booked_within_anchor_reach(visit, booking_create_date):
     """Whether `visit` is where a booking created at `booking_create_date` could be anchored.
 
@@ -3397,14 +2503,14 @@ def _booked_within_anchor_reach(visit, booking_create_date):
     stays in Python, where the timezone lives; SQL only discards what cannot qualify.
     """
     return and_(
-        visit.date >= _DayShift(booking_create_date, -2),
-        visit.date <= _DayShift(booking_create_date, 1),
+        visit.date >= DayShift(booking_create_date, -2),
+        visit.date <= DayShift(booking_create_date, 1),
     )
 
 
 def _visit_order_key(visit: Any) -> tuple[date, datetime, int]:
     """Which of a client's visits is the later one. Same order the OPZ anchor is picked by."""
-    visit_date = _coerce_date(visit.date)
+    visit_date = coerce_date(visit.date)
     return (
         visit_date,
         visit.datetime or datetime.combine(visit_date, time.min),
@@ -3536,7 +2642,7 @@ async def _opz_events(
             )
         )
     if factual_at is not None:
-        visit_filters.append(_appointment_factual_at_condition(factual_at))
+        visit_filters.append(appointment_factual_at_condition(factual_at))
     visits_stmt = (
         select(
             Appointment.company_id,
@@ -3560,7 +2666,7 @@ async def _opz_events(
     for client_key, client_visits in visits_by_client.items():
         client_visits.sort(key=_visit_order_key)
         visit_index[client_key] = (
-            [_coerce_date(visit.date) for visit in client_visits],
+            [coerce_date(visit.date) for visit in client_visits],
             client_visits,
         )
 
@@ -3596,7 +2702,7 @@ async def _opz_events(
                 client_id=int(candidate.client_id),
                 create_date=candidate.create_date,
                 event_date=create_day,
-                appointment_date=_coerce_date(candidate.date),
+                appointment_date=coerce_date(candidate.date),
                 last_visit_date=last_visit_date,
                 barber_staff_id=int(last_visit.staff_id) if last_visit.staff_id is not None else None,
                 created_user_id=(
@@ -3614,7 +2720,7 @@ async def _opz_events(
         if len(events) <= OPZ_SURVIVOR_ID_LIMIT:
             history_filters.append(Appointment.client_id.in_({event.client_id for event in events}))
         first_visit_days: dict[int, date] = {
-            int(row.client_id): _coerce_date(row.first_day)
+            int(row.client_id): coerce_date(row.first_day)
             for row in await db.execute(_first_visit_days(end, *history_filters))
         }
         events = [
@@ -3656,7 +2762,7 @@ async def _scope_opz_events(
     scoped: list[tuple[int, OpzEvent]] = []
     for item_company_id in company_ids:
         for event in await _opz_events(db, start, end, item_company_id, factual_at=factual_at):
-            if staff_id is None or _staff_in(staff_id, event.barber_staff_id):
+            if staff_id is None or staff_in(staff_id, event.barber_staff_id):
                 scoped.append((item_company_id, event))
     return scoped
 
@@ -3698,7 +2804,7 @@ async def _first_visit_count(
             .select_from(Appointment)
             .join(first_days, on_first_day)
             .where(
-                _appt_revenue_filters(
+                appt_revenue_filters(
                     dr.start,
                     dr.end,
                     company_id,
@@ -3922,7 +3028,7 @@ async def _admin_event_context(
     ).all()
     schedules_by_date: dict[date, list[Any]] = {}
     for row in schedule_rows:
-        schedules_by_date.setdefault(_coerce_date(row.date), []).append(row)
+        schedules_by_date.setdefault(coerce_date(row.date), []).append(row)
     result = (timezone, schedules_by_date)
     cache[cache_key] = result
     return result
@@ -3980,7 +3086,7 @@ async def _admin_event_assignments(
             # Without a timestamp there is no slot to test: anyone scheduled that day qualifies.
             if local_moment is None
             or _schedule_slot_covers_local_moment(
-                _coerce_date(schedule.date),
+                coerce_date(schedule.date),
                 schedule.slot_from,
                 schedule.slot_to,
                 local_moment,
@@ -4043,7 +3149,7 @@ def _scheduled_staff_ids_by_appointment(
     unique_slots = {
         (
             int(row.staff_id),
-            _coerce_date(row.date),
+            coerce_date(row.date),
             _coerce_time(row.slot_from),
             _coerce_time(row.slot_to),
         )
@@ -4539,7 +3645,7 @@ async def _administrator_service_scope(
     timezone_name = (
         await _company_timezone_names(db, [company_id])
     ).get(company_id) or DEFAULT_BRANCH_TIMEZONE
-    base_filters = _appt_revenue_filters(
+    base_filters = appt_revenue_filters(
         start,
         end,
         company_id,
@@ -4625,10 +3731,10 @@ async def _administrator_service_scope(
         int(row.id)
         for row in appointment_rows
         if (
-            _inside(_coerce_date(row.date), admin_periods)
+            _inside(coerce_date(row.date), admin_periods)
             and int(staff_id) in scheduled.get(int(row.id), set())
         ) or (
-            _inside(_coerce_date(row.date), master_periods)
+            _inside(coerce_date(row.date), master_periods)
             and row.staff_id == staff_id
         )
     )
@@ -4691,11 +3797,11 @@ async def _load_staff_schedule_coverage(
         reporting_start = await db.scalar(
             select(func.min(Appointment.date)).where(Appointment.company_id == company_id)
         ) or factual_branch_date()
-    first_reportable_date = max(start, _coerce_date(reporting_start))
+    first_reportable_date = max(start, coerce_date(reporting_start))
     # A branch that left the tenant stops being synced, so schedule coverage must not be
     # demanded past its last day — it would never arrive and the period would read partial.
     last_reportable_date = (
-        min(end, _coerce_date(reporting_end)) if reporting_end is not None else end
+        min(end, coerce_date(reporting_end)) if reporting_end is not None else end
     )
     required_start = first_reportable_date - timedelta(days=1)
     no_reportable_period = first_reportable_date > last_reportable_date
@@ -4706,7 +3812,7 @@ async def _load_staff_schedule_coverage(
                 select(
                     exists(
                         select(1).where(
-                            _appt_revenue_filters(
+                            appt_revenue_filters(
                                 first_reportable_date,
                                 last_reportable_date,
                                 company_id,
@@ -4720,24 +3826,24 @@ async def _load_staff_schedule_coverage(
         )
     covered = (no_reportable_period or (
         state is not None
-        and _coerce_date(state.period_start) <= required_start
-        and _coerce_date(state.period_end) >= last_reportable_date
+        and coerce_date(state.period_start) <= required_start
+        and coerce_date(state.period_end) >= last_reportable_date
     )) and not invalid_event_timestamps
     missing_sources = []
     if invalid_event_timestamps:
         missing_sources.append('appointments_detail')
     if not no_reportable_period and (
         state is None
-        or _coerce_date(state.period_start) > required_start
-        or _coerce_date(state.period_end) < last_reportable_date
+        or coerce_date(state.period_start) > required_start
+        or coerce_date(state.period_end) < last_reportable_date
     ):
         missing_sources.append(STAFF_SCHEDULE_SOURCE)
     return {
         'ready': covered,
         'required_start': required_start,
         'required_end': last_reportable_date,
-        'covered_start': _coerce_date(state.period_start) if state is not None else None,
-        'covered_end': _coerce_date(state.period_end) if state is not None else None,
+        'covered_start': coerce_date(state.period_start) if state is not None else None,
+        'covered_end': coerce_date(state.period_end) if state is not None else None,
         'missing_sources': missing_sources,
         'invalid_event_timestamps': invalid_event_timestamps,
     }
@@ -4832,7 +3938,7 @@ async def _admin_extra_services_by_staff(
                 .join(Appointment, Appointment.id == Transaction.appointment_id)
                 .join(ACTIVE_GROUP_LINK, transaction_group_on())
                 .where(
-                    _appt_revenue_filters(start, end, company_id, factual_at=factual_at),
+                    appt_revenue_filters(start, end, company_id, factual_at=factual_at),
                     IS_EXTRA_GROUP,
                 )
                 .group_by(Transaction.appointment_id)
@@ -4940,7 +4046,7 @@ async def _admin_assigned_records(
 
     # The visits the branch's "clients" fact counts, so a segment without barbers (no staff_id
     # clause to hide the difference) cannot hand administrators the placeholder-staffed ones.
-    appointment_filters = [_appt_revenue_filters(start, end, company_id, factual_at=factual_at)]
+    appointment_filters = [appt_revenue_filters(start, end, company_id, factual_at=factual_at)]
     if barber_staff_ids:
         appointment_filters.append(Appointment.staff_id.in_(barber_staff_ids))
 
@@ -4961,7 +4067,7 @@ async def _admin_assigned_records(
     events = [
         AdminAssignmentEvent(
             event_id=int(appointment.id),
-            event_date=_coerce_date(appointment.date),
+            event_date=coerce_date(appointment.date),
             event_moment=appointment.datetime,
             created_user_id=(
                 int(appointment.created_user_id)
@@ -5057,7 +4163,7 @@ async def _staff_fact_components_by_branch(
                 func.count(func.distinct(Appointment.id)).label('appointments'),
             )
             .where(
-                _appt_revenue_filters(
+                appt_revenue_filters(
                     start, end, company_id, factual_at=factual_at
                 )
             )
@@ -5069,7 +4175,7 @@ async def _staff_fact_components_by_branch(
         if row.staff_id is not None:
             appointments_by_staff[int(row.staff_id)] += float(row.appointments or 0)
 
-    service_branches = _service_revenue_union(
+    service_branches = service_revenue_union(
         DateRange(start, end),
         company_id,
         None,
@@ -5121,7 +4227,7 @@ async def _staff_fact_components_by_branch(
                 func.coalesce(sold_sum, 0.0).label('revenue'),
             )
             .where(
-                _goods_revenue_filters(
+                goods_revenue_filters(
                     start, end, company_id, factual_at=factual_at
                 ),
                 cosmetics_goods_clause(),
@@ -5150,7 +4256,7 @@ async def _staff_fact_components_by_branch(
             .select_from(Transaction)
             .join(Appointment, Appointment.id == Transaction.appointment_id)
             .join(ACTIVE_GROUP_LINK, transaction_group_on())
-            .where(_appt_revenue_filters(start, end, company_id, factual_at=factual_at))
+            .where(appt_revenue_filters(start, end, company_id, factual_at=factual_at))
             .group_by(Appointment.staff_id, KpiGroup.code, KpiGroup.counts_as_extra)
         )
     ).all()
@@ -5459,8 +4565,8 @@ def _manual_row_counts(row: Any, start: date, end: date, legacy_months: set[date
     they count only for the months in `legacy_months` (`_countable_manual_months`). The rule is
     the same for `reviews_qty` and `opz_qty`; the SQL twin is `_manual_row_counts_clause`.
     """
-    period_start = _coerce_date(row.period_start)
-    if period_start == _coerce_date(row.period_end):
+    period_start = coerce_date(row.period_start)
+    if period_start == coerce_date(row.period_end):
         return start <= period_start <= end
     return period_start in legacy_months
 
@@ -5645,7 +4751,7 @@ async def _manual_opz_by_month(
     for row in await _manual_fact_rows_for_role_periods(
         db, role_periods, OPZ_QTY_CODE, start, end, legacy_months
     ):
-        month_start = _coerce_date(row.period_start).replace(day=1)
+        month_start = coerce_date(row.period_start).replace(day=1)
         totals[month_start] = totals.get(month_start, 0.0) + float(row.value or 0.0)
     return totals
 
@@ -6600,15 +5706,15 @@ async def fetch_administrator_opz_daily(
             days[event.event_date][0] += 1
         if segment.records is not None:
             for record in segment.records:
-                days[_coerce_date(record.date)][1] += 1
+                days[coerce_date(record.date)][1] += 1
             continue
         rows = await db.execute(
             select(Appointment.date, func.count(func.distinct(Appointment.id)))
-            .where(_appt_revenue_filters(segment.start, segment.end, branch_id, staff_id, factual_at=factual_at))
+            .where(appt_revenue_filters(segment.start, segment.end, branch_id, staff_id, factual_at=factual_at))
             .group_by(Appointment.date)
         )
         for day, visits in rows.all():
-            days[_coerce_date(day)][1] += int(visits or 0)
+            days[coerce_date(day)][1] += int(visits or 0)
     return {day: (events, visits) for day, (events, visits) in days.items()}
 
 
@@ -6862,7 +5968,7 @@ async def fetch_staff(
     if company_id is not None:
         stmt = stmt.where(Company.id == company_id)
     if staff_id is not None:
-        stmt = stmt.where(_staff_match(Staff.id, staff_id))
+        stmt = stmt.where(staff_match(Staff.id, staff_id))
     if start is not None and end is not None:
         stmt = stmt.where(branch_window_overlap_clause(Staff.company_id, start, end))
 
@@ -6975,14 +6081,14 @@ async def level_group_staff_count(
 ) -> int:
     """People an Overview level group's numbers are about: members still working or with a completed visit.
 
-    A fired member without a completed visit (the Overview's own definition, `_appt_revenue_filters`) contributes
+    A fired member without a completed visit (the Overview's own definition, `appt_revenue_filters`) contributes
     nothing to the figures, so he is not counted. One query for the whole group.
     """
     if not members:
         return 0
     completed_visit = exists().where(
         Appointment.staff_id == Staff.id,
-        _appt_revenue_filters(
+        appt_revenue_filters(
             start, end, company_id, None, allowed_company_ids=allowed_company_ids, factual_at=factual_at
         ),
     )
@@ -7588,7 +6694,7 @@ async def save_plan_settings(
     windows = await fetch_reporting_windows(db, branch_ids)
     for branch_id in branch_ids:
         window = windows.get(branch_id)
-        if window is not None and window.end is not None and window.end < period_start:
+        if window is not None and window.left_before(period_start):
             raise ValueError(f'company {branch_id} left the tenant before {period_start:%Y-%m}')
 
     # Saving is delete-all + insert, so two saves of one month must queue up: the second would
@@ -8035,7 +7141,7 @@ async def _manual_month_values(
     legacy: dict[tuple[int, int], float] = {}
     for row in rows:
         key = (int(row.company_id), int(row.staff_id))
-        is_daily = _coerce_date(row.period_start) == _coerce_date(row.period_end)
+        is_daily = coerce_date(row.period_start) == coerce_date(row.period_end)
         if not is_daily and not row.value:
             continue
         target = daily if is_daily else legacy
@@ -8198,7 +7304,7 @@ async def _fetch_manual_facts(
         for staff in staff_ids
     } | set(stored)
     if staff_id is not None:
-        keys = {key for key in keys if _staff_in(staff_id, key[1])}
+        keys = {key for key in keys if staff_in(staff_id, key[1])}
     if allowed_staff_keys is not None:
         keys &= allowed_staff_keys
     if not keys:
@@ -8468,7 +7574,7 @@ async def _write_manual_facts(
             raise ValueError('company_id and staff_id are required for every row') from None
         if scoped_company_id is not None and item_company_id != scoped_company_id:
             raise ValueError(f'staff {item_staff_id} does not belong to selected company {scoped_company_id}')
-        if staff_id is not None and not _staff_in(staff_id, item_staff_id):
+        if staff_id is not None and not staff_in(staff_id, item_staff_id):
             raise ValueError(f'staff {item_staff_id} is not among the selected staff')
         if (item_company_id, item_staff_id) in normalized_items:
             raise ValueError(f'duplicate row for staff {item_staff_id} in company {item_company_id}')
@@ -8554,7 +7660,7 @@ async def _write_manual_facts(
     windows = await fetch_reporting_windows(db, sorted({company for company, _ in changed_items}))
     for company, staff in sorted(changed_items):
         window = windows.get(company)
-        if window is not None and window.end is not None and window.end < target:
+        if window is not None and window.left_before(target):
             raise ManualFactRowNotOpen(f'company {company} left the tenant before {target.isoformat()}, staff {staff}')
     # A whole-month value from before daily entry still covers this month: a day value next to it
     # would be counted on top. The editor shows such a row as closed; an untouched one is ignored above.

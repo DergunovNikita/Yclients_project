@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
-from dashboard_service import factual_branch_date
+from dashboard_filters import factual_branch_date
 from database import build_async_database_url
 from models import Company
 

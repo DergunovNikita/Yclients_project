@@ -31,11 +31,16 @@ from sqlalchemy import delete, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import dashboard_service
-from dashboard_service import (
-    ACCOUNT_TYPE_BUCKETS,
+import dashboard_filters
+from dashboard_filters import (
     DateRange,
     StaffSelection,
+    branches_not_yet_left,
+    fetch_reporting_windows,
+    staff_in,
+)
+from dashboard_service import (
+    ACCOUNT_TYPE_BUCKETS,
     _admin_staff_ids_by_company,
     _administrator_role_periods_by_company,
     _attach_manual_fact_authors,
@@ -46,12 +51,9 @@ from dashboard_service import (
     _not_mirror_row_clause,
     _parse_manual_day,
     _resolve_allowed_company_ids,
-    _staff_in,
     _schedule_slot_covers_local_moment,
-    branches_not_yet_left,
     current_month_administrator_keys,
     fetch_branches,
-    fetch_reporting_windows,
     fetch_revenue_by_account_type,
 )
 from models import METHOD_YANDEX_PAY, ManualPaymentDailyAmount, Staff, StaffSchedule
@@ -139,7 +141,7 @@ async def fetch_yandex_pay_shift_facts(
             )
         ).all()
         for row in schedule_rows:
-            day = dashboard_service._coerce_date(row.date)
+            day = dashboard_filters.coerce_date(row.date)
             slots.setdefault((int(row.company_id), int(row.staff_id), day), []).append((row.slot_from, row.slot_to))
     timezones = await _company_timezone_names(db, company_ids)
 
@@ -162,7 +164,7 @@ async def fetch_yandex_pay_shift_facts(
         if start <= day <= end and counted(company_id, day) and staff_id in administrators_on(company_id, day):
             facts.shifts.add((company_id, day, staff_id))
     for company_id, moment, amount in sorted(payments, key=lambda item: (item[0], item[1])):
-        day = dashboard_service._coerce_date(moment)
+        day = dashboard_filters.coerce_date(moment)
         key = (company_id, day)
         facts.cashless[key] = facts.cashless.get(key, 0.0) + amount
         if key not in facts.administrators:
@@ -260,7 +262,7 @@ async def fetch_yandex_pay_daily_editor(
     stored = await _stored_for_day(db, target, company_ids)
     keys = {(company, staff) for company, ids in admin_ids_by_company.items() for staff in ids} | set(stored)
     if staff_id is not None:
-        keys = {key for key in keys if _staff_in(staff_id, key[1])}
+        keys = {key for key in keys if staff_in(staff_id, key[1])}
     if allowed_staff_keys is not None:
         keys &= allowed_staff_keys
     if not keys:
@@ -298,7 +300,7 @@ async def fetch_yandex_pay_daily_editor(
             target,
             target,
             company_ids,
-            factual_at=dashboard_service.factual_now(),
+            factual_at=dashboard_filters.factual_now(),
             entries=await fetch_yandex_pay_daily_entries(db, target, target, company_ids),
         )
         if money_visible
@@ -343,7 +345,7 @@ async def fetch_yandex_pay_daily_editor(
     in_scope = [
         amount
         for (company, _, staff), amount in month_entries.items()
-        if (staff_id is None or _staff_in(staff_id, staff))
+        if (staff_id is None or staff_in(staff_id, staff))
         and (allowed_staff_keys is None or (company, staff) in allowed_staff_keys)
     ]
     payload['month_total_value'] = round(float(sum(in_scope, Decimal(0))), 2)
@@ -388,7 +390,7 @@ async def save_yandex_pay_daily(
             raise ValueError('company_id and staff_id are required for every row') from None
         if company_id is not None and item_company_id != int(company_id):
             raise ValueError(f'company {item_company_id} does not match selected company {company_id}')
-        if staff_id is not None and not _staff_in(staff_id, item_staff_id):
+        if staff_id is not None and not staff_in(staff_id, item_staff_id):
             raise ValueError(f'staff {item_staff_id} is not among the selected staff')
         key = (item_company_id, item_staff_id)
         if key in normalized:
@@ -446,10 +448,10 @@ async def save_yandex_pay_daily(
     windows = await fetch_reporting_windows(db, sorted({company for company, _ in changed}))
     for company, staff in sorted(changed):
         window = windows.get(company)
-        if window is not None and window.end is not None and window.end < target:
+        if window is not None and window.left_before(target):
             raise PaymentRowNotOpen(f'company {company} left the tenant before {target.isoformat()}, staff {staff}')
 
-    now = dashboard_service.factual_now()
+    now = dashboard_filters.factual_now()
     for key, (value, previous) in sorted(changed.items()):
         row = stored.get(key)
         if row is None:

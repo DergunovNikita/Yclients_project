@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from sqlalchemy import func
 
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
-from dashboard_service import factual_branch_date
+from dashboard_filters import factual_branch_date
 from database import init_database
 from models import Appointment, Company
 from sync_control import SyncControlService

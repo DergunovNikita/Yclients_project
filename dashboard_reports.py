@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import dashboard_service
+import dashboard_filters
 import reports_clients
 import reports_feedback
 import reports_finance
@@ -30,7 +30,8 @@ from auth_scope import (
     can_view_report_usage,
     can_view_yandex_pay,
 )
-from dashboard_service import DateRange, StaffSelection, _appointment_company_ids
+from dashboard_filters import DateRange, StaffSelection
+from dashboard_service import _appointment_company_ids
 from models import Company, Staff
 from payment_methods import DAILY_ENTRY_FROM
 from report_payload import ReportInputError, ReportRequest
@@ -41,7 +42,7 @@ REPORT_GRANULARITIES = {'day', 'week', 'month'}
 def _report_now() -> datetime:
     # Reports read the same clock as the rest of the dashboard, through the module so that
     # freezing the dashboard clock (`freeze_now`) reaches reports too.
-    return dashboard_service.factual_now()
+    return dashboard_filters.factual_now()
 
 
 # Platform-admin only (`can_view_report_usage`) and built by the route with a tenant, unlike every other report.

@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, case, distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import dashboard_service
+import dashboard_filters
 from auth_hierarchy import PLATFORM_ADMIN_ROLE
 from auth_scope import AccessContext
 from dashboard_reports import REPORT_REGISTRY, REPORT_USAGE_ID
@@ -147,7 +147,7 @@ def track_report_usage(
         yield probe
         return
     began = asyncio.get_running_loop().time()
-    moment = dashboard_service.factual_now()
+    moment = dashboard_filters.factual_now()
     status_code: int | None = None
     try:
         yield probe
@@ -170,7 +170,7 @@ def track_report_usage(
                         report_id=report_id,
                         requested_report_id=requested_report_id if requested_report_id != report_id else None,
                         created_at=moment,
-                        usage_day=dashboard_service.factual_branch_date(moment),
+                        usage_day=dashboard_filters.factual_branch_date(moment),
                         duration_ms=max(0, round((asyncio.get_running_loop().time() - began) * 1000)),
                         status_code=status_code,
                         source_status=probe.source_status,

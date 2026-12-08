@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import and_, case, exists, func, select
 from sqlalchemy.orm import aliased
 
-from dashboard_service import _company_scope_clause, _staff_match, day_window, reporting_window_clause
+from dashboard_filters import company_scope_clause, day_window, reporting_window_clause, staff_match
 from models import Comment, Company, Staff
 from report_common import percent
 from report_payload import (
@@ -55,11 +55,11 @@ def _review_conditions(req: ReportRequest) -> list[Any]:
         reporting_window_clause(Comment.company_id, Comment.date),
         ~anonymous_twin,
     ]
-    scope = _company_scope_clause(Comment.company_id, req.company_id, req.allowed_company_ids)
+    scope = company_scope_clause(Comment.company_id, req.company_id, req.allowed_company_ids)
     if scope is not None:
         conditions.append(scope)
     if req.staff_id is not None:
-        conditions.append(_staff_match(Comment.master_id, req.staff_id))
+        conditions.append(staff_match(Comment.master_id, req.staff_id))
     return conditions
 
 

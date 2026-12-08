@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 import auth_deps
+import dashboard_filters
 import dashboard_service
 import payment_methods
 from auth_scope import AccessContext, can_view_branch_payments
@@ -222,7 +223,7 @@ async def test_month_axis_is_bounded_like_every_other_time_axis():
 @pytest.mark.asyncio
 async def test_buckets_add_up_to_the_overview_revenue(seeded):
     breakdown = await dashboard_service.fetch_revenue_by_account_type(
-        seeded, dashboard_service.DateRange(*AUGUST), [1, 2, 3, 4, 6], FROZEN_NOW
+        seeded, dashboard_filters.DateRange(*AUGUST), [1, 2, 3, 4, 6], FROZEN_NOW
     )
     network = 0.0
     for company_id, expected in EXPECTED.items():
@@ -970,7 +971,7 @@ async def _seed_july(session):
 @pytest.mark.asyncio
 async def test_monthly_buckets_add_up_to_the_period_buckets(seeded):
     await _seed_july(seeded)
-    period = dashboard_service.DateRange(*JULY_AUGUST)
+    period = dashboard_filters.DateRange(*JULY_AUGUST)
     ids = [1, 2, 3, 4, 6]
     whole = await dashboard_service.fetch_revenue_by_account_type(seeded, period, ids, FROZEN_NOW)
     monthly = await dashboard_service.fetch_revenue_by_account_type(seeded, period, ids, FROZEN_NOW, by_month=True)

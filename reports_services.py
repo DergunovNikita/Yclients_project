@@ -6,12 +6,12 @@ from typing import Any
 
 from sqlalchemy import and_, case, func, select
 
-from dashboard_service import (
-    _appt_revenue_filters,
-    _service_group_key,
-    _transaction_service_catalog_join,
-    fetch_top_services,
+from dashboard_filters import (
+    appt_revenue_filters,
+    service_group_key,
+    transaction_service_catalog_join,
 )
+from dashboard_service import fetch_top_services
 from models import Appointment, ServiceCatalog, Transaction
 from report_common import percent
 from report_payload import (
@@ -208,7 +208,7 @@ async def build_service_staff_profit(req: ReportRequest) -> dict[str, Any]:
 
 async def build_service_combos(req: ReportRequest) -> dict[str, Any]:
     title_expr = func.trim(func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, ''))
-    group_key = _service_group_key(title_expr, Transaction.service_id)
+    group_key = service_group_key(title_expr, Transaction.service_id)
     # One row per (visit, service): the visit lines repeat a service, and a pair must count a visit once.
     # A CTE because the pair self-join reads it twice and PostgreSQL then materializes it once.
     visit_services = (
@@ -220,9 +220,9 @@ async def build_service_combos(req: ReportRequest) -> dict[str, Any]:
         )
         .select_from(Transaction)
         .join(Appointment, Appointment.id == Transaction.appointment_id)
-        .outerjoin(ServiceCatalog, _transaction_service_catalog_join())
+        .outerjoin(ServiceCatalog, transaction_service_catalog_join())
         .where(
-            _appt_revenue_filters(
+            appt_revenue_filters(
                 req.start,
                 req.end,
                 req.company_id,

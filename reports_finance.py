@@ -10,33 +10,35 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dashboard_service import (
+from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     SERVICE_SOLD_ITEM_TYPE,
     DateRange,
     ReportingWindow,
     StaffSelection,
-    _appointment_factual_at_condition,
+    appointment_factual_at_condition,
+    business_appointment_condition,
+    business_financial_master_condition,
+    coerce_date,
+    company_scope_clause,
+    direct_revenue_classifiers,
+    factual_branch_date,
+    fetch_reporting_windows,
+    financial_appointment_match_condition,
+    physical_account_condition,
+    reporting_window_clause,
+    staff_in,
+    staff_match,
+)
+from dashboard_service import (
     _average_check_block,
-    _business_financial_master_condition,
-    _coerce_date,
-    _company_scope_clause,
-    _direct_revenue_classifiers,
     _opz_split_fields,
     _pct_change,
-    _physical_account_condition,
     _source_coverage_status,
-    _staff_in,
-    _staff_match,
-    business_appointment_condition,
-    factual_branch_date,
     fetch_branches,
     fetch_opz_year_facts,
-    fetch_reporting_windows,
     fetch_revenue_daily,
     fetch_year_over_year_facts,
-    financial_appointment_match_condition,
-    reporting_window_clause,
 )
 from models import AccountCatalog, Appointment, FinancialTransaction, Staff, SyncSourceState
 from payment_methods import (
@@ -215,15 +217,15 @@ async def _year_over_year_activity_bounds(
     appointment_conditions = [
         Appointment.date.is_not(None),
         Appointment.attendance == COMPLETED_ATTENDANCE,
-        _appointment_factual_at_condition(now),
+        appointment_factual_at_condition(now),
         business_appointment_condition(),
         reporting_window_clause(Appointment.company_id, Appointment.date),
     ]
-    scope = _company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
+    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
     if scope is not None:
         appointment_conditions.append(scope)
     if staff_id is not None:
-        appointment_conditions.append(_staff_match(Appointment.staff_id, staff_id))
+        appointment_conditions.append(staff_match(Appointment.staff_id, staff_id))
     appointment_bounds = (
         await db.execute(
             select(
@@ -239,19 +241,19 @@ async def _year_over_year_activity_bounds(
         FinancialTransaction.amount > 0,
         FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
         Appointment.attendance == COMPLETED_ATTENDANCE,
-        _appointment_factual_at_condition(now),
+        appointment_factual_at_condition(now),
         business_appointment_condition(),
-        _physical_account_condition(),
-        # Both anchors, matching _service_paid_filters — the payment clause is what
+        physical_account_condition(),
+        # Both anchors, matching service_paid_filters — the payment clause is what
         # stops this bound from opening a year the branch predates.
         reporting_window_clause(Appointment.company_id, Appointment.date),
         reporting_window_clause(FinancialTransaction.company_id, payment_day),
     ]
-    scope = _company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
+    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
     if scope is not None:
         service_conditions.append(scope)
     if staff_id is not None:
-        service_conditions.append(_staff_match(Appointment.staff_id, staff_id))
+        service_conditions.append(staff_match(Appointment.staff_id, staff_id))
     service_bounds = (
         await db.execute(
             select(
@@ -270,17 +272,17 @@ async def _year_over_year_activity_bounds(
         )
     ).one()
 
-    direct_component = or_(*_direct_revenue_classifiers(staff_id))
+    direct_component = or_(*direct_revenue_classifiers(staff_id))
     direct_conditions = [
         FinancialTransaction.date.is_not(None),
         FinancialTransaction.date <= now,
         FinancialTransaction.amount > 0,
-        _business_financial_master_condition(now),
-        _physical_account_condition(),
+        business_financial_master_condition(now),
+        physical_account_condition(),
         direct_component,
         reporting_window_clause(FinancialTransaction.company_id, payment_day),
     ]
-    scope = _company_scope_clause(FinancialTransaction.company_id, company_id, allowed_company_ids)
+    scope = company_scope_clause(FinancialTransaction.company_id, company_id, allowed_company_ids)
     if scope is not None:
         direct_conditions.append(scope)
     direct_bounds = (
@@ -306,7 +308,7 @@ async def _year_over_year_activity_bounds(
         direct_bounds,
     )
     starts = [
-        _coerce_date(bounds.activity_start)
+        coerce_date(bounds.activity_start)
         for bounds in component_bounds
         if bounds.activity_start is not None
     ]
@@ -1260,7 +1262,7 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
     selected = req.staff_id
 
     def chosen(staff_id: int) -> bool:
-        return selected is None or _staff_in(selected, staff_id)
+        return selected is None or staff_in(selected, staff_id)
 
     entered_by_admin: dict[tuple[int, int], dict[date, Decimal]] = defaultdict(dict)
     for (company_id, day, staff_id), amount in entries.items():

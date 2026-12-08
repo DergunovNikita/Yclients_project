@@ -43,7 +43,7 @@ from onboarding_routes import router as onboarding_router
 from database import get_async_db, init_async_database
 from portal_audit import log_portal_audit
 from models import YClientsCredential
-from dashboard_service import PeriodOutOfRangeError
+from dashboard_filters import PeriodOutOfRangeError
 from sync_jobs import SyncJobService
 from sync_orchestrator import get_sync_status
 from sync_security import validate_sync_token

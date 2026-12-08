@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import sessionmaker
 
 import api
+import dashboard_filters
 import dashboard_reports
 import dashboard_routes
-import dashboard_service
 import report_usage
 from api import app
 from auth_scope import AccessContext
@@ -110,7 +110,7 @@ async def test_opening_a_report_records_one_event(async_session, usage_app):
     assert row.compare_used is True and row.staff_filter is False and row.company_filter is True
     assert (row.granularity, row.period_days, row.period_preset) == ('week', 31, 'month')
     assert row.duration_ms >= 0
-    assert row.usage_day == dashboard_service.factual_branch_date(row.created_at)
+    assert row.usage_day == dashboard_filters.factual_branch_date(row.created_at)
 
 
 @pytest.mark.asyncio

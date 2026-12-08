@@ -8,6 +8,7 @@ import re
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
 
+import dashboard_filters
 import dashboard_service
 from models import Appointment, GoodCatalog
 
@@ -17,7 +18,7 @@ def _compile(statement, dialect):
 
 
 def _title_contains(marker):
-    return select(GoodCatalog.good_id).where(dashboard_service._TitleContains(GoodCatalog.title, marker))
+    return select(GoodCatalog.good_id).where(dashboard_filters._TitleContains(GoodCatalog.title, marker))
 
 
 def test_postgres_title_marker_keeps_the_like_floor_under_ilike():

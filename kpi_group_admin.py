@@ -14,13 +14,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import INT32_MAX, INT32_MIN
-from dashboard_service import (
-    branch_order_by,
+from dashboard_filters import (
     branch_window_overlap_clause,
     factual_branch_date,
     factual_now,
     fetch_reporting_windows,
 )
+from dashboard_service import branch_order_by
 from kpi_groups import (
     KPI_GROUP_TITLE_TAKEN_DETAIL,
     KPI_GROUP_UNAVAILABLE_DETAIL,
@@ -418,7 +418,7 @@ async def _editable_service_catalog(
     # The listing hides a branch that has left the tenant; a stale tab must not regroup its services,
     # which would rewrite the extra-service figures of history the reports still show.
     window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
-    if window is not None and window.end is not None and window.end < factual_branch_date():
+    if window is not None and window.left_before(factual_branch_date()):
         raise ValueError('company is not allowed')
     catalog = await db.get(ServiceCatalog, {'company_id': company_id, 'service_id': service_id})
     if catalog is None:

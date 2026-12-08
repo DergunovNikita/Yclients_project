@@ -16,22 +16,25 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import dashboard_filters
 import dashboard_service
+from dashboard_filters import (
+    DateRange,
+    branches_not_yet_left,
+    factual_branch_date,
+    fetch_reporting_windows,
+    reporting_window_clause,
+)
 from dashboard_service import (
     ACCOUNT_TYPE_BUCKETS,
     OTHER_ACCOUNT_BUCKET,
-    DateRange,
     _attach_manual_fact_authors,
     _month_slices,
     _month_value,
     _not_mirror_row_clause,
     _plan_month_range,
-    branches_not_yet_left,
-    factual_branch_date,
     fetch_branches,
-    fetch_reporting_windows,
     fetch_revenue_by_account_type,
-    reporting_window_clause,
 )
 from models import METHOD_YANDEX_PAY, ManualPaymentAmount, ManualPaymentDailyAmount
 from portal_audit import log_portal_audit
@@ -202,7 +205,7 @@ async def fetch_yandex_pay_editor(
     # the day window); a started month closed by the daily entry still shows its real cashless sum.
     if company_ids and month_start <= today.replace(day=1):
         by_type = await fetch_revenue_by_account_type(
-            db, DateRange(month_start, month_end), company_ids, dashboard_service.factual_now()
+            db, DateRange(month_start, month_end), company_ids, dashboard_filters.factual_now()
         )
     rows = []
     for branch in branches:
@@ -330,7 +333,7 @@ async def save_yandex_pay(
     if not pending:
         return
 
-    now = dashboard_service.factual_now()
+    now = dashboard_filters.factual_now()
     for branch_id, ((new_value, new_through), (previous_value, previous_through)) in sorted(pending.items()):
         row = stored.get(branch_id)
         if row is None:
@@ -463,7 +466,7 @@ async def fetch_yandex_pay_daily_entries(
         )
     )
     return {
-        (int(row.company_id), dashboard_service._coerce_date(row.day), int(row.staff_id)): Decimal(str(row.amount))
+        (int(row.company_id), dashboard_filters.coerce_date(row.day), int(row.staff_id)): Decimal(str(row.amount))
         for row in rows.all()
     }
 
@@ -489,7 +492,7 @@ async def _cashless_days(
     )
     sums: dict[tuple[int, date], float] = {}
     for (branch_id, moment), buckets in by_moment.items():
-        key = (branch_id, dashboard_service._coerce_date(moment))
+        key = (branch_id, dashboard_filters.coerce_date(moment))
         sums[key] = sums.get(key, 0.0) + buckets.get(ACCOUNT_TYPE_BUCKETS[1], 0.0)
     days: dict[int, set[date]] = {}
     for (branch_id, day), amount in sums.items():

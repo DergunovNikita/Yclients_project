@@ -7,6 +7,7 @@ from datetime import date, datetime
 import pytest
 from sqlalchemy import event, select
 
+import dashboard_filters
 import dashboard_service
 from kpi_helpers import extra_service
 from models import (
@@ -240,15 +241,15 @@ async def test_administrator_clients_skip_placeholder_staffed_visits(async_sessi
 
 
 def test_a_window_at_the_start_of_the_calendar_has_no_baseline():
-    with pytest.raises(dashboard_service.PeriodOutOfRangeError):
-        dashboard_service.DateRange(date(1, 1, 10), date(1, 1, 20)).previous_period('month')
-    with pytest.raises(dashboard_service.PeriodOutOfRangeError):
-        dashboard_service.DateRange(date(1, 2, 10), date(1, 2, 20)).previous_period('year')
-    with pytest.raises(dashboard_service.PeriodOutOfRangeError):
-        dashboard_service.DateRange(date(1, 1, 10), date(1, 2, 10)).previous_period()
+    with pytest.raises(dashboard_filters.PeriodOutOfRangeError):
+        dashboard_filters.DateRange(date(1, 1, 10), date(1, 1, 20)).previous_period('month')
+    with pytest.raises(dashboard_filters.PeriodOutOfRangeError):
+        dashboard_filters.DateRange(date(1, 2, 10), date(1, 2, 20)).previous_period('year')
+    with pytest.raises(dashboard_filters.PeriodOutOfRangeError):
+        dashboard_filters.DateRange(date(1, 1, 10), date(1, 2, 10)).previous_period()
     # A window with room before it is untouched.
-    assert dashboard_service.DateRange(date(2025, 3, 1), date(2025, 3, 31)).previous_period('month') == (
-        dashboard_service.DateRange(date(2025, 2, 1), date(2025, 2, 28))
+    assert dashboard_filters.DateRange(date(2025, 3, 1), date(2025, 3, 31)).previous_period('month') == (
+        dashboard_filters.DateRange(date(2025, 2, 1), date(2025, 2, 28))
     )
 
 

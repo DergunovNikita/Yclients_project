@@ -9,7 +9,8 @@ from typing import Any
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from dashboard_service import StaffSelection, fetch_plan_fact
+from dashboard_filters import StaffSelection
+from dashboard_service import fetch_plan_fact
 from report_payload import (
     MONEY_FORMAT,
     NUMBER_FORMAT,

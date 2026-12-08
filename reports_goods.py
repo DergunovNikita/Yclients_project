@@ -9,16 +9,16 @@ from typing import Any
 from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dashboard_service import (
-    _appt_revenue_filters,
-    _coerce_date,
-    _financial_appointment_branches_union,
-    _goods_paid_filters,
-    _goods_revenue_filters,
-    _physical_account_condition,
-    fetch_paid_goods_rows,
+from dashboard_filters import (
+    appt_revenue_filters,
+    coerce_date,
+    financial_appointment_branches_union,
     financial_appointment_match_condition,
+    goods_paid_filters,
+    goods_revenue_filters,
+    physical_account_condition,
 )
+from dashboard_service import fetch_paid_goods_rows
 from models import AccountCatalog, Appointment, Company, FinancialTransaction, GoodTransaction
 from plan_config import normalize_plan_text
 from report_common import percent, period_key, period_starts
@@ -47,7 +47,7 @@ def _goods_payment_conditions(req: ReportRequest, *, by_seller: bool) -> list[An
     to no visit have no such side: they follow the seller, like revenue and units (`fetch_paid_goods_rows`).
     """
     return [
-        _goods_paid_filters(
+        goods_paid_filters(
             req.start,
             req.end,
             req.company_id,
@@ -55,13 +55,13 @@ def _goods_payment_conditions(req: ReportRequest, *, by_seller: bool) -> list[An
             req.allowed_company_ids,
             req.factual_at,
         ),
-        _physical_account_condition(),
+        physical_account_condition(),
     ]
 
 
 def _visit_conditions(req: ReportRequest, *, with_staff: bool) -> Any:
     """Completed visits exactly as the Overview counts them."""
-    return _appt_revenue_filters(
+    return appt_revenue_filters(
         req.start,
         req.end,
         req.company_id,
@@ -77,7 +77,7 @@ async def _completed_visits_by_day(req: ReportRequest) -> dict[date, int]:
         .where(_visit_conditions(req, with_staff=True))
         .group_by(Appointment.date)
     )
-    return {_coerce_date(row.day): int(row.visits) for row in (await req.db.execute(stmt)).all()}
+    return {coerce_date(row.day): int(row.visits) for row in (await req.db.execute(stmt)).all()}
 
 
 async def _goods_visits_by_day(req: ReportRequest) -> dict[date, int]:
@@ -99,7 +99,7 @@ async def _goods_visits_by_day(req: ReportRequest) -> dict[date, int]:
         .where(*_goods_payment_conditions(req, by_seller=False))
         .correlate(None)
     )
-    branches = _financial_appointment_branches_union(
+    branches = financial_appointment_branches_union(
         lambda join_condition: (
             select(Appointment.id.label('appointment_id'), Appointment.date.label('day'))
             .select_from(FinancialTransaction)
@@ -113,7 +113,7 @@ async def _goods_visits_by_day(req: ReportRequest) -> dict[date, int]:
     stmt = select(branches.c.day, func.count(func.distinct(branches.c.appointment_id)).label('visits')).group_by(
         branches.c.day
     )
-    return {_coerce_date(row.day): int(row.visits) for row in (await req.db.execute(stmt)).all()}
+    return {coerce_date(row.day): int(row.visits) for row in (await req.db.execute(stmt)).all()}
 
 
 async def _unlinked_goods_sales(req: ReportRequest) -> tuple[int, float]:
@@ -153,7 +153,7 @@ async def _sold_units(req: ReportRequest) -> list[Any]:
             func.coalesce(func.sum(func.abs(func.coalesce(GoodTransaction.amount, 0.0))), 0.0).label('units'),
         )
         .where(
-            _goods_revenue_filters(
+            goods_revenue_filters(
                 req.start, req.end, req.company_id, req.staff_id, req.allowed_company_ids, req.factual_at
             )
         )
@@ -245,7 +245,7 @@ def _period_rows(
     for key in axis:
         periods[key]
     for row in unit_rows:
-        periods[period_key(_coerce_date(row.day), granularity)]['units'] += float(row.units or 0)
+        periods[period_key(coerce_date(row.day), granularity)]['units'] += float(row.units or 0)
     for row in paid_rows:
         item = periods[period_key(row['date'], granularity)]
         item['revenue'] += row['amount']

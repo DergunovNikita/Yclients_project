@@ -10,25 +10,25 @@ from typing import Any
 from sqlalchemy import and_, case, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dashboard_service import (
+from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     DateRange,
+    DayShift,
     StaffSelection,
-    _appointment_factual_at_condition,
-    _company_scope_clause,
-    _DayShift,
-    _physical_account_condition,
-    _service_paid_filters,
-    _service_revenue_union,
-    _staff_match,
+    appointment_factual_at_condition,
     business_appointment_condition,
+    company_scope_clause,
     factual_branch_date,
-    fetch_client_mix_metrics,
     fetch_reporting_windows,
     financial_appointment_match_condition,
+    physical_account_condition,
     reporting_window_clause,
+    service_paid_filters,
+    service_revenue_union,
     shift_months_back,
+    staff_match,
 )
+from dashboard_service import fetch_client_mix_metrics
 from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
 from report_common import appointment_conditions, month_end, month_label, percent, short_month_label
 from report_payload import (
@@ -75,9 +75,9 @@ def _visit_filters(req: ReportRequest) -> list[Any]:
         Appointment.client_id.is_not(None),
         business_appointment_condition(),
         reporting_window_clause(Appointment.company_id, Appointment.date),
-        _appointment_factual_at_condition(req.factual_at),
+        appointment_factual_at_condition(req.factual_at),
     ]
-    scope = _company_scope_clause(Appointment.company_id, req.company_id, req.allowed_company_ids)
+    scope = company_scope_clause(Appointment.company_id, req.company_id, req.allowed_company_ids)
     if scope is not None:
         filters.append(scope)
     return filters
@@ -94,7 +94,7 @@ async def _branch_horizons(req: ReportRequest) -> dict[int, date]:
     return {
         company_id: window.end
         for company_id, window in windows.items()
-        if window.end is not None and window.end < today
+        if window.left_before(today)
     }
 
 
@@ -141,7 +141,7 @@ async def _clients_rows(
             ),
         )
         .where(
-            _service_paid_filters(
+            service_paid_filters(
                 start,
                 end,
                 company_id,
@@ -149,7 +149,7 @@ async def _clients_rows(
                 allowed_company_ids=allowed_company_ids,
                 factual_at=factual_at,
             ),
-            _physical_account_condition(),
+            physical_account_condition(),
         )
         .group_by(Appointment.client_id)
     )
@@ -428,7 +428,7 @@ async def _cohort_rows(req: ReportRequest, first_from: date, first_to: date) -> 
         .group_by(clients.c.company_id, year, month)
     )
     if req.staff_id is not None:
-        stmt = stmt.where(_staff_match(clients.c.first_staff_id, req.staff_id))
+        stmt = stmt.where(staff_match(clients.c.first_staff_id, req.staff_id))
     return (await req.db.execute(stmt)).all()
 
 
@@ -590,13 +590,13 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
         ranked.c.date <= _churn_cutoff(ranked.c.company_id, horizons, today),
     )
     if req.staff_id is not None:
-        churned_stmt = churned_stmt.where(_staff_match(ranked.c.staff_id, req.staff_id))
+        churned_stmt = churned_stmt.where(staff_match(ranked.c.staff_id, req.staff_id))
     # Read twice below (revenue and the grouping); a CTE keeps the window function to one pass.
     churned = churned_stmt.cte('churned')
 
     # A churned client's last visit lies in [start, end], so the payments read are bounded by that
     # window widened back by the lookback; without it the join scans every payment ever made.
-    service_rows = _service_revenue_union(
+    service_rows = service_revenue_union(
         DateRange(_lookback_start(req.start), min(req.end, today)),
         req.company_id,
         None,
@@ -624,8 +624,8 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
             )
         )
         .where(
-            service_rows.c.paid_at >= _DayShift(churned.c.last_date, -(REVENUE_LOOKBACK_DAYS - 1)),
-            service_rows.c.paid_at < _DayShift(churned.c.last_date, 1),
+            service_rows.c.paid_at >= DayShift(churned.c.last_date, -(REVENUE_LOOKBACK_DAYS - 1)),
+            service_rows.c.paid_at < DayShift(churned.c.last_date, 1),
         )
         .group_by(service_rows.c.company_id, service_rows.c.client_id)
         .subquery()
@@ -667,7 +667,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
         .group_by(Appointment.company_id, Appointment.client_id)
     )
     if req.staff_id is not None:
-        period_clients = period_clients.where(_staff_match(Appointment.staff_id, req.staff_id))
+        period_clients = period_clients.where(staff_match(Appointment.staff_id, req.staff_id))
     share_base_clients = int(await req.db.scalar(select(func.count()).select_from(period_clients.subquery())) or 0)
 
     months: dict[date, dict[str, Any]] = {}

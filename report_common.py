@@ -11,14 +11,14 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Callable
 
-from dashboard_service import (
+from dashboard_filters import (
     COMPLETED_ATTENDANCE,
-    _appointment_factual_at_condition,
     StaffSelection,
-    _company_scope_clause,
-    _staff_match,
+    appointment_factual_at_condition,
     business_appointment_condition,
+    company_scope_clause,
     reporting_window_clause,
+    staff_match,
 )
 from models import Appointment
 from report_payload import MAX_PERIOD_BUCKETS, ReportInputError
@@ -47,12 +47,12 @@ def appointment_conditions(
         conditions.append(Appointment.date >= start)
     if attended_only:
         conditions.append(Appointment.attendance == COMPLETED_ATTENDANCE)
-    conditions.append(_appointment_factual_at_condition(factual_at))
-    scope = _company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
+    conditions.append(appointment_factual_at_condition(factual_at))
+    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
     if scope is not None:
         conditions.append(scope)
     if staff_id is not None:
-        conditions.append(_staff_match(Appointment.staff_id, staff_id))
+        conditions.append(staff_match(Appointment.staff_id, staff_id))
     return conditions
 
 
