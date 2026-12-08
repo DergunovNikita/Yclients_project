@@ -1,4 +1,4 @@
-"""Send a test auth email. Usage: python scripts/test_smtp.py recipient@example.com"""
+"""Send a test auth email. Usage: python scripts/send_test_email.py recipient@example.com"""
 from __future__ import annotations
 
 import argparse

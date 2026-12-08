@@ -56,7 +56,7 @@ scripts/            — служебные: `set_reporting_window` (окно о�
                       `npm test`, сборка), `dev-env.sh` (окружение `.venv`), `nginx-allowlist.mjs` (`deploy/nginx/routes.mjs` →
                       `deploy/nginx/api-allowlist.conf`), `enqueue-sync.py` (задача через `/sync/trigger`), `sync-log-summary.py`
                       (сводка `sync_*.log`), `report_payload_snapshot.py` (золотой diff ответов отчётов до/после правки),
-                      `test_smtp.py` (тестовое письмо)
+                      `send_test_email.py` (тестовое письмо)
 
 # Портал (личные кабинеты, multi-tenant)
 auth_routes.py      — эндпоинты аутентификации + администрирование пользователей
@@ -1710,7 +1710,7 @@ PostgreSQL), взятый **до** чтения снимка; столкнове
 ```bash
 cd web && npm test                      # все web/tests/*.test.mjs по глобу; test:auth — быстрое подмножество (auth-runtime), его зовёт preflight.sh
 cd web && npm run scan:auth-tokens      # токены авторизации в исходниках web/ (CI и scripts/check.sh); scan:auth-build — то же по dist
-pytest tests/                           # все тесты; `pytest.ini` задаёт `testpaths = tests`, `scripts/test_smtp.py` при сборе не импортируется
+pytest tests/                           # все тесты; `pytest.ini` задаёт `testpaths = tests`
 pytest tests/test_sync_parsing.py       # unit без БД
 pytest tests/test_api.py                # app-уровень: auth-гейты, sync control, health-пробы, middleware (SQLite in-memory)
 
