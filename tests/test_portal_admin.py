@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from clock import utcnow
 import api
+import auth_admin_routes
 import auth_routes
 import portal_account_provision
 import portal_staff_sync
@@ -60,7 +61,7 @@ async def tenant_db(async_session, monkeypatch):
         auth_routes, 'get_async_session_factory', lambda: async_sessionmaker(async_session.bind, expire_on_commit=False)
     )
     # The test environment has no SMTP, so mail would be console-only; these tests are about accounts, not delivery.
-    monkeypatch.setattr(auth_routes, 'email_is_deliverable', lambda: True)
+    monkeypatch.setattr(auth_admin_routes, 'email_is_deliverable', lambda: True)
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([Company(id=1, title='Branch 1', group_id=1), Company(id=2, title='Branch 2', group_id=1)])
     async_session.add(PortalAccount(id=1, label='Tenant', created_at=utcnow()))
@@ -358,7 +359,7 @@ async def test_distribute_credentials_survives_a_database_error_outside_the_send
             db.add(_user(999, 'barber', email='user12@example.com'))  # the e-mail of a stored user: unique violation
             await db.flush()
 
-    monkeypatch.setattr('auth_routes.send_account_invite_email', broken_first)
+    monkeypatch.setattr('auth_admin_routes.send_account_invite_email', broken_first)
 
     async def override_db():
         yield tenant_db
@@ -399,7 +400,7 @@ async def test_distribute_credentials_keeps_mailing_every_user_after_one_failure
             raise RuntimeError('smtp down')
         await db.commit()
 
-    monkeypatch.setattr('auth_routes.send_account_invite_email', fails_once)
+    monkeypatch.setattr('auth_admin_routes.send_account_invite_email', fails_once)
 
     async def override_db():
         yield tenant_db

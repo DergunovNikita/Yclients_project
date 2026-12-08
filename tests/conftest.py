@@ -205,6 +205,103 @@ async def client(async_session):
         yield http
 
 
+@pytest_asyncio.fixture
+async def auth_db(async_session, monkeypatch):
+    """One tenant with two branches, an owner, a manager and a branch admin; the `test_auth_*` modules build on it."""
+    import auth_admin_routes
+    import auth_routes
+    from helpers import cached_password_hash
+
+    # Mail goes out from a background task on its own session; point it at the same in-memory database.
+    monkeypatch.setattr(
+        auth_routes, 'get_async_session_factory', lambda: async_sessionmaker(async_session.bind, expire_on_commit=False)
+    )
+    # The test environment has no SMTP, so mail would be console-only; most tests are about accounts, not mail.
+    monkeypatch.setattr(auth_admin_routes, 'email_is_deliverable', lambda: True)
+    async_session.add(Group(id=1, external_id=1, title='G1'))
+    async_session.add(Company(id=1, external_id=1, title='Branch 1', group_id=1))
+    async_session.add(Company(id=2, external_id=2, title='Branch 2', group_id=1))
+    async_session.add(PortalAccount(id=1, label='Default tenant', created_at=utcnow()))
+    async_session.add(PortalBranch(portal_account_id=1, company_id=1))
+    async_session.add(PortalBranch(portal_account_id=1, company_id=2))
+    await async_session.flush()
+
+    admin = PortalUser(
+        id=1,
+        portal_account_id=1,
+        email='admin@example.com',
+        password_hash=cached_password_hash('Admin12345!'),
+        full_name='Admin',
+        role='owner',
+        is_active=True,
+        email_verified_at=utcnow(),
+        created_at=utcnow(),
+    )
+    manager = PortalUser(
+        id=2,
+        portal_account_id=1,
+        email='manager@example.com',
+        password_hash=cached_password_hash('Manager12345!'),
+        full_name='Manager',
+        role='manager',
+        is_active=True,
+        email_verified_at=utcnow(),
+        created_at=utcnow(),
+    )
+    async_session.add_all([admin, manager])
+    async_session.add(PortalUserBranch(user_id=2, company_id=1))
+    branch_admin = PortalUser(
+        id=3,
+        portal_account_id=1,
+        email='branch@example.com',
+        password_hash=cached_password_hash('Branch12345!'),
+        full_name='Branch Admin',
+        role='branch_admin',
+        is_active=True,
+        email_verified_at=utcnow(),
+        created_at=utcnow(),
+    )
+    async_session.add(branch_admin)
+    async_session.add(PortalUserBranch(user_id=3, company_id=1))
+    await async_session.commit()
+    return async_session
+
+
+@pytest_asyncio.fixture
+async def two_tenants(auth_db):
+    """`auth_db` plus a second tenant with one branch of its own and a platform admin."""
+    from auth_service import hash_password
+
+    auth_db.add(Company(id=3, external_id=3, title='Other tenant branch', group_id=1))
+    auth_db.add(PortalAccount(id=2, label='Tenant B', created_at=utcnow()))
+    auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
+    auth_db.add(
+        PortalUser(
+            id=53,
+            portal_account_id=None,
+            email='platform.tenancy@example.com',
+            password_hash=hash_password('Platform12345!'),
+            full_name='Platform Admin',
+            role='platform_admin',
+            is_active=True,
+            email_verified_at=utcnow(),
+            created_at=utcnow(),
+        )
+    )
+    await auth_db.commit()
+    return auth_db
+
+
+@pytest.fixture(autouse=True)
+def _reset_demo_login_limiter():
+    """Auth rate limiters are module-global; isolate them per test."""
+    import auth_rate_limit
+
+    auth_rate_limit._auth_rate_limit_hits.clear()
+    auth_rate_limit._demo_login_hits.clear()
+    yield
+
+
 def new_session_row(user_id: int, *, session_id: int | None = None) -> PortalRefreshToken:
     """A live refresh-session row; access tokens are only valid while their session row is."""
     now = utcnow()

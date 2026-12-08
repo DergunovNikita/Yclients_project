@@ -2,6 +2,7 @@ import sys
 import types
 
 import pytest
+from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
@@ -364,3 +365,22 @@ async def test_the_raw_table_api_is_gone(path, client):
     response = await client.get(path)
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize('bare, mirrored', [('/auth', '/dashboard/auth'), ('/onboarding', '/dashboard/onboarding')])
+def test_every_portal_route_is_served_under_both_prefixes(bare, mirrored):
+    """The site's nginx reaches these routers only as `/dashboard/...`, direct mode only as the bare prefix.
+
+    A router included under one prefix alone answers in dev and 404s on the site (or the other way round), and no
+    other test notices: they call whichever path they were written with.
+    """
+    def served(prefix):
+        return {
+            (method, route.path[len(prefix):])
+            for route in app.routes
+            if isinstance(route, APIRoute) and route.path.startswith(prefix + '/')
+            for method in route.methods
+        }
+
+    assert served(bare), 'the check found no routes under the bare prefix'
+    assert served(bare) == served(mirrored)

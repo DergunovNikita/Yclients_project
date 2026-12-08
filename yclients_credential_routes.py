@@ -1,7 +1,6 @@
 """YClients credential administration: create, list, update, delete, and test.
 
-Split out of `auth_routes.py` (still owns portal-user login/session/admin routes) purely to
-keep that file a manageable size. Mounted into `auth_router` via `router.include_router(...)`,
+Mounted into the admin router (`auth_admin_routes.py`) via `router.include_router(...)`,
 so every URL stays under both `/auth/...` and `/dashboard/auth/...` (see api.py) unchanged.
 """
 

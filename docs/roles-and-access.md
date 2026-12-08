@@ -280,7 +280,7 @@
   верят только вместе с `X-Proxy-Secret`, равным `PROXY_SHARED_SECRET` (сравнение — `secure_equals`); без секрета, с неверным секретом или без самой
   переменной адрес — `request.client.host`. nginx кладёт секрет из site-конфига и свой `$remote_addr`, перезаписывая клиентские
   `X-Forwarded-For` / `X-Real-IP`. В production `PROXY_SHARED_SECRET`, если задан, ≥ 32 символов. Клиент секрет подделать не может:
-  `proxy_pass_request_headers off` — его `X-Proxy-Secret` до API не доходит. Лимитер — in-memory на процесс; чистятся только тронутый ключ и
+  `proxy_pass_request_headers off` — его `X-Proxy-Secret` до API не доходит. Лимитер (`auth_rate_limit.py`) — in-memory на процесс; чистятся только тронутый ключ и
   раз в минуту холостой обход (`_sweep_idle_rate_limit_keys`), не весь словарь на каждый запрос.
 - **CORS** (`DASHBOARD_CORS_ALLOW_METHODS`): GET, POST, PUT, PATCH, DELETE — `PUT` нужен `/dashboard/metric-visibility` и `/dashboard/branch-order`.
 - **Заголовки ответа**: API отвечает с `Cache-Control: private, no-store` по умолчанию (`SECURITY_HEADERS`): всё, что оно отдаёт, — данные

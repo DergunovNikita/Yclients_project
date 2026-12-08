@@ -66,7 +66,12 @@ scripts/            — служебные: `set_reporting_window` (окно о�
                       `send_test_email.py` (тестовое письмо)
 
 # Портал (личные кабинеты, multi-tenant)
-auth_routes.py      — эндпоинты аутентификации + администрирование пользователей
+auth_routes.py      — эндпоинты аутентификации: регистрация, вход, refresh, `/me`, пароль и email-токены, сессии; общие `_user_payload` /
+                      `_unique_conflict` / `NewPassword` импортирует и админский модуль
+auth_admin_routes.py — админка пользователей и учёток (`/admin/*`, `/portal-accounts`, привязка к YClients, провижининг, рассылка доступов);
+                      включает `credential_router`; **монтирует `api.py`** (`/auth` и `/dashboard/auth`) рядом с `auth_routes` — тот админский модуль не импортирует
+auth_rate_limit.py  — in-memory лимитеры входа, регистрации, сброса и смены пароля и демо-входа (`enforce_auth_rate_limit`,
+                      `demo_login_allowed`, `AUTH_RATE_LIMIT_ROUTES`)
 auth_deps.py        — FastAPI-зависимости: require_auth, роли, forbid_demo (демо read-only)
 auth_hierarchy.py   — `ROLE_LEVEL`: ранги ролей, кто кого заводит и меняет (`assignable_roles`, `can_manage_user`)
 open_paths.py       — `OPEN_PATHS`: единственный список маршрутов без аутентификации
@@ -294,6 +299,8 @@ cd web && npm run scan:auth-tokens      # токены авторизации в
 pytest tests/                           # все тесты; `pytest.ini` задаёт `testpaths = tests`
 pytest tests/test_sync_parsing.py       # unit без БД
 pytest tests/test_api.py                # app-уровень: auth-гейты, sync control, health-пробы, middleware (SQLite in-memory)
+pytest tests/test_auth_*.py             # авторизация по темам: сессии, лимитер, пароли, демо, админ-пользователи, тенанты и креды, учётки сотрудников;
+                                        # фикстуры `auth_db` / `two_tenants` — в `tests/conftest.py`, общие помощники — `tests/auth_helpers.py`
 
 # Интеграционные (нужен PostgreSQL; тесты дропают схемы `public` и `system`)
 # база обязана быть локальной, без query-параметров в URL и оканчиваться на `_test` — иначе тесты откажутся запускаться; в CI переменную задаёт сервис PostgreSQL
@@ -328,8 +335,8 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
 ## Common Patterns
 
 ### Добавление нового endpoint
-1. Портальные/дашборд-эндпоинты — в `auth_routes.py` / `dashboard_routes.py` / `onboarding_routes.py` с зависимостями доступа
-   (`get_dashboard_access`, роли); модель в `models.py` и тест рядом, `api.py` не трогаем. На мутации навешивать `forbid_demo` (демо read-only).
+1. Портальные/дашборд-эндпоинты — в `auth_routes.py` (сессии) / `auth_admin_routes.py` (админка) / `dashboard_routes.py` / `onboarding_routes.py`
+   с зависимостями доступа (`get_dashboard_access`, роли); модель в `models.py` и тест рядом, `api.py` не трогаем (новый роутер — другое дело: его монтирует `api.py`). На мутации навешивать `forbid_demo` (демо read-only).
    Все скалярные id в query/path/header/телах — `Int32Id` из `api_types.py` (весь диапазон int32, иначе 422: номер вне него упал бы на
    int32-колонке 500-кой; знак не проверяется — id демо-тенанта отрицательные); списки в телах — не длиннее `MAX_BODY_ITEMS`.
    Настройки тенанта (`/dashboard/metric-visibility`, `/dashboard/branch-order` — через `_require_visibility_portal_account_id`): у ключа API и

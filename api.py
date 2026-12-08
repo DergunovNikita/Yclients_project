@@ -36,6 +36,7 @@ from dashboard_routes import router as dashboard_router
 from api_types import Int32Id
 from auth_deps import forbid_demo, require_auth
 from open_paths import OPEN_PATHS
+from auth_admin_routes import router as auth_admin_router
 from auth_routes import router as auth_router
 from auth_scope import AccessContext, require_sync_company_ids, require_tenant_context
 from onboarding_routes import router as onboarding_router
@@ -238,6 +239,8 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 app.include_router(auth_router, prefix='/auth', tags=['auth'])
 app.include_router(auth_router, prefix='/dashboard/auth', tags=['auth'])
+app.include_router(auth_admin_router, prefix='/auth', tags=['auth'])
+app.include_router(auth_admin_router, prefix='/dashboard/auth', tags=['auth'])
 app.include_router(onboarding_router, prefix='/onboarding', tags=['onboarding'])
 app.include_router(onboarding_router, prefix='/dashboard/onboarding', tags=['onboarding'])
 app.include_router(dashboard_router, prefix='/dashboard', tags=['dashboard'])
