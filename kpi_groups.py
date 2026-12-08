@@ -18,6 +18,7 @@ CATALOG_CACHE_KEY = 'kpi_group_catalog'
 
 # Answers the SPA recognises by text (`web/src/kpiGroups.js`: `kpiGroupErrorKey`, `kpiGroupsStateStale`,
 # `planSettingsGroupGone`). Changing one means changing the page; `tests/test_kpi_error_contract.py` keeps them in step.
+# The conflict is the exception: the page reads any 409 by its status, so its text is not compared.
 KPI_GROUPS_CONFLICT_DETAIL = 'KPI groups were changed by someone else; reload and try again'
 KPI_GROUP_TITLE_TAKEN_DETAIL = 'an active group with this title already exists'
 KPI_GROUP_UNAVAILABLE_DETAIL = 'unknown or inactive KPI group for this branch'

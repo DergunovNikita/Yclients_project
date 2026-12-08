@@ -1,13 +1,11 @@
 """The texts the SPA recognises in KPI-group errors are one set of constants, and the page spells the same set.
 
-`web/src/kpiGroups.js` tells a conflict from a duplicate title from a vanished group by the English `detail`
+`web/src/kpiGroups.js` tells a duplicate title from a vanished group (and the rest) by the English `detail`
 the server sends. A reworded backend string would silently turn those into a generic error banner.
 """
 
 import re
 from pathlib import Path
-
-import pytest
 
 import kpi_groups
 
@@ -20,9 +18,11 @@ LITERAL_DETAILS = {
 }
 
 
-@pytest.mark.parametrize('name', LITERAL_DETAILS)
-def test_the_page_compares_against_the_text_the_server_sends(name):
-    assert f"'{LITERAL_DETAILS[name]}'" in PAGE, f'web/src/kpiGroups.js does not spell {name}'
+def test_the_page_compares_against_exactly_the_texts_the_server_sends():
+    # Each of these appears twice in the page, so a mere "is it there" would pass with one copy reworded.
+    compared = re.findall(r"detail === '([^']+)'", PAGE)
+
+    assert set(compared) == set(LITERAL_DETAILS.values())
 
 
 def test_the_page_pattern_for_a_vanished_plan_group_matches_the_server_text():
@@ -32,4 +32,3 @@ def test_the_page_pattern_for_a_vanished_plan_group_matches_the_server_text():
     sent = kpi_groups.PLAN_KPI_GROUP_GONE_DETAIL.format(group_id=12, company_id=3)
 
     assert re.fullmatch(pattern.group(1), sent)
-

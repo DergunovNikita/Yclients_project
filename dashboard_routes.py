@@ -75,7 +75,6 @@ from dashboard_reports import (
     resolve_report_id,
 )
 from database import get_async_db
-from kpi_groups import KPI_GROUP_NOT_FOUND_DETAIL, KPI_GROUPS_CONFLICT_DETAIL
 from kpi_group_admin import (
     KpiGroupNotFound,
     KpiGroupsConflict,
@@ -85,6 +84,7 @@ from kpi_group_admin import (
     save_service_management,
     update_groups,
 )
+from kpi_groups import KPI_GROUP_NOT_FOUND_DETAIL, KPI_GROUPS_CONFLICT_DETAIL
 from models import (
     Company, PortalAccount, PortalMetricVisibility, Staff, SyncState, YClientsCredential, YClientsCredentialCompany,
 )

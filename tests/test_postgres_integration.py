@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from datetime import UTC, date, datetime, time
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select, text
@@ -826,6 +827,7 @@ async def test_postgres_new_portal_user_id_follows_the_highest_existing_id(pg_se
             await _seed_rows(db, [
                 PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
                 user(500, 'crm@example.com'),
+                user(3, 'early@example.com'),
             ])
             await _ensure_portal_user_id_sequence(db)
             fresh = PortalUser(
@@ -845,6 +847,9 @@ def test_postgres_two_workers_claim_different_jobs(pg_session_factory):
     service = SyncJobService()
     holder, worker, check = pg_session_factory(), pg_session_factory(), pg_session_factory()
     try:
+        finished = service.enqueue_job(check, 'incremental', 'test')
+        finished.status = 'success'
+        check.commit()
         first = service.enqueue_job(check, 'incremental', 'test').id
         second = service.enqueue_job(check, 'incremental', 'test').id
         held = holder.execute(text(
@@ -868,8 +873,17 @@ def test_postgres_two_workers_claim_different_jobs(pg_session_factory):
 
 async def _hold_advisory_lock(engine, namespace, key):
     holder = AsyncSession(engine)
-    await holder.execute(text(f'SELECT pg_advisory_xact_lock({int(namespace)}, {int(key)})'))
+    try:
+        await holder.execute(text(f'SELECT pg_advisory_xact_lock({int(namespace)}, {int(key)})'))
+    except BaseException:
+        await holder.close()
+        raise
     return holder
+
+
+def _assert_lock_timeout(excinfo):
+    # 55P03 is lock_not_available: the wait was what failed, not some other database error.
+    assert excinfo.value.orig.sqlstate == '55P03'
 
 
 @pytest.mark.asyncio
@@ -896,8 +910,9 @@ async def test_postgres_plan_save_waits_for_the_month_lock(pg_session_factory):
             await db.commit()
         holder = await _hold_advisory_lock(engine, PLAN_SETTINGS_LOCK_NAMESPACE, 2025 * 12 + 1)
 
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as waiting:
             await save('2025-01')
+        _assert_lock_timeout(waiting)
         await save('2025-02')
 
         await holder.rollback()
@@ -933,9 +948,40 @@ async def test_postgres_kpi_group_writes_of_a_tenant_wait_for_the_tenant_lock(pg
             await db.commit()
         holder = await _hold_advisory_lock(engine, KPI_GROUPS_LOCK_NAMESPACE, 1)
 
-        with pytest.raises(DBAPIError):
+        with pytest.raises(DBAPIError) as waiting:
             await create(1, 'Wax')
+        _assert_lock_timeout(waiting)
         await create(2, 'Wax')
+    finally:
+        if holder is not None:
+            await holder.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_kpi_group_edits_wait_for_the_tenant_lock_too(pg_session_factory):
+    """Renaming and archiving take the lock as creation does: a group cannot be archived between two checks."""
+    from kpi_group_admin import KPI_GROUPS_LOCK_NAMESPACE, create_group, update_groups
+
+    engine = _pg_async_engine()
+    holder = None
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1))])
+            await db.commit()
+            group_id = (await create_group(db, portal_account_id=1, actor_user_id=None, title='Wax'))['id']
+        holder = await _hold_advisory_lock(engine, KPI_GROUPS_LOCK_NAMESPACE, 1)
+
+        async with AsyncSession(engine) as db:
+            await db.execute(text(LOCK_WAIT))
+            with pytest.raises(DBAPIError) as waiting:
+                try:
+                    await update_groups(
+                        db, portal_account_id=1, actor_user_id=None, changes=[{'id': group_id, 'title': 'Waxing'}],
+                    )
+                finally:
+                    await db.rollback()
+        _assert_lock_timeout(waiting)
     finally:
         if holder is not None:
             await holder.close()
@@ -953,8 +999,8 @@ async def test_postgres_service_staff_name_sql_matches_the_python_rule(pg_sessio
     from models import is_service_staff_name
 
     names = [
-        'Лист ожидания', '  Лист ожидания ', 'ЛИСТ ОЖИДАНИЯ', 'Администратор', 'администратор Анна', 'АДМИНИСТРАТОР Х',
-        'Администратор2', 'Barber A', 'Иван', '',
+        'Лист ожидания', '  Лист ожидания ', 'ЛИСТ ОЖИДАНИЯ', 'Администратор', 'администратор Admin A',
+        'АДМИНИСТРАТОР Х', 'Администратор2', 'Barber A', 'Barber B', '',
     ]
     engine = _pg_async_engine()
     try:
@@ -989,8 +1035,6 @@ def _visit(visit_id, company_id, moment_utc, *, day=None, seconds=3600, attendan
 @pytest.mark.asyncio
 async def test_postgres_peak_load_buckets_by_the_branch_local_weekday_and_hour(pg_session_factory):
     """The SQL time conversion and grouping run only on PostgreSQL; the oracle below is the same rule in Python."""
-    from zoneinfo import ZoneInfo
-
     import reports_operations
     from report_payload import ReportRequest
 
@@ -1045,15 +1089,18 @@ async def test_postgres_peak_load_buckets_by_the_branch_local_weekday_and_hour(p
 @pytest.mark.asyncio
 async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_factory):
     """`_postgres_administrator_schedule_condition` and `_scheduled_staff_ids_by_appointment` are one rule twice."""
-    from zoneinfo import ZoneInfo
-
     zones = {1: 'Europe/Moscow', 2: 'Asia/Yekaterinburg'}
     administrators = {1: 2, 2: 5}
     shifts = [
         StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
         StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 11), slot_from=time(22), slot_to=time(2)),
-        StaffSchedule(staff_id=3, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
+        # Another administrator of the same branch, on the same day, at a different hour.
+        StaffSchedule(staff_id=3, company_id=1, date=date(2025, 3, 10), slot_from=time(14), slot_to=time(16)),
         StaffSchedule(staff_id=5, company_id=2, date=date(2025, 3, 10), slot_from=time(22), slot_to=time(2)),
+        # A shift row of the other branch's administrator filed under this branch: it must not reach its visits.
+        StaffSchedule(staff_id=5, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
+        # Equal start and end: a full day, as the Python mirror reads it.
+        StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 13), slot_from=time(9), slot_to=time(9)),
     ]
     # Moscow is UTC+3, Yekaterinburg UTC+5. Edges: a shift starts inclusively and ends exclusively; the morning
     # after an overnight shift still belongs to the shift's own day; 21:30 UTC is already the next local day.
@@ -1062,11 +1109,12 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
             datetime(2025, 3, 10, 6, 59), datetime(2025, 3, 10, 7, 0), datetime(2025, 3, 10, 8, 59),
             datetime(2025, 3, 10, 9, 0), datetime(2025, 3, 11, 18, 59), datetime(2025, 3, 11, 19, 0),
             datetime(2025, 3, 11, 21, 30), datetime(2025, 3, 11, 22, 59), datetime(2025, 3, 11, 23, 0),
-            datetime(2025, 3, 12, 8, 0),
+            datetime(2025, 3, 12, 8, 0), datetime(2025, 3, 10, 12, 0), datetime(2025, 3, 13, 12, 0),
         ],
         2: [
             datetime(2025, 3, 10, 16, 59), datetime(2025, 3, 10, 17, 0), datetime(2025, 3, 11, 20, 30),
-            datetime(2025, 3, 11, 21, 0), datetime(2025, 3, 11, 7, 0),
+            datetime(2025, 3, 11, 21, 0), datetime(2025, 3, 11, 7, 0), datetime(2025, 3, 10, 6, 0),
+            datetime(2025, 3, 10, 20, 0),
         ],
     }
     engine = _pg_async_engine()

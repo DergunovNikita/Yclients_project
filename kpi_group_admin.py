@@ -25,7 +25,6 @@ from dashboard_service import (
     fetch_reporting_windows,
 )
 from kpi_groups import (
-    KPI_GROUP_NOT_FOUND_DETAIL,
     KPI_GROUP_TITLE_TAKEN_DETAIL,
     KPI_GROUP_UNAVAILABLE_DETAIL,
     KPI_GROUPS_CONFLICT_DETAIL,
@@ -194,7 +193,7 @@ async def update_groups(
         await _lock_tenants(db, {portal_account_id})
         groups = {int(group.id): group for group in await _tenant_groups(db, portal_account_id)}
         if not set(ids) <= set(groups):
-            raise KpiGroupNotFound(KPI_GROUP_NOT_FOUND_DETAIL)
+            raise KpiGroupNotFound('unknown KPI group')
 
         cleaners = {
             'title': _clean_title,
