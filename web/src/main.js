@@ -187,7 +187,7 @@ Chart.register(
 document.documentElement.lang = getLocale();
 applyTranslations();
 
-const DEMO_AUTOLOGIN = import.meta.env.VITE_DEMO_AUTOLOGIN;
+const DEMO_AUTOLOGIN = import.meta.env?.VITE_DEMO_AUTOLOGIN;
 let currentUser = null;
 
 const els = {

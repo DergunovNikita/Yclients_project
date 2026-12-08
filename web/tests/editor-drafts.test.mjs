@@ -9,17 +9,9 @@ const { applyPlanSettingsCells, planSettingsTypedCells } = await import('../src/
 const { createManualEditors } = await import('../src/manualEditors.js');
 const { createUnsavedChangesGuard } = await import('../src/unsavedChanges.js');
 const { DAILY_ROWS, MONTHLY_ROWS, OPZ_ROWS, REVIEW_ROWS, makeEnv } = await import('./helpers/manual-editor-env.mjs');
+const { MemoryStorage } = await import('./helpers/memory-storage.mjs');
 
 const WHO = { userId: 7, accountId: 3 };
-
-class MemoryStorage {
-  constructor() { this.map = new Map(); }
-  get length() { return this.map.size; }
-  key(index) { return [...this.map.keys()][index] ?? null; }
-  getItem(key) { return this.map.has(key) ? this.map.get(key) : null; }
-  setItem(key, value) { this.map.set(key, String(value)); }
-  removeItem(key) { this.map.delete(key); }
-}
 
 function manualTimers() {
   const timers = new Map();

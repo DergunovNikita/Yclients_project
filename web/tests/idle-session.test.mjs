@@ -1,35 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
+import { MemoryStorage } from './helpers/memory-storage.mjs';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
-class MemoryStorage {
-  constructor() {
-    this.store = new Map();
-  }
+const idle = await import('../src/idleSession.js');
 
-  getItem(key) {
-    return this.store.has(key) ? this.store.get(key) : null;
-  }
-
-  setItem(key, value) {
-    this.store.set(key, String(value));
-  }
-}
-
-async function loadIdleModule() {
-  const server = await createServer({
-    appType: 'custom',
-    logLevel: 'silent',
-    root: new URL('..', import.meta.url).pathname,
-    server: { middlewareMode: true },
-  });
-  return { idle: await server.ssrLoadModule('/src/idleSession.js'), server };
-}
-
-function tab(idle, clock, storage, log = []) {
+function tab(clock, storage, log = []) {
   const monitor = idle.createIdleMonitor({
     now: () => clock.t,
     storage,
@@ -42,11 +20,9 @@ function tab(idle, clock, storage, log = []) {
   return { monitor, log };
 }
 
-test('idle time walks active -> prompt with a countdown -> expired', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('idle time walks active -> prompt with a countdown -> expired', () => {
   const clock = { t: 1_000_000 };
-  const { monitor, log } = tab(idle, clock, new MemoryStorage());
+  const { monitor, log } = tab(clock, new MemoryStorage());
 
   clock.t += 2 * HOUR - 1;
   monitor.tick();
@@ -67,11 +43,9 @@ test('idle time walks active -> prompt with a countdown -> expired', async (t) =
   assert.equal(log.filter(([kind]) => kind === 'expire').length, 1, 'expiry fires once');
 });
 
-test('activity before the prompt pushes the deadline out', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('activity before the prompt pushes the deadline out', () => {
   const clock = { t: 1_000_000 };
-  const { monitor, log } = tab(idle, clock, new MemoryStorage());
+  const { monitor, log } = tab(clock, new MemoryStorage());
 
   clock.t += 119 * MINUTE;
   monitor.noteActivity();
@@ -81,13 +55,11 @@ test('activity before the prompt pushes the deadline out', async (t) => {
   assert.deepEqual(log, []);
 });
 
-test('activity in any tab keeps every other tab from prompting', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('activity in any tab keeps every other tab from prompting', () => {
   const clock = { t: 1_000_000 };
   const storage = new MemoryStorage();
-  const background = tab(idle, clock, storage);
-  const active = tab(idle, clock, storage);
+  const background = tab(clock, storage);
+  const active = tab(clock, storage);
 
   clock.t += 119 * MINUTE;
   active.monitor.noteActivity();
@@ -97,11 +69,9 @@ test('activity in any tab keeps every other tab from prompting', async (t) => {
   assert.deepEqual(background.log, [], 'the idle tab sees the other tab working');
 });
 
-test('once the prompt threshold passed, only the button counts as presence', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('once the prompt threshold passed, only the button counts as presence', () => {
   const clock = { t: 1_000_000 };
-  const { monitor, log } = tab(idle, clock, new MemoryStorage());
+  const { monitor, log } = tab(clock, new MemoryStorage());
 
   // A laptop slept for 3 hours and somebody nudges the mouse before the next tick.
   clock.t += 3 * HOUR;
@@ -109,11 +79,9 @@ test('once the prompt threshold passed, only the button counts as presence', asy
   assert.deepEqual(log, [['expire']], 'the nudge does not rescue the session');
 });
 
-test('activity is ignored while the prompt is up; confirming resets the clock', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('activity is ignored while the prompt is up; confirming resets the clock', () => {
   const clock = { t: 1_000_000 };
-  const { monitor, log } = tab(idle, clock, new MemoryStorage());
+  const { monitor, log } = tab(clock, new MemoryStorage());
 
   clock.t += 2 * HOUR + MINUTE;
   monitor.tick();
@@ -129,11 +97,9 @@ test('activity is ignored while the prompt is up; confirming resets the clock', 
   assert.equal(monitor.phase(), 'active');
 });
 
-test('confirming after the window ran out is too late', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('confirming after the window ran out is too late', () => {
   const clock = { t: 1_000_000 };
-  const { monitor, log } = tab(idle, clock, new MemoryStorage());
+  const { monitor, log } = tab(clock, new MemoryStorage());
 
   clock.t += 2 * HOUR + 6 * MINUTE;
   assert.equal(monitor.confirm(), false);
@@ -141,13 +107,11 @@ test('confirming after the window ran out is too late', async (t) => {
   assert.equal(monitor.confirm(), false);
 });
 
-test('confirming in one tab closes the prompt of the others', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('confirming in one tab closes the prompt of the others', () => {
   const clock = { t: 1_000_000 };
   const storage = new MemoryStorage();
-  const first = tab(idle, clock, storage);
-  const second = tab(idle, clock, storage);
+  const first = tab(clock, storage);
+  const second = tab(clock, storage);
 
   clock.t += 2 * HOUR + MINUTE;
   first.monitor.tick();
@@ -159,11 +123,9 @@ test('confirming in one tab closes the prompt of the others', async (t) => {
   assert.equal(second.monitor.phase(), 'active');
 });
 
-test('a clock moved backwards reads as activity, never as negative idle time', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('a clock moved backwards reads as activity, never as negative idle time', () => {
   const clock = { t: 10 * HOUR };
-  const { monitor, log } = tab(idle, clock, new MemoryStorage());
+  const { monitor, log } = tab(clock, new MemoryStorage());
 
   clock.t -= 5 * HOUR;
   monitor.tick();
@@ -173,12 +135,10 @@ test('a clock moved backwards reads as activity, never as negative idle time', a
   assert.deepEqual(log, []);
 });
 
-test('without usable shared storage the tab still measures its own idle time', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('without usable shared storage the tab still measures its own idle time', () => {
   const clock = { t: 1_000_000 };
   const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
-  const { monitor, log } = tab(idle, clock, broken);
+  const { monitor, log } = tab(clock, broken);
 
   clock.t += 2 * HOUR;
   monitor.tick();
@@ -186,9 +146,7 @@ test('without usable shared storage the tab still measures its own idle time', a
   assert.deepEqual(log, [['prompt', 5 * MINUTE]]);
 });
 
-test('the countdown reads as minutes and padded seconds', async (t) => {
-  const { idle, server } = await loadIdleModule();
-  t.after(() => server.close());
+test('the countdown reads as minutes and padded seconds', () => {
 
   assert.equal(idle.formatCountdown(5 * MINUTE), '5:00');
   assert.equal(idle.formatCountdown(61_000), '1:01');

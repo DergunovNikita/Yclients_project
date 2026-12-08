@@ -1,32 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'vite';
-
-class MemoryStorage {
-  constructor() {
-    this.store = new Map();
-  }
-
-  getItem(key) {
-    return this.store.has(key) ? this.store.get(key) : null;
-  }
-
-  setItem(key, value) {
-    this.store.set(key, String(value));
-  }
-
-  removeItem(key) {
-    this.store.delete(key);
-  }
-
-  key(index) {
-    return [...this.store.keys()][index] ?? null;
-  }
-
-  get length() {
-    return this.store.size;
-  }
-}
+import { MemoryStorage } from './helpers/memory-storage.mjs';
 
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -60,6 +35,8 @@ async function loadDashboardApi() {
     documentElement: { lang: 'en' },
   };
 
+  // The only test left on Vite: `define` is what gives the module an API base, and several checks below
+  // read requests aimed at it. A plain `import` leaves `import.meta.env` empty.
   const server = await createServer({
     appType: 'custom',
     logLevel: 'silent',

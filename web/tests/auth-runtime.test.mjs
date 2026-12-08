@@ -1,35 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createServer } from 'vite';
 import { buildCsv, csvCell } from '../src/adminSecurity.js';
 import { escapeHtml } from '../src/html.js';
 import { forbiddenBrowserAuthTokens, scanBrowserAuthTokens } from './browser-auth-scan.mjs';
-
-class MemoryStorage {
-  constructor() {
-    this.store = new Map();
-  }
-
-  getItem(key) {
-    return this.store.has(key) ? this.store.get(key) : null;
-  }
-
-  setItem(key, value) {
-    this.store.set(key, String(value));
-  }
-
-  removeItem(key) {
-    this.store.delete(key);
-  }
-
-  key(index) {
-    return [...this.store.keys()][index] ?? null;
-  }
-
-  get length() {
-    return this.store.size;
-  }
-}
+import { MemoryStorage } from './helpers/memory-storage.mjs';
 
 class MemoryLockManager {
   constructor() {
@@ -83,6 +57,7 @@ function fakeEventTarget(properties = {}) {
 // Every test loads its own copy of auth.js, but `window` is a global the copies resolve at call time: an earlier
 // copy's idle monitor would keep ticking and, once a later test moves the clock, log out on the new window.
 const loadedAuthModules = [];
+let loadCounter = 0;
 
 async function loadAuthModule({
   localValues = {},
@@ -132,26 +107,11 @@ async function loadAuthModule({
     });
   }
 
-  const server = await createServer({
-    appType: 'custom',
-    logLevel: 'silent',
-    root: new URL('..', import.meta.url).pathname,
-    server: { middlewareMode: true },
-  });
-  const auth = await server.ssrLoadModule('/src/auth.js');
+  // The query string gives every test its own copy of auth.js (its module state is the point); the modules
+  // auth.js imports are shared by the whole file and keep no per-test state.
+  const auth = await import(`../src/auth.js?v=${loadCounter += 1}`);
   loadedAuthModules.push(auth);
-  return { auth, server };
-}
-
-async function loadCustomSelectModule() {
-  const server = await createServer({
-    appType: 'custom',
-    logLevel: 'silent',
-    root: new URL('..', import.meta.url).pathname,
-    server: { middlewareMode: true },
-  });
-  const customSelect = await server.ssrLoadModule('/src/customSelect.js');
-  return { customSelect, server };
+  return { auth };
 }
 
 class FakeElement {
@@ -200,9 +160,8 @@ test('admin escaping neutralizes user and branch HTML payloads', () => {
   assert.equal(escapeHtml('"quoted" & tagged'), '&quot;quoted&quot; &amp; tagged');
 });
 
-test('custom select renders option labels as text, not HTML', async (t) => {
-  const { customSelect, server } = await loadCustomSelectModule();
-  t.after(() => server.close());
+test('custom select renders option labels as text, not HTML', async () => {
+  const customSelect = await import('../src/customSelect.js');
 
   const ownerDocument = {
     createElement: () => new FakeElement(ownerDocument),
@@ -232,11 +191,10 @@ test('admin CSV export quotes cells and prefixes spreadsheet formulas', () => {
   assert.equal(csv, '"Email","Name"\r\n"\'=evil@example.com","<Admin>"');
 });
 
-test('portal tenant selection is tab-scoped and only platform admins send it', async (t) => {
-  const { auth, server } = await loadAuthModule({
+test('portal tenant selection is tab-scoped and only platform admins send it', async () => {
+  const { auth } = await loadAuthModule({
     localValues: { portal_account_id: 'legacy-tenant' },
   });
-  t.after(() => server.close());
 
   globalThis.fetch = async () => new Response(JSON.stringify({
     success: true,
@@ -253,9 +211,8 @@ test('portal tenant selection is tab-scoped and only platform admins send it', a
   assert.equal(localStorage.getItem('portal_account_id'), null);
 });
 
-test('non-platform sessions never send a stale platform tenant header', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('non-platform sessions never send a stale platform tenant header', async () => {
+  const { auth } = await loadAuthModule();
 
   sessionStorage.setItem('portal_account_id', '42');
   globalThis.fetch = async () => new Response(JSON.stringify({
@@ -270,9 +227,8 @@ test('non-platform sessions never send a stale platform tenant header', async (t
   assert.equal(sessionStorage.getItem('portal_account_id'), null);
 });
 
-test('only session endpoints can replace the cached reauthentication email', async (t) => {
-  const { auth, server } = await loadAuthModule({ pathname: '/login.html' });
-  t.after(() => server.close());
+test('only session endpoints can replace the cached reauthentication email', async () => {
+  const { auth } = await loadAuthModule({ pathname: '/login.html' });
 
   globalThis.fetch = async (url) => {
     if (String(url).endsWith('/auth/login')) {
@@ -293,9 +249,8 @@ test('only session endpoints can replace the cached reauthentication email', asy
   assert.equal(localStorage.getItem('portal_user_email'), 'owner@example.com');
 });
 
-test('session identity changes clear sensitive UI before reloading the page', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('session identity changes clear sensitive UI before reloading the page', async () => {
+  const { auth } = await loadAuthModule();
 
   let role = 'owner';
   globalThis.fetch = async () => new Response(JSON.stringify({
@@ -311,9 +266,8 @@ test('session identity changes clear sensitive UI before reloading the page', as
   assert.equal(window.location.reloadCalls, 1);
 });
 
-test('a login event from another page clears this page before synchronizing cookies', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('a login event from another page clears this page before synchronizing cookies', async () => {
+  const { auth } = await loadAuthModule();
 
   globalThis.fetch = async () => new Response(JSON.stringify({
     success: true,
@@ -331,9 +285,8 @@ test('a login event from another page clears this page before synchronizing cook
   assert.equal(window.location.reloadCalls, 1);
 });
 
-test('authFetch uses cookie credentials and CSRF for mutating browser requests', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('authFetch uses cookie credentials and CSRF for mutating browser requests', async () => {
+  const { auth } = await loadAuthModule();
 
   let captured;
   globalThis.fetch = async (url, options) => {
@@ -356,9 +309,8 @@ test('authFetch uses cookie credentials and CSRF for mutating browser requests',
   assert.equal(captured.options.headers['Content-Type'], 'application/json');
 });
 
-test('logout posts cookie logout, clears local auth state, and redirects after request failure', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('logout posts cookie logout, clears local auth state, and redirects after request failure', async () => {
+  const { auth } = await loadAuthModule();
 
   localStorage.setItem('portal_account_id', '42');
   let captured;
@@ -378,9 +330,8 @@ test('logout posts cookie logout, clears local auth state, and redirects after r
   assert.equal(window.location.href, '/login.html?logged_out=1');
 });
 
-test('login redirect preserves only same-origin return_to paths', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('login redirect preserves only same-origin return_to paths', async () => {
+  const { auth } = await loadAuthModule();
 
   window.location.pathname = '/';
   window.location.search = '?company_id=7';
@@ -391,12 +342,11 @@ test('login redirect preserves only same-origin return_to paths', async (t) => {
   assert.equal(auth.loginPathWithReturnTo('/login.html', 'https://evil.example'), '/login.html?return_to=%2F');
 });
 
-test('a stale csrf cookie cannot blank the login page or point it back at itself', async (t) => {
+test('a stale csrf cookie cannot blank the login page or point it back at itself', async () => {
   // Production repro: the session expired but portal_csrf (30 days) survived. Focusing the login
   // tab probed /auth/me, got 401, wiped the form and reloaded as /login.html?return_to=/login.html,
   // so the next successful login returned to the login page and the button seemed dead.
-  const { auth, server } = await loadAuthModule({ pathname: '/login.html' });
-  t.after(() => server.close());
+  const { auth } = await loadAuthModule({ pathname: '/login.html' });
 
   let calls = 0;
   globalThis.fetch = async () => {
@@ -426,7 +376,7 @@ test('public auth pages are not wiped or redirected by a stale csrf cookie eithe
   // Same production cause as the login page: forgot/reset/verify/register hold a typed form or a
   // one-time token in the URL, and the redirect would carry that token into return_to.
   for (const pathname of ['/register.html', '/forgot-password.html', '/reset-password.html', '/verify-email.html']) {
-    const { auth, server } = await loadAuthModule({ pathname });
+    const { auth } = await loadAuthModule({ pathname });
     let calls = 0;
     globalThis.fetch = async () => {
       calls += 1;
@@ -446,14 +396,13 @@ test('public auth pages are not wiped or redirected by a stale csrf cookie eithe
     assert.equal(calls, 0, `${pathname} does not probe the session`);
     assert.equal(document.body.cleared, false, `${pathname} keeps its form`);
     assert.equal(window.location.href, '', `${pathname} is not redirected`);
-    await server.close();
   }
 });
 
 test('a dashboard route that merely ends in a public page name keeps its session protection', async () => {
   // /reports/:path* is rewritten to the SPA, so /reports/login.html is a dashboard page.
   for (const pathname of ['/reports/login.html', '/reports/register.html']) {
-    const { auth, server } = await loadAuthModule({ pathname });
+    const { auth } = await loadAuthModule({ pathname });
     let calls = 0;
     globalThis.fetch = async () => {
       calls += 1;
@@ -463,20 +412,15 @@ test('a dashboard route that merely ends in a public page name keeps its session
       });
     };
 
-    try {
-      await auth.revalidateSessionIdentity({ force: true });
+    await auth.revalidateSessionIdentity({ force: true });
 
-      assert.ok(calls > 0, `${pathname} still probes the session`);
-      assert.equal(document.body.cleared, true, `${pathname} is still wiped on a lost session`);
-    } finally {
-      await server.close();
-    }
+    assert.ok(calls > 0, `${pathname} still probes the session`);
+    assert.equal(document.body.cleared, true, `${pathname} is still wiped on a lost session`);
   }
 });
 
-test('return_to never resolves to the login page, however it is spelled', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('return_to never resolves to the login page, however it is spelled', async () => {
+  const { auth } = await loadAuthModule();
 
   for (const value of ['/%6Cogin.html', '/login%2Ehtml', '/a/../login.html', '/./login.html?x=1', '/%6cogin.html#h']) {
     assert.equal(auth.safeReturnTo(value), '/', value);
@@ -484,9 +428,8 @@ test('return_to never resolves to the login page, however it is spelled', async 
   assert.equal(auth.safeReturnTo('/%E0%A4%A.html'), '/%E0%A4%A.html', 'undecodable paths are left alone');
 });
 
-test('return_to cannot leave the origin through browser URL-parser quirks', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('return_to cannot leave the origin through browser URL-parser quirks', async () => {
+  const { auth } = await loadAuthModule();
 
   // WHATWG URL parsing treats a backslash as a slash and drops tabs/newlines, so each of these
   // starts with a single "/" yet navigates to https://evil.example.
@@ -500,9 +443,8 @@ test('return_to cannot leave the origin through browser URL-parser quirks', asyn
   assert.equal(auth.safeReturnTo('/LOGIN.HTML'), '/');
 });
 
-test('return_to normalizer accepts only root-relative paths', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('return_to normalizer accepts only root-relative paths', async () => {
+  const { auth } = await loadAuthModule();
 
   const cases = [
     ['', '/'],
@@ -522,9 +464,8 @@ test('return_to normalizer accepts only root-relative paths', async (t) => {
   }
 });
 
-test('startup auth failures are distinguished from transient errors', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('startup auth failures are distinguished from transient errors', async () => {
+  const { auth } = await loadAuthModule();
 
   assert.equal(auth.isAuthFailure({ status: 401 }), true);
   assert.equal(auth.isAuthFailure({ status: 403 }), true);
@@ -545,9 +486,8 @@ test('startup auth failures are distinguished from transient errors', async (t) 
   assert.equal(auth.requiresLogin({ status: 503 }), true);
 });
 
-test('startup retry budget retries transient errors but never login-required ones', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('startup retry budget retries transient errors but never login-required ones', async () => {
+  const { auth } = await loadAuthModule();
 
   document.cookie = 'portal_csrf=csrf-runtime-token';
   // Transient error with a live session: retry while budget remains.
@@ -562,9 +502,8 @@ test('startup retry budget retries transient errors but never login-required one
   assert.equal(auth.shouldRetryStartup({ status: 503 }, 1, 3), false);
 });
 
-test('acquireStartupSession retries transient failures within budget but not login-required ones', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('acquireStartupSession retries transient failures within budget but not login-required ones', async () => {
+  const { auth } = await loadAuthModule();
   document.cookie = 'portal_csrf=csrf-runtime-token';
 
   const httpError = (status) => Object.assign(new Error(`http ${status}`), { status });
@@ -604,9 +543,8 @@ test('acquireStartupSession retries transient failures within budget but not log
   assert.equal(authWaited, false);
 });
 
-test('requestWithReauth refreshes once and retries the original request', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('requestWithReauth refreshes once and retries the original request', async () => {
+  const { auth } = await loadAuthModule();
 
   const refreshCalls = [];
   const requestCalls = [];
@@ -635,9 +573,8 @@ test('requestWithReauth refreshes once and retries the original request', async 
   );
 });
 
-test('a transient refresh failure is not an auth verdict: no password prompt, original error is not 401', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('a transient refresh failure is not an auth verdict: no password prompt, original error is not 401', async () => {
+  const { auth } = await loadAuthModule();
 
   for (const failure of [
     () => new Response('{}', { status: 503 }),
@@ -662,9 +599,8 @@ test('a transient refresh failure is not an auth verdict: no password prompt, or
   }
 });
 
-test('a 503 from refresh reaches the caller as a transient error with the 503 status', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('a 503 from refresh reaches the caller as a transient error with the 503 status', async () => {
+  const { auth } = await loadAuthModule();
 
   globalThis.fetch = async () => new Response('{}', { status: 503 });
   const requestFn = async () => new Response('{}', { status: 401 });
@@ -675,9 +611,8 @@ test('a 503 from refresh reaches the caller as a transient error with the 503 st
   );
 });
 
-test('a 401 from refresh still asks for the password', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('a 401 from refresh still asks for the password', async () => {
+  const { auth } = await loadAuthModule();
 
   let reauthCalls = 0;
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: 'expired' }), {
@@ -695,9 +630,8 @@ test('a 401 from refresh still asks for the password', async (t) => {
 });
 
 test('a proxy 404/405 with the bare phrase reads as "service unavailable", not as HTTP text', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
-  const { t: translate } = await server.ssrLoadModule('/src/i18n.js');
+  const { auth } = await loadAuthModule();
+  const { t: translate } = await import('../src/i18n.js');
 
   for (const [status, detail] of [[404, 'Not found'], [404, 'Not Found'], [405, 'Method not allowed']]) {
     globalThis.fetch = async () => new Response(JSON.stringify({ error: detail, detail }), { status });
@@ -711,9 +645,8 @@ test('a proxy 404/405 with the bare phrase reads as "service unavailable", not a
   await assert.rejects(auth.authFetch('/dashboard/branches'), /User not found/);
 });
 
-test('a rejected fetch becomes a readable error and keeps the browser text in its details', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('a rejected fetch becomes a readable error and keeps the browser text in its details', async () => {
+  const { auth } = await loadAuthModule();
 
   globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
   await assert.rejects(
@@ -734,9 +667,8 @@ test('a rejected fetch becomes a readable error and keeps the browser text in it
 });
 
 test('an HTTP error carries the status and server text, and an invalid-email 422 is translated', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
-  const { t: translate } = await server.ssrLoadModule('/src/i18n.js');
+  const { auth } = await loadAuthModule();
+  const { t: translate } = await import('../src/i18n.js');
 
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: 'Invites are not deliverable' }), { status: 400 });
   await assert.rejects(auth.authFetch('/auth/admin/staff/12/create-account', { method: 'POST' }), (error) => {
@@ -755,11 +687,10 @@ test('an HTTP error carries the status and server text, and an invalid-email 422
   });
 });
 
-test('two page runtimes coordinate refresh and rotate cookies only once', async (t) => {
+test('two page runtimes coordinate refresh and rotate cookies only once', async () => {
   const locks = new MemoryLockManager();
   const firstModule = await loadAuthModule({ locks });
   const secondModule = await loadAuthModule({ reuseGlobals: true });
-  t.after(() => Promise.all([firstModule.server.close(), secondModule.server.close()]));
 
   let refreshed = false;
   let refreshCalls = 0;
@@ -786,11 +717,10 @@ test('two page runtimes coordinate refresh and rotate cookies only once', async 
   assert.equal(refreshCalls, 1);
 });
 
-test('password reauthentication never holds the cross-page refresh lock', async (t) => {
+test('password reauthentication never holds the cross-page refresh lock', async () => {
   const locks = new MemoryLockManager();
   const firstModule = await loadAuthModule({ locks });
   const secondModule = await loadAuthModule({ reuseGlobals: true });
-  t.after(() => Promise.all([firstModule.server.close(), secondModule.server.close()]));
 
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: 'expired' }), {
     status: 401,
@@ -837,10 +767,9 @@ test('password reauthentication never holds the cross-page refresh lock', async 
   assert.equal(secondResponse.status, 200);
 });
 
-test('parallel pages wait for a winning refresh response when Web Locks are unavailable', async (t) => {
+test('parallel pages wait for a winning refresh response when Web Locks are unavailable', async () => {
   const firstModule = await loadAuthModule();
   const secondModule = await loadAuthModule({ reuseGlobals: true });
-  t.after(() => Promise.all([firstModule.server.close(), secondModule.server.close()]));
 
   const setLocalItem = localStorage.setItem.bind(localStorage);
   localStorage.setItem = (key, value) => {
@@ -882,9 +811,8 @@ test('parallel pages wait for a winning refresh response when Web Locks are unav
   assert.equal(reauthCalls, 0);
 });
 
-test('requestWithReauth can skip password prompt for quiet session checks', async (t) => {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+test('requestWithReauth can skip password prompt for quiet session checks', async () => {
+  const { auth } = await loadAuthModule();
 
   globalThis.fetch = async () => new Response(JSON.stringify({ detail: 'expired' }), {
     status: 401,
@@ -931,8 +859,7 @@ const OWNER = { id: 1, email: 'owner@example.com', role: 'owner', company_ids: [
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 
 async function signedInAuth(t, options = {}) {
-  const { auth, server } = await loadAuthModule({ locks: new MemoryLockManager(), ...options });
-  t.after(() => server.close());
+  const { auth } = await loadAuthModule({ locks: new MemoryLockManager(), ...options });
   globalThis.fetch = async () => new Response(JSON.stringify({ success: true, data: OWNER }), { status: 200 });
   await auth.loadCurrentUser();
   return auth;
@@ -1185,9 +1112,8 @@ test('an explicit logout wipes the tab drafts from any page, an idle or ended se
   assert.equal(sessionStorage.getItem(draftKey), null);
 });
 
-test('a tab sitting on the login page still wipes its drafts when another tab logs out on purpose', async (t) => {
-  const { server } = await loadAuthModule({ pathname: '/login.html' });
-  t.after(() => server.close());
+test('a tab sitting on the login page still wipes its drafts when another tab logs out on purpose', async () => {
+  await loadAuthModule({ pathname: '/login.html' });
   const draftKey = 'portal-draft/v1/7/1/planSettings/month=2026-10';
 
   for (const [sent, kept] of [[{ reason: 'idle' }, true], [{ reason: 'logout' }, false]]) {
@@ -1202,8 +1128,7 @@ test('a tab sitting on the login page still wipes its drafts when another tab lo
 });
 
 async function idleAuth(t, user, idleForMs) {
-  const { auth, server } = await loadAuthModule();
-  t.after(() => server.close());
+  const { auth } = await loadAuthModule();
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
     calls.push({ url: String(url), method: options.method });

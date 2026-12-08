@@ -10,7 +10,7 @@ const SLOW_REQUEST_MS = 12000;
 
 const apiBase = import.meta.env?.VITE_API_BASE || '';
 // Dev only: a VITE_ variable is inlined into the bundle for every visitor, and this key is full-access.
-export const apiKey = import.meta.env?.DEV ? (import.meta.env.VITE_API_KEY || '') : '';
+export const apiKey = import.meta.env?.DEV ? (import.meta.env?.VITE_API_KEY || '') : '';
 
 function apiUrl(path, params = {}) {
   const query = new URLSearchParams();
