@@ -50,6 +50,17 @@ def test_the_demo_write_exceptions_are_real_routes():
 
 
 def test_the_check_sees_the_routes_it_is_meant_to_guard():
-    guarded = [path for _, path, route in _mutating_routes() if forbid_demo in _dependency_calls(route.dependant)]
+    guarded = {
+        (method, path)
+        for method, path, route in _mutating_routes()
+        if forbid_demo in _dependency_calls(route.dependant)
+    }
 
-    assert guarded
+    assert ('POST', '/dashboard/plan/settings') in guarded
+
+
+def test_no_mutating_route_hides_outside_the_ones_the_check_walks():
+    # A `Mount` or an `add_route` endpoint has no dependant to inspect; only FastAPI's own read-only docs may be one.
+    foreign = {route.path for route in app.routes if not isinstance(route, APIRoute)}
+
+    assert foreign <= {'/openapi.json', '/docs', '/docs/oauth2-redirect', '/redoc'}, foreign

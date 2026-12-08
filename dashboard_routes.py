@@ -22,7 +22,9 @@ from auth_deps import forbid_demo, get_dashboard_access
 from auth_hierarchy import USER_ADMIN_ROLES
 from auth_scope import (
     AccessContext,
+    PAYMENT_TOTALS_DENIED_DETAIL,
     STAFF_VIEW_ROLES,
+    YANDEX_PAY_DENIED_DETAIL,
     can_view_branch_payments,
     can_view_financials,
     can_view_yandex_pay,
@@ -65,7 +67,6 @@ from dashboard_service import (
     staff_ids_for_levels,
 )
 from dashboard_reports import (
-    PAYMENT_TOTALS_DENIED_DETAIL,
     REPORT_GRANULARITIES,
     REPORT_USAGE_ID,
     fetch_report_data,
@@ -357,14 +358,14 @@ def _require_yandex_pay_daily_access(ctx: AccessContext) -> frozenset[tuple[int,
     staff_keys = manual_fact_staff_keys(ctx)
     if staff_keys is None:
         if not can_view_yandex_pay(ctx):
-            raise HTTPException(status_code=403, detail='Yandex Pay is not allowed for this role')
+            raise HTTPException(status_code=403, detail=YANDEX_PAY_DENIED_DETAIL)
     elif not staff_keys:
         raise HTTPException(status_code=403, detail='Yandex Pay is not available')
     return staff_keys
 
 
 def _require_branch_payments_access(ctx: AccessContext) -> None:
-    """The one gate for payment totals: report catalog, report data, editor and `/auth/me`."""
+    """403 for the payment-totals editors; the rule itself is `can_view_branch_payments`."""
     if not can_view_branch_payments(ctx):
         raise HTTPException(status_code=403, detail=PAYMENT_TOTALS_DENIED_DETAIL)
 

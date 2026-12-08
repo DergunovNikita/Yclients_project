@@ -34,6 +34,7 @@ CONTEXTS = {
     'manager without revenue': _ctx('manager', frozenset()),
     'manager with yandex pay': _ctx('manager', frozenset({'yandex_pay'})),
     'admin': _ctx('admin'),
+    'admin with revenue': _ctx('admin', frozenset({'revenue'})),
     'barber': _ctx('barber', staff_id=1, staff_keys=BARBER_ROW),
     'platform admin in a tenant': _ctx('platform_admin'),
     'demo': _ctx('owner', is_demo=True),
@@ -100,7 +101,19 @@ async def test_a_report_is_in_the_catalog_exactly_when_its_data_is_reachable(see
 async def test_the_gates_that_matter_most_hold_in_both_places(seeded):
     demo_catalog, demo_statuses = await _in_catalog_and_status(seeded, CONTEXTS['demo'])
     blind_catalog, blind_statuses = await _in_catalog_and_status(seeded, CONTEXTS['manager without revenue'])
+    pay_catalog, pay_statuses = await _in_catalog_and_status(seeded, CONTEXTS['manager with yandex pay'])
+    admin_catalog, admin_statuses = await _in_catalog_and_status(seeded, CONTEXTS['admin with revenue'])
+    platform_catalog, platform_statuses = await _in_catalog_and_status(seeded, CONTEXTS['platform admin in a tenant'])
+    owner_catalog, owner_statuses = await _in_catalog_and_status(seeded, CONTEXTS['owner'])
 
     assert 'yandex_pay_shifts' not in demo_catalog and demo_statuses['yandex_pay_shifts'] == 404
     assert 'financial_overview' not in blind_catalog and blind_statuses['financial_overview'] == 403
     assert 'peak_load' in blind_catalog and blind_statuses['peak_load'] == 200
+    # An open revenue code never opens the branch cash totals to the stand and the chair.
+    assert 'payment_methods' not in admin_catalog and admin_statuses['payment_methods'] == 403
+    assert 'payment_methods' in owner_catalog and owner_statuses['payment_methods'] == 200
+    assert 'yandex_pay_shifts' in pay_catalog and pay_statuses['yandex_pay_shifts'] == 200
+    assert 'yandex_pay_shifts' not in blind_catalog and blind_statuses['yandex_pay_shifts'] == 403
+    # The usage report is the platform admin's alone.
+    assert 'report_usage' in platform_catalog and platform_statuses['report_usage'] == 200
+    assert 'report_usage' not in owner_catalog and owner_statuses['report_usage'] == 403

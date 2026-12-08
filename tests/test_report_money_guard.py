@@ -38,7 +38,9 @@ GOODS_PAYMENT = 4321.75
 SERVICE_LINES = (1555.5, 1666.25)
 # What the reports derive from them: totals, each barber's revenue and average check.
 DERIVED_AMOUNTS = (sum(SERVICE_PAYMENTS), sum(SERVICE_PAYMENTS) + GOODS_PAYMENT, 1912.75, 14198.25, 637.58, 7099.12)
-FORBIDDEN_AMOUNTS = (*SERVICE_PAYMENTS, GOODS_PAYMENT, *SERVICE_LINES, *DERIVED_AMOUNTS)
+# Service line costs are seeded for the visits but no report shows them (revenue is read from payments), so they
+# are not watched: `test_every_forbidden_amount_is_visible_to_the_owner_somewhere` keeps this list honest.
+FORBIDDEN_AMOUNTS = (*SERVICE_PAYMENTS, GOODS_PAYMENT, *DERIVED_AMOUNTS)
 # Reports whose own gate is a money code other than `revenue`; a role without it gets a 403, not a payload.
 OWN_MONEY_GATE = set(dashboard_reports.YANDEX_PAY_REPORTS)
 # Built by the route (report_usage) or stripped by it (staff_leaderboard): tested separately.
@@ -46,12 +48,15 @@ ROUTE_HANDLED = {'staff_leaderboard', dashboard_reports.REPORT_USAGE_ID}
 
 
 def _numbers_in(text: str) -> list[float]:
-    squeezed = re.sub(r'[\s  ]', '', text).replace(',', '.')
+    squeezed = re.sub(r'\s', '', text).replace(',', '.')
     return [float(token) for token in re.findall(r'\d+(?:\.\d+)?', squeezed)]
 
 
 def leaked_amounts(node, amounts=FORBIDDEN_AMOUNTS) -> list:
-    """Every seeded amount that shows up as a number or inside a text, however it is formatted."""
+    """Every seeded amount that shows up as a number or inside a text, however it is formatted.
+
+    Blind to rounded (`9877`) and abbreviated (`9,9 тыс.`) renderings: no report writes money that way today.
+    """
     if isinstance(node, dict):
         return [hit for value in node.values() for hit in leaked_amounts(value, amounts)]
     if isinstance(node, list):
@@ -156,6 +161,20 @@ async def test_the_seeded_amounts_are_visible_to_a_role_that_may_see_money(seede
 
     assert response.status_code == 200
     assert leaked_amounts(response.json())
+
+
+@pytest.mark.asyncio
+async def test_every_forbidden_amount_is_visible_to_the_owner_somewhere(seeded):
+    # A watched amount that no report ever shows would guard nothing: it must be findable for a role with revenue.
+    shown = set()
+    for report_id, definition in dashboard_reports.REPORT_REGISTRY.items():
+        if report_id == dashboard_reports.REPORT_USAGE_ID:
+            continue
+        response = await _get(seeded, _context('owner', None), report_id)
+        if response.status_code == 200:
+            shown.update(leaked_amounts(response.json()))
+
+    assert set(FORBIDDEN_AMOUNTS) - shown == set()
 
 
 @pytest.mark.asyncio

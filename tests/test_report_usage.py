@@ -544,11 +544,13 @@ async def test_report_usage_validates_granularity_like_every_other_report(async_
 
 
 @pytest.mark.asyncio
-async def test_a_role_without_access_is_refused_before_its_parameters_are_judged(async_session, usage_app):
-    """Access is decided first for every report: a refusal never depends on what else is wrong with the request."""
+@pytest.mark.parametrize('report_id', ['report_usage', 'financial_overview'])
+async def test_a_role_without_access_is_refused_before_its_parameters_are_judged(async_session, usage_app, report_id):
+    """A refusal never depends on what else is wrong with the request (here: a granularity the report lacks)."""
     await _seed(async_session)
+    usage_app['ctx'] = _ctx('manager', money_metrics=frozenset())
 
-    response = await _get(report_id='report_usage', granularity='quarter', **PARAMS)
+    response = await _get(report_id=report_id, granularity='quarter', **PARAMS)
 
     assert response.status_code == 403
 

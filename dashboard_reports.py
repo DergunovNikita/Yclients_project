@@ -21,6 +21,9 @@ import reports_services
 import reports_team
 from auth_scope import (
     FINANCIALS_DENIED_DETAIL,
+    PAYMENT_TOTALS_DENIED_DETAIL,
+    REPORT_USAGE_DENIED_DETAIL,
+    YANDEX_PAY_DENIED_DETAIL,
     AccessContext,
     can_view_branch_payments,
     can_view_financials,
@@ -418,10 +421,7 @@ BRANCH_PAYMENT_REPORTS = frozenset({'payment_methods'})
 YANDEX_PAY_REPORTS = frozenset({'yandex_pay_shifts'})
 
 
-PAYMENT_TOTALS_DENIED_DETAIL = 'Payment totals are not allowed for this role'
 _DEMO_REPORT_DETAIL = 'Report is not available in the demo tenant'
-_YANDEX_PAY_DENIED_DETAIL = 'Yandex Pay is not allowed for this role'
-_REPORT_USAGE_DENIED_DETAIL = 'Report usage is not available for this role'
 
 
 def report_access_denied(ctx: AccessContext, canonical_id: str) -> tuple[int, str] | None:
@@ -437,9 +437,9 @@ def report_access_denied(ctx: AccessContext, canonical_id: str) -> tuple[int, st
     if canonical_id in BRANCH_PAYMENT_REPORTS and not can_view_branch_payments(ctx):
         return 403, PAYMENT_TOTALS_DENIED_DETAIL
     if canonical_id in YANDEX_PAY_REPORTS and not can_view_yandex_pay(ctx):
-        return 403, _YANDEX_PAY_DENIED_DETAIL
+        return 403, YANDEX_PAY_DENIED_DETAIL
     if canonical_id == REPORT_USAGE_ID and not can_view_report_usage(ctx):
-        return 403, _REPORT_USAGE_DENIED_DETAIL
+        return 403, REPORT_USAGE_DENIED_DETAIL
     return None
 
 

@@ -252,6 +252,9 @@ def can_view_report_usage(ctx: AccessContext) -> bool:
 
 
 FINANCIALS_DENIED_DETAIL = 'Financial metrics are not allowed for this role'
+PAYMENT_TOTALS_DENIED_DETAIL = 'Payment totals are not allowed for this role'
+YANDEX_PAY_DENIED_DETAIL = 'Yandex Pay is not allowed for this role'
+REPORT_USAGE_DENIED_DETAIL = 'Report usage is not available for this role'
 
 
 def require_financial_access(ctx: AccessContext) -> None:
