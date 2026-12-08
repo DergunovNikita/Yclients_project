@@ -112,7 +112,8 @@ report_common.py    — помощники нескольких билдеров
                       до любого запроса), `percent(part, whole, digits=None)`, подписи месяцев и дат)
 reports_finance.py / reports_services.py / reports_clients.py / reports_operations.py /
 reports_goods.py / reports_feedback.py / reports_team.py / reports_year_over_year.py / reports_payments.py — билдеры
-                      отчётов по группам: «Финансовый обзор» — в finance, «Сравнение по годам» (`YOY_SOURCES`) — в year_over_year,
+                      отчётов по группам: «Финансовый обзор» — в finance, «Сравнение по годам» (`YOY_SOURCES`, читатели `fetch_year_over_year_facts` / `fetch_opz_year_facts`) — в year_over_year,
+                      читатель платных товаров `fetch_paid_goods_rows` — в goods,
                       «Формы оплаты» и «Яндекс Пэй по сменам» — в payments, «Новые и вернувшиеся» — в clients, «Рейтинги» — в team
 report_usage.py     — учёт открытий отчётов и отчёт «Использование отчётов»
 payment_methods.py  — формы оплаты и месячный ввод Яндекс Пэй до 01.11.2026 (отчёт `payment_methods`, `/dashboard/payments/yandex_pay`);

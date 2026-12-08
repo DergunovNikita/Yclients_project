@@ -8,7 +8,7 @@ import re
 from bisect import bisect_right
 from calendar import monthrange
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Optional
@@ -43,7 +43,6 @@ from models import (
     Appointment,
     Company,
     FinancialTransaction,
-    GoodCatalog,
     GoodTransaction,
     KpiGroup,
     ManualFactMetric,
@@ -103,7 +102,6 @@ from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     MIN_REPORT_DATE,
-    SERVICE_SOLD_ITEM_TYPE,
     DateRange,
     DayShift,
     StaffSelection,
@@ -115,9 +113,7 @@ from dashboard_filters import (
     coerce_date,
     company_scope_clause,
     cosmetics_goods_clause,
-    day_window,
     _direct_payment_filters,
-    direct_revenue_classifiers,
     _direct_revenue_stmt,
     factual_branch_date,
     factual_now,
@@ -125,9 +121,7 @@ from dashboard_filters import (
     _financial_account_join,
     financial_appointment_branches_union,
     _financial_attributed_staff_id,
-    financial_goods_transaction_match_condition,
     _financial_service_catalog_join,
-    goods_paid_filters,
     goods_revenue_filters,
     physical_account_condition,
     reporting_window_clause,
@@ -1556,308 +1550,6 @@ async def fetch_summary(
     }
 
 
-async def fetch_year_over_year_facts(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: Optional[int] = None,
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-) -> dict[str, Any]:
-    """Batch annual/monthly facts using the Overview/plan-fact primitives."""
-
-    def annual_bucket() -> dict[str, float | int]:
-        return {
-            'revenue': 0.0,
-            'service_revenue': 0.0,
-            'goods_revenue': 0.0,
-            'topup_revenue': 0.0,
-            'appointments': 0,
-            'first_visits': 0,
-            'unique_clients': 0,
-            'extra_service_count': 0.0,
-        }
-
-    def monthly_bucket() -> dict[str, float | int]:
-        return {
-            'revenue': 0.0,
-            'service_revenue': 0.0,
-            'goods_revenue': 0.0,
-            'topup_revenue': 0.0,
-            'appointments': 0,
-            'first_visits': 0,
-        }
-
-    annual: defaultdict[int, dict[str, float | int]] = defaultdict(annual_bucket)
-    monthly: defaultdict[int, defaultdict[int, dict[str, float | int]]] = defaultdict(
-        lambda: defaultdict(monthly_bucket)
-    )
-
-    appointment_year = extract('year', Appointment.date)
-    appointment_month = extract('month', Appointment.date)
-    appointment_filters = [
-        appt_revenue_filters(
-            start,
-            end,
-            company_id,
-            staff_id,
-            allowed_company_ids=allowed_company_ids,
-            factual_at=factual_at,
-        )
-    ]
-    extra_amount = case(
-        (IS_EXTRA_GROUP, func.coalesce(Transaction.amount, 0)),
-        else_=0,
-    )
-    appointment_annual_rows = (
-        await db.execute(
-            select(
-                appointment_year.label('year'),
-                func.count(func.distinct(Appointment.id)).label('appointments'),
-                func.count(func.distinct(Appointment.client_id)).label('unique_clients'),
-                func.coalesce(func.sum(extra_amount), 0).label('extra_service_count'),
-            )
-            .select_from(Appointment)
-            .outerjoin(Transaction, Transaction.appointment_id == Appointment.id)
-            .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on())
-            .where(*appointment_filters)
-            .group_by(appointment_year)
-        )
-    ).all()
-    for row in appointment_annual_rows:
-        bucket = annual[int(row.year)]
-        bucket['appointments'] = int(row.appointments or 0)
-        bucket['unique_clients'] = int(row.unique_clients or 0)
-        bucket['extra_service_count'] = float(row.extra_service_count or 0)
-
-    appointment_month_rows = (
-        await db.execute(
-            select(
-                appointment_year.label('year'),
-                appointment_month.label('month'),
-                func.count(func.distinct(Appointment.id)).label('appointments'),
-            )
-            .select_from(Appointment)
-            .where(*appointment_filters)
-            .group_by(appointment_year, appointment_month)
-        )
-    ).all()
-    for row in appointment_month_rows:
-        monthly[int(row.year)][int(row.month)]['appointments'] = int(row.appointments or 0)
-
-    # The bases of OPZ after a first visit; the rest of the completed visits are the repeat base.
-    first_days, on_first_day = _first_visit_join(DateRange(start, end), company_id, allowed_company_ids)
-    first_visit_month_rows = (
-        await db.execute(
-            select(
-                appointment_year.label('year'),
-                appointment_month.label('month'),
-                func.count(func.distinct(Appointment.id)).label('first_visits'),
-            )
-            .select_from(Appointment)
-            .join(first_days, on_first_day)
-            .where(*appointment_filters)
-            .group_by(appointment_year, appointment_month)
-        )
-    ).all()
-    for row in first_visit_month_rows:
-        first_visits = int(row.first_visits or 0)
-        annual[int(row.year)]['first_visits'] += first_visits
-        monthly[int(row.year)][int(row.month)]['first_visits'] = first_visits
-
-    payment_year = extract('year', FinancialTransaction.date)
-    payment_month = extract('month', FinancialTransaction.date)
-    service_filters = [
-        service_paid_filters(
-            start,
-            end,
-            company_id,
-            staff_id,
-            allowed_company_ids=allowed_company_ids,
-            factual_at=factual_at,
-        ),
-        physical_account_condition(),
-    ]
-    service_branches = financial_appointment_branches_union(
-        lambda join_condition: (
-            select(
-                payment_year.label('year'),
-                payment_month.label('month'),
-                FinancialTransaction.amount.label('amount'),
-            )
-            .select_from(FinancialTransaction)
-            .join(Appointment, join_condition)
-            .outerjoin(AccountCatalog, _financial_account_join())
-            .where(*service_filters)
-        )
-    )
-    service_rows = (
-        await db.execute(
-            select(
-                service_branches.c.year.label('year'),
-                service_branches.c.month.label('month'),
-                func.coalesce(func.sum(service_branches.c.amount), 0.0).label('service_revenue'),
-            )
-            .group_by(service_branches.c.year, service_branches.c.month)
-        )
-    ).all()
-    for row in service_rows:
-        year = int(row.year)
-        month = int(row.month)
-        service_revenue = float(row.service_revenue or 0)
-        annual[year]['service_revenue'] += service_revenue
-        monthly[year][month]['service_revenue'] = service_revenue
-
-    direct_component = or_(*direct_revenue_classifiers(staff_id))
-    direct_rows = (
-        await db.execute(
-            _direct_revenue_stmt(
-                _direct_payment_filters(DateRange(start, end), company_id, allowed_company_ids, factual_at),
-                staff_id,
-                columns=(payment_year.label('year'), payment_month.label('month')),
-                group_by=(payment_year, payment_month),
-                classified_only=True,
-            )
-        )
-    ).all()
-    for row in direct_rows:
-        year = int(row.year)
-        month = int(row.month)
-        goods_revenue = float(row.goods_revenue or 0)
-        topup_revenue = float(row.topup_revenue or 0)
-        annual[year]['goods_revenue'] += goods_revenue
-        annual[year]['topup_revenue'] += topup_revenue
-        monthly[year][month]['goods_revenue'] = goods_revenue
-        monthly[year][month]['topup_revenue'] = topup_revenue
-
-    dependency_component = or_(
-        and_(
-            FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
-            Appointment.attendance == COMPLETED_ATTENDANCE,
-            business_appointment_condition(),
-        ),
-        and_(
-            FinancialTransaction.master_id.is_(None),
-            direct_component,
-            business_appointment_condition(),
-        ),
-    )
-    dependency_filters = [
-        FinancialTransaction.amount > 0,
-        *day_window(FinancialTransaction.date, start, end),
-        physical_account_condition(),
-        dependency_component,
-        # Both anchors, matching service_paid_filters. Without the visit anchor a
-        # payment this report already excludes would still widen the appointment
-        # coverage this year demands, blanking the branch's opening year.
-        reporting_window_clause(FinancialTransaction.company_id, FinancialTransaction.date),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-    ]
-    dependency_scope = company_scope_clause(
-        FinancialTransaction.company_id, company_id, allowed_company_ids
-    )
-    if dependency_scope is not None:
-        dependency_filters.append(dependency_scope)
-    if staff_id is not None:
-        dependency_filters.append(or_(
-            and_(
-                FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
-                staff_match(Appointment.staff_id, staff_id),
-            ),
-            and_(
-                FinancialTransaction.master_id.is_(None),
-                direct_component,
-            ),
-        ))
-    if factual_at is not None:
-        dependency_filters.extend((
-            FinancialTransaction.date <= factual_at,
-            appointment_factual_at_condition(factual_at),
-        ))
-    dependency_branches = financial_appointment_branches_union(
-        lambda join_condition: (
-            select(
-                FinancialTransaction.company_id.label('company_id'),
-                payment_year.label('year'),
-                payment_month.label('month'),
-                Appointment.date.label('appointment_date'),
-            )
-            .select_from(FinancialTransaction)
-            .join(Appointment, join_condition)
-            .outerjoin(AccountCatalog, _financial_account_join())
-            .where(*dependency_filters)
-        )
-    )
-    dependency_rows = (
-        await db.execute(
-            select(
-                dependency_branches.c.company_id.label('company_id'),
-                dependency_branches.c.year.label('year'),
-                dependency_branches.c.month.label('month'),
-                func.min(dependency_branches.c.appointment_date).label('appointment_start'),
-                func.max(dependency_branches.c.appointment_date).label('appointment_end'),
-            )
-            .group_by(
-                dependency_branches.c.company_id,
-                dependency_branches.c.year,
-                dependency_branches.c.month,
-            )
-        )
-    ).all()
-    annual_dependencies: defaultdict[int, dict[int, tuple[date, date]]] = defaultdict(dict)
-    monthly_dependencies: defaultdict[
-        int, defaultdict[int, dict[int, tuple[date, date]]]
-    ] = defaultdict(lambda: defaultdict(dict))
-    for row in dependency_rows:
-        dependency_start = coerce_date(row.appointment_start)
-        dependency_end = coerce_date(row.appointment_end)
-        year = int(row.year)
-        month = int(row.month)
-        item_company_id = int(row.company_id)
-        current = annual_dependencies[year].get(item_company_id)
-        annual_dependencies[year][item_company_id] = (
-            min(current[0], dependency_start) if current else dependency_start,
-            max(current[1], dependency_end) if current else dependency_end,
-        )
-        monthly_dependencies[year][month][item_company_id] = (
-            dependency_start,
-            dependency_end,
-        )
-
-    for values in annual.values():
-        values['revenue'] = (
-            float(values['service_revenue'])
-            + float(values['goods_revenue'])
-            + float(values['topup_revenue'])
-        )
-    for year_months in monthly.values():
-        for values in year_months.values():
-            values['revenue'] = (
-                float(values['service_revenue'])
-                + float(values['goods_revenue'])
-                + float(values['topup_revenue'])
-            )
-    return {
-        'annual': {year: dict(values) for year, values in annual.items()},
-        'monthly': {
-            year: {month: dict(values) for month, values in months.items()}
-            for year, months in monthly.items()
-        },
-        'appointment_dependencies': {
-            'annual': {
-                year: dict(values) for year, values in annual_dependencies.items()
-            },
-            'monthly': {
-                year: {
-                    month: dict(values) for month, values in months.items()
-                }
-                for year, months in monthly_dependencies.items()
-            },
-        },
-    }
-
-
 async def fetch_revenue_daily(
     db: AsyncSession,
     start: date,
@@ -1984,6 +1676,201 @@ async def fetch_revenue_daily(
     return rows
 
 
+def _top_services_counted_stmt(filters: list, *, group_by_staff: bool, only_extra: bool):
+    """Units sold per service group over the lines of the completed visits `filters` keep."""
+    title_expr = func.trim(func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, ''))
+    group_key = service_group_key(title_expr, Transaction.service_id)
+    staff_group = (Appointment.staff_id,) if group_by_staff else ()
+    count_stmt = (
+        select(
+            group_key.label('group_key'),
+            func.min(Transaction.service_id).label('service_id'),
+            func.min(title_expr).label('service_title'),
+            func.sum(Transaction.amount).label('sold'),
+            func.count(func.distinct(Transaction.service_id)).label('service_count'),
+            func.count(func.distinct(Appointment.company_id)).label('branch_count'),
+            *(
+                (
+                    Appointment.staff_id.label('staff_id'),
+                    func.min(Staff.name).label('staff_name'),
+                    func.min(Company.title).label('company_title'),
+                )
+                if group_by_staff
+                else ()
+            ),
+        )
+        .select_from(Transaction)
+        .join(Appointment, Appointment.id == Transaction.appointment_id)
+    )
+    if only_extra:
+        count_stmt = count_stmt.join(ACTIVE_GROUP_LINK, transaction_group_on())
+    count_stmt = (
+        count_stmt.outerjoin(ServiceCatalog, transaction_service_catalog_join())
+        .where(*filters)
+        .group_by(*staff_group, group_key)
+    )
+    if group_by_staff:
+        count_stmt = count_stmt.outerjoin(Staff, Staff.id == Appointment.staff_id).outerjoin(
+            Company, Company.id == Appointment.company_id
+        )
+    return count_stmt
+
+
+def _top_services_paid_stmt(filters: Callable[[], list], *, group_by_staff: bool, only_extra: bool):
+    """Revenue paid per service group over the payments `filters()` keep, on cash accounts only.
+
+    `filters` is called once per UNION branch: each branch keeps its own bind parameters and aliases.
+    """
+    tx_titles = _transaction_title_lookup()
+    paid_title_expr = func.trim(
+        func.coalesce(
+            tx_titles.c.service_title,
+            func.nullif(ServiceCatalog.title, ''),
+            cast(FinancialTransaction.sold_item_id, String),
+        )
+    )
+    paid_group_key = service_group_key(paid_title_expr, FinancialTransaction.sold_item_id)
+
+    # Row-level UNION ALL, like every other call site of the helper — it requires an
+    # unaggregated Select, so none of them pre-aggregate per branch. Spelled out here
+    # because this is the site where doing so would actually be wrong rather than merely
+    # unsupported: service_count/branch_count are COUNT(DISTINCT ...) over
+    # columns that are NOT exclusive to one branch (the same sold_item_id or company_id can
+    # legitimately appear via both branches), so pre-aggregating each branch and summing the
+    # partial counts would double-count. Projecting raw rows and aggregating once, on top of
+    # the union, is safe for every aggregate type because the union reproduces exactly the
+    # same (FinancialTransaction, Appointment) row pairs the OR-based join would have.
+    def paid_branch(join_condition):
+        branch = (
+            select(
+                paid_group_key.label('group_key'),
+                FinancialTransaction.sold_item_id.label('service_id'),
+                paid_title_expr.label('service_title'),
+                FinancialTransaction.amount.label('amount'),
+                Appointment.company_id.label('company_id'),
+                *(
+                    (
+                        Appointment.staff_id.label('staff_id'),
+                        Staff.name.label('staff_name'),
+                        Company.title.label('company_title'),
+                    )
+                    if group_by_staff
+                    else ()
+                ),
+            )
+            .select_from(FinancialTransaction)
+            .join(Appointment, join_condition)
+            .outerjoin(
+                tx_titles,
+                and_(
+                    tx_titles.c.appointment_id == Appointment.id,
+                    tx_titles.c.service_id == FinancialTransaction.sold_item_id,
+                ),
+            )
+        )
+        if only_extra:
+            branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on())
+        branch = (
+            branch.outerjoin(ServiceCatalog, _financial_service_catalog_join())
+            .outerjoin(AccountCatalog, _financial_account_join())
+            .where(*filters(), physical_account_condition())
+        )
+        if group_by_staff:
+            branch = branch.outerjoin(Staff, Staff.id == Appointment.staff_id).outerjoin(
+                Company, Company.id == Appointment.company_id
+            )
+        return branch
+
+    paid_branches = financial_appointment_branches_union(paid_branch)
+    paid_revenue = func.coalesce(func.sum(paid_branches.c.amount), 0.0)
+    return (
+        select(
+            paid_branches.c.group_key.label('group_key'),
+            func.min(paid_branches.c.service_id).label('service_id'),
+            func.min(paid_branches.c.service_title).label('service_title'),
+            paid_revenue.label('revenue'),
+            func.count(func.distinct(paid_branches.c.service_id)).label('service_count'),
+            func.count(func.distinct(paid_branches.c.company_id)).label('branch_count'),
+            *(
+                (
+                    paid_branches.c.staff_id.label('staff_id'),
+                    func.min(paid_branches.c.staff_name).label('staff_name'),
+                    func.min(paid_branches.c.company_title).label('company_title'),
+                )
+                if group_by_staff
+                else ()
+            ),
+        )
+        .group_by(*((paid_branches.c.staff_id,) if group_by_staff else ()), paid_branches.c.group_key)
+        .order_by(paid_revenue.desc())
+    )
+
+
+def _merge_top_services(
+    count_rows: list[Any],
+    paid_rows: list[Any],
+    *,
+    group_by_staff: bool,
+    only_extra: bool,
+    limit: Optional[int],
+) -> list[dict[str, Any]]:
+    """Join the units (counted rows) and the revenue (paid rows) of each service group, ranked and cut to `limit`.
+
+    Ranked by revenue, then units; `only_extra` ranks units first and lists only the counted keys.
+    """
+
+    def row_key(row):
+        return (row.staff_id, str(row.group_key)) if group_by_staff else str(row.group_key)
+
+    counts_by_key = {row_key(r): r for r in count_rows}
+    paid_by_key = {row_key(r): r for r in paid_rows}
+    out = []
+    for key in counts_by_key.keys() if only_extra else counts_by_key.keys() | paid_by_key.keys():
+        counts = counts_by_key.get(key)
+        paid = paid_by_key.get(key)
+        source = counts if counts is not None else paid
+        # Paid-side counts stay out of an extra-only row: its counts come from the counted rows alone.
+        paid_counts = None if only_extra else paid
+        out.append({
+            **(
+                {
+                    'staff_id': source.staff_id,
+                    'staff_name': source.staff_name,
+                    'company_title': source.company_title,
+                }
+                if group_by_staff
+                else {}
+            ),
+            'service_id': counts.service_id if counts is not None else paid.service_id,
+            'title': (
+                counts.service_title if counts is not None else paid.service_title
+            ) or '',
+            'sold': int((counts.sold if counts is not None else 0) or 0),
+            'revenue': float((paid.revenue if paid is not None else 0) or 0),
+            'service_count': max(
+                int((counts.service_count if counts is not None else 0) or 0),
+                int((paid_counts.service_count if paid_counts is not None else 0) or 0),
+            ),
+            'branch_count': max(
+                int((counts.branch_count if counts is not None else 0) or 0),
+                int((paid_counts.branch_count if paid_counts is not None else 0) or 0),
+            ),
+        })
+    # Numbers are negated, not sorted with reverse=True, so that ties list the title ascending (А before Я).
+    # service_id ends the key: two groups can share a blank title. The tie-break decides who takes the last slot
+    # of `out[:limit]`; how the order came to be is in `git log -S`.
+    primary, secondary = ('sold', 'revenue') if only_extra else ('revenue', 'sold')
+    out.sort(
+        key=lambda item: (
+            -float(item[primary]),
+            -float(item[secondary]),
+            str(item['title']),
+            item['service_id'] if item['service_id'] is not None else -1,
+        ),
+    )
+    return out[:limit] if limit is not None else out
+
+
 async def fetch_top_services(
     db: AsyncSession,
     start: date,
@@ -2030,36 +1917,12 @@ async def fetch_top_services(
         if administrator_scope.is_administrator
         else None
     )
-    title_expr = func.trim(func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, ''))
-    group_key = service_group_key(title_expr, Transaction.service_id)
-    staff_group = (Appointment.staff_id,) if group_by_staff else ()
-    extra_filter = [IS_EXTRA_GROUP] if only_extra else []
-    count_stmt = (
-        select(
-            group_key.label('group_key'),
-            func.min(Transaction.service_id).label('service_id'),
-            func.min(title_expr).label('service_title'),
-            func.sum(Transaction.amount).label('sold'),
-            func.count(func.distinct(Transaction.service_id)).label('service_count'),
-            func.count(func.distinct(Appointment.company_id)).label('branch_count'),
-            *(
-                (
-                    Appointment.staff_id.label('staff_id'),
-                    func.min(Staff.name).label('staff_name'),
-                    func.min(Company.title).label('company_title'),
-                )
-                if group_by_staff
-                else ()
-            ),
-        )
-        .select_from(Transaction)
-        .join(Appointment, Appointment.id == Transaction.appointment_id)
-    )
-    if only_extra:
-        count_stmt = count_stmt.join(ACTIVE_GROUP_LINK, transaction_group_on())
-    count_stmt = (
-        count_stmt.outerjoin(ServiceCatalog, transaction_service_catalog_join())
-        .where(
+    narrowing = [
+        *([administrator_filter] if administrator_filter is not None else []),
+        *([IS_EXTRA_GROUP] if only_extra else []),
+    ]
+    count_stmt = _top_services_counted_stmt(
+        [
             appt_revenue_filters(
                 start,
                 end,
@@ -2068,243 +1931,53 @@ async def fetch_top_services(
                 allowed_company_ids=allowed_company_ids,
                 factual_at=factual_at,
             ),
-            *([administrator_filter] if administrator_filter is not None else []),
-            *extra_filter,
-        )
-        .group_by(*staff_group, group_key)
+            *narrowing,
+        ],
+        group_by_staff=group_by_staff,
+        only_extra=only_extra,
     )
-    if group_by_staff:
-        count_stmt = count_stmt.outerjoin(Staff, Staff.id == Appointment.staff_id).outerjoin(
-            Company, Company.id == Appointment.company_id
-        )
-    tx_titles = _transaction_title_lookup()
-    paid_title_expr = func.trim(
-        func.coalesce(
-            tx_titles.c.service_title,
-            func.nullif(ServiceCatalog.title, ''),
-            cast(FinancialTransaction.sold_item_id, String),
-        )
-    )
-    paid_group_key = service_group_key(paid_title_expr, FinancialTransaction.sold_item_id)
-    # Row-level UNION ALL, like every other call site of the helper — it requires an
-    # unaggregated Select, so none of them pre-aggregate per branch. Spelled out here
-    # because this is the site where doing so would actually be wrong rather than merely
-    # unsupported: service_count/branch_count are COUNT(DISTINCT ...) over
-    # columns that are NOT exclusive to one branch (the same sold_item_id or company_id can
-    # legitimately appear via both branches), so pre-aggregating each branch and summing the
-    # partial counts would double-count. Projecting raw rows and aggregating once, on top of
-    # the union, is safe for every aggregate type because the union reproduces exactly the
-    # same (FinancialTransaction, Appointment) row pairs the OR-based join would have.
-    def paid_branch(join_condition):
-        branch = (
-            select(
-                paid_group_key.label('group_key'),
-                FinancialTransaction.sold_item_id.label('service_id'),
-                paid_title_expr.label('service_title'),
-                FinancialTransaction.amount.label('amount'),
-                Appointment.company_id.label('company_id'),
-                *(
-                    (
-                        Appointment.staff_id.label('staff_id'),
-                        Staff.name.label('staff_name'),
-                        Company.title.label('company_title'),
-                    )
-                    if group_by_staff
-                    else ()
-                ),
-            )
-            .select_from(FinancialTransaction)
-            .join(Appointment, join_condition)
-            .outerjoin(
-                tx_titles,
-                and_(
-                    tx_titles.c.appointment_id == Appointment.id,
-                    tx_titles.c.service_id == FinancialTransaction.sold_item_id,
-                ),
-            )
-        )
-        if only_extra:
-            branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on())
-        branch = (
-            branch.outerjoin(ServiceCatalog, _financial_service_catalog_join())
-            .outerjoin(AccountCatalog, _financial_account_join())
-            .where(
-                service_paid_filters(
-                    start,
-                    end,
-                    company_id,
-                    effective_staff_id,
-                    allowed_company_ids=allowed_company_ids,
-                    factual_at=factual_at,
-                ),
-                *([administrator_filter] if administrator_filter is not None else []),
-                *extra_filter,
-                physical_account_condition(),
-            )
-        )
-        if group_by_staff:
-            branch = branch.outerjoin(Staff, Staff.id == Appointment.staff_id).outerjoin(
-                Company, Company.id == Appointment.company_id
-            )
-        return branch
-
-    paid_branches = financial_appointment_branches_union(paid_branch)
-    paid_revenue = func.coalesce(func.sum(paid_branches.c.amount), 0.0)
-    paid_stmt = (
-        select(
-            paid_branches.c.group_key.label('group_key'),
-            func.min(paid_branches.c.service_id).label('service_id'),
-            func.min(paid_branches.c.service_title).label('service_title'),
-            paid_revenue.label('revenue'),
-            func.count(func.distinct(paid_branches.c.service_id)).label('service_count'),
-            func.count(func.distinct(paid_branches.c.company_id)).label('branch_count'),
-            *(
-                (
-                    paid_branches.c.staff_id.label('staff_id'),
-                    func.min(paid_branches.c.staff_name).label('staff_name'),
-                    func.min(paid_branches.c.company_title).label('company_title'),
-                )
-                if group_by_staff
-                else ()
-            ),
-        )
-        .group_by(*((paid_branches.c.staff_id,) if group_by_staff else ()), paid_branches.c.group_key)
-        .order_by(paid_revenue.desc())
-    )
-    count_rows = (await db.execute(count_stmt)).all()
-    paid_rows = (await db.execute(paid_stmt)).all()
-    def row_key(row):
-        return (row.staff_id, str(row.group_key)) if group_by_staff else str(row.group_key)
-
-    counts_by_key = {row_key(r): r for r in count_rows}
-    paid_by_key = {row_key(r): r for r in paid_rows}
-    out = []
-    for key in counts_by_key.keys() if only_extra else counts_by_key.keys() | paid_by_key.keys():
-        counts = counts_by_key.get(key)
-        paid = paid_by_key.get(key)
-        source = counts if counts is not None else paid
-        # Paid-side counts stay out of an extra-only row: its counts come from the counted rows alone.
-        paid_counts = None if only_extra else paid
-        out.append({
-            **(
-                {
-                    'staff_id': source.staff_id,
-                    'staff_name': source.staff_name,
-                    'company_title': source.company_title,
-                }
-                if group_by_staff
-                else {}
-            ),
-            'service_id': counts.service_id if counts is not None else paid.service_id,
-            'title': (
-                counts.service_title if counts is not None else paid.service_title
-            ) or '',
-            'sold': int((counts.sold if counts is not None else 0) or 0),
-            'revenue': float((paid.revenue if paid is not None else 0) or 0),
-            'service_count': max(
-                int((counts.service_count if counts is not None else 0) or 0),
-                int((paid_counts.service_count if paid_counts is not None else 0) or 0),
-            ),
-            'branch_count': max(
-                int((counts.branch_count if counts is not None else 0) or 0),
-                int((paid_counts.branch_count if paid_counts is not None else 0) or 0),
-            ),
-        })
-    # service_id as the final tiebreaker: two different groups can share a blank title
-    # (the fallback in service_group_key uses the id itself once title is empty), so
-    # (revenue, sold, title) alone is not always total and ties would otherwise be
-    # ordered by whatever order the query plan happened to produce.
-    #
-    # The numerics are negated instead of passing reverse=True, and that CHANGES the tie
-    # order rather than only making it deterministic: reverse=True sorted the title
-    # descending too, so tied services listed Я before А. Ascending title is the intended
-    # reading. Because this ends in out[:limit], two services tied on both revenue and sold
-    # now resolve the opposite way at the cut, so a different one can take the last slot.
-    # Scope of that claim, precisely: the equivalent change on the goods reports WAS measured
-    # across the payload matrix, and every swap there sat exactly on the boundary value with
-    # the plotted numbers unchanged. This site was not re-measured after its own tiebreak
-    # flipped. It holds structurally for the same reason — only rows tied on every preceding
-    # key can move, and a tie means the numbers are equal — but treat it as reasoned, not
-    # measured.
-    #
-    # The extra-only list always ranked by units first; it had no title tiebreaker before, so
-    # its ties were arbitrary rather than reversed.
-    primary, secondary = ('sold', 'revenue') if only_extra else ('revenue', 'sold')
-    out.sort(
-        key=lambda item: (
-            -float(item[primary]),
-            -float(item[secondary]),
-            str(item['title']),
-            item['service_id'] if item['service_id'] is not None else -1,
-        ),
-    )
-    return out[:limit] if limit is not None else out
-
-
-async def fetch_paid_goods_rows(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: Optional[int] = None,
-    staff_id: Optional[StaffSelection] = None,
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-) -> list[dict[str, Any]]:
-    """Paid goods operations using the Overview/plan-fact revenue formula."""
-    factual_at = factual_at or factual_now()
-    attributed_staff_id = _financial_attributed_staff_id()
-    good_id = func.coalesce(GoodTransaction.good_id, FinancialTransaction.sold_item_id)
-    stmt = (
-        select(
-            FinancialTransaction.id,
-            FinancialTransaction.company_id,
-            good_id.label('good_id'),
-            FinancialTransaction.date,
-            FinancialTransaction.amount,
-            attributed_staff_id.label('master_id'),
-            func.coalesce(GoodTransaction.good_title, GoodCatalog.title).label('good_title'),
-            Staff.name.label('staff_name'),
-        )
-        .select_from(FinancialTransaction)
-        .outerjoin(AccountCatalog, _financial_account_join())
-        .outerjoin(
-            GoodTransaction,
-            financial_goods_transaction_match_condition(),
-        )
-        .outerjoin(
-            GoodCatalog,
-            and_(
-                GoodCatalog.company_id == FinancialTransaction.company_id,
-                GoodCatalog.good_id == GoodTransaction.good_id,
-            ),
-        )
-        .outerjoin(Staff, Staff.id == attributed_staff_id)
-        .where(
-            goods_paid_filters(
+    paid_stmt = _top_services_paid_stmt(
+        lambda: [
+            service_paid_filters(
                 start,
                 end,
                 company_id,
-                staff_id,
-                allowed_company_ids,
-                factual_at,
+                effective_staff_id,
+                allowed_company_ids=allowed_company_ids,
+                factual_at=factual_at,
             ),
-            physical_account_condition(),
-        )
-        .order_by(FinancialTransaction.date.asc(), FinancialTransaction.id.asc())
+            *narrowing,
+        ],
+        group_by_staff=group_by_staff,
+        only_extra=only_extra,
     )
-    return [
-        {
-            'id': row.id,
-            'company_id': row.company_id,
-            'good_id': row.good_id,
-            'good_title': row.good_title,
-            'date': row.date,
-            'amount': float(row.amount or 0),
-            'master_id': row.master_id,
-            'staff_name': row.staff_name,
-        }
-        for row in (await db.execute(stmt)).all()
-    ]
+    count_rows = (await db.execute(count_stmt)).all()
+    paid_rows = (await db.execute(paid_stmt)).all()
+    return _merge_top_services(
+        count_rows, paid_rows, group_by_staff=group_by_staff, only_extra=only_extra, limit=limit
+    )
+
+
+def _service_group_stmt(start: date, end: date, company_id: int, factual_at: Optional[datetime], *, by_staff: bool):
+    """Units sold per active KPI group of the branch; with `by_staff`, per master of the visit.
+
+    The branch row and the staff rows read the same lines through this one statement, so a condition added here
+    reaches both and the Goods KPI tile stays equal to the branch row.
+    """
+    staff_column = (Appointment.staff_id,) if by_staff else ()
+    return (
+        select(
+            *staff_column,
+            KpiGroup.code,
+            KpiGroup.counts_as_extra,
+            func.coalesce(func.sum(func.coalesce(Transaction.amount, 0)), 0).label('qty'),
+        )
+        .select_from(Transaction)
+        .join(Appointment, Appointment.id == Transaction.appointment_id)
+        .join(ACTIVE_GROUP_LINK, transaction_group_on())
+        .where(appt_revenue_filters(start, end, company_id, factual_at=factual_at))
+        .group_by(*staff_column, KpiGroup.code, KpiGroup.counts_as_extra)
+    )
 
 
 async def _service_group_counts(
@@ -2316,18 +1989,7 @@ async def _service_group_counts(
 ) -> dict[str, float]:
     """Units sold per active KPI group of the branch (zero without sales) and the extra-services sum."""
     groups = await active_groups(db, [company_id])
-    stmt = (
-        select(
-            KpiGroup.code,
-            KpiGroup.counts_as_extra,
-            func.coalesce(func.sum(func.coalesce(Transaction.amount, 0)), 0).label('qty'),
-        )
-        .select_from(Transaction)
-        .join(Appointment, Appointment.id == Transaction.appointment_id)
-        .join(ACTIVE_GROUP_LINK, transaction_group_on())
-        .where(appt_revenue_filters(start, end, company_id, factual_at=factual_at))
-        .group_by(KpiGroup.code, KpiGroup.counts_as_extra)
-    )
+    stmt = _service_group_stmt(start, end, company_id, factual_at, by_staff=False)
     return _group_facts(groups, (await db.execute(stmt)).all())
 
 
@@ -2400,18 +2062,19 @@ async def _extra_service_revenue_by_staff(
     return {int(row.staff_id): float(row.revenue or 0.0) for row in rows}
 
 
-async def _goods_sales_metrics(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: int,
-    factual_at: Optional[datetime] = None,
-) -> dict[str, float]:
+def _goods_sales_stmt(start: date, end: date, company_id: int, factual_at: Optional[datetime], *, by_master: bool):
+    """Cosmetics sold in the branch (units, rubles); with `by_master`, per seller.
+
+    The branch total also counts sales that name no master, which the per-master rows cannot credit to anyone.
+    One statement serves both, so a new condition cannot reach only one of them.
+    """
     # YClients stores goods sales as negative stock movements.
     sold_qty = func.sum(-func.coalesce(GoodTransaction.amount, 0.0))
     sold_sum = func.sum(func.coalesce(GoodTransaction.cost, 0.0))
-    stmt = (
+    master_column = (GoodTransaction.master_id,) if by_master else ()
+    return (
         select(
+            *master_column,
             func.coalesce(sold_qty, 0.0).label('qty'),
             func.coalesce(sold_sum, 0.0).label('revenue'),
         )
@@ -2419,7 +2082,19 @@ async def _goods_sales_metrics(
             goods_revenue_filters(start, end, company_id, factual_at=factual_at),
             cosmetics_goods_clause(),
         )
+        .group_by(*master_column)
     )
+
+
+async def _goods_sales_metrics(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int,
+    factual_at: Optional[datetime] = None,
+) -> dict[str, float]:
+    stmt = _goods_sales_stmt(start, end, company_id, factual_at, by_master=False)
+    # An aggregate without GROUP BY answers one row even when nothing was sold.
     row = (await db.execute(stmt)).one()
     return {
         'cosmo_qty': float(row.qty or 0),
@@ -2846,84 +2521,6 @@ async def _opz_split_metrics(
         (current[0] + current[1], previous[0] + previous[1]),
         (current[2], previous[2]),
     )
-
-
-def _widen_dependency(
-    dependencies: dict[int, tuple[date, date]],
-    company_id: int,
-    event: OpzEvent,
-) -> None:
-    """Grow the company's span of visits the event rests on to include this event's."""
-    dependency_start = min(event.last_visit_date, event.appointment_date)
-    dependency_end = max(event.last_visit_date, event.appointment_date)
-    current = dependencies.get(company_id)
-    dependencies[company_id] = (
-        min(current[0], dependency_start) if current else dependency_start,
-        max(current[1], dependency_end) if current else dependency_end,
-    )
-
-
-async def fetch_opz_year_facts(
-    db: AsyncSession,
-    start: date,
-    end: date,
-    company_id: Optional[int],
-    staff_id: Optional[StaffSelection],
-    allowed_company_ids: Optional[list[int]] = None,
-    factual_at: Optional[datetime] = None,
-) -> dict[str, Any]:
-    """Load OPZ once per branch, returning annual and monthly counts.
-
-    Events are counted per anchor visit, so the months of a year sum to the year. `counts` and
-    `monthly_counts` carry the manual top-up; `monthly_first_visit_counts` and
-    `monthly_repeat_visit_counts` split the calculated events by the anchor visit and carry no
-    top-up. `appointment_dependencies` is the span of visits the year's events rest on;
-    `monthly_appointment_dependencies` is the same per event month, as
-    `{year: {month: {company_id: (first, last)}}}`.
-    """
-    company_ids = await _appointment_company_ids(
-        db, company_id, staff_id, allowed_company_ids
-    )
-    counts: dict[int, float] = defaultdict(float)
-    monthly_counts: defaultdict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
-    monthly_first_visit_counts: defaultdict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
-    monthly_repeat_visit_counts: defaultdict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
-    appointment_dependencies: defaultdict[
-        int, dict[int, tuple[date, date]]
-    ] = defaultdict(dict)
-    monthly_dependencies: defaultdict[
-        int, defaultdict[int, dict[int, tuple[date, date]]]
-    ] = defaultdict(lambda: defaultdict(dict))
-    for item_company_id, event in await _scope_opz_events(db, start, end, company_ids, staff_id, factual_at):
-        event_year = event.event_date.year
-        event_month = event.event_date.month
-        counts[event_year] += 1.0
-        monthly_counts[event_year][event_month] += 1.0
-        split_counts = monthly_first_visit_counts if event.first_visit else monthly_repeat_visit_counts
-        split_counts[event_year][event_month] += 1.0
-        _widen_dependency(appointment_dependencies[event_year], item_company_id, event)
-        _widen_dependency(monthly_dependencies[event_year][event_month], item_company_id, event)
-    # A staff filter counts events by one attribution, the barber of the visit, and a top-up
-    # owned by an administrator would not reconcile with it. The branch and network scopes carry it.
-    if staff_id is None:
-        manual_months = await _manual_opz_by_month(db, start, end, company_ids, factual_at)
-        for month_start, manual_value in manual_months.items():
-            counts[month_start.year] += manual_value
-            monthly_counts[month_start.year][month_start.month] += manual_value
-    return {
-        'counts': dict(counts),
-        'monthly_counts': {year: dict(months) for year, months in monthly_counts.items()},
-        'monthly_first_visit_counts': {year: dict(months) for year, months in monthly_first_visit_counts.items()},
-        'monthly_repeat_visit_counts': {year: dict(months) for year, months in monthly_repeat_visit_counts.items()},
-        'appointment_dependencies': {
-            year: dict(values)
-            for year, values in appointment_dependencies.items()
-        },
-        'monthly_appointment_dependencies': {
-            year: {month: dict(values) for month, values in months.items()}
-            for year, months in monthly_dependencies.items()
-        },
-    }
 
 
 async def _admin_event_context(
@@ -4164,23 +3761,8 @@ async def _staff_fact_components_by_branch(
             goods_revenue_by_staff[int(row.attributed_staff_id)] += goods_revenue
             topup_revenue_by_staff[int(row.attributed_staff_id)] += topup_revenue
 
-    sold_qty = func.sum(-func.coalesce(GoodTransaction.amount, 0.0))
-    sold_sum = func.sum(func.coalesce(GoodTransaction.cost, 0.0))
     goods_rows = (
-        await db.execute(
-            select(
-                GoodTransaction.master_id,
-                func.coalesce(sold_qty, 0.0).label('qty'),
-                func.coalesce(sold_sum, 0.0).label('revenue'),
-            )
-            .where(
-                goods_revenue_filters(
-                    start, end, company_id, factual_at=factual_at
-                ),
-                cosmetics_goods_clause(),
-            )
-            .group_by(GoodTransaction.master_id)
-        )
+        await db.execute(_goods_sales_stmt(start, end, company_id, factual_at, by_master=True))
     ).all()
     goods_metrics_by_staff = {
         int(row.master_id): {
@@ -4193,19 +3775,7 @@ async def _staff_fact_components_by_branch(
 
     groups = await active_groups(db, [company_id])
     service_group_rows = (
-        await db.execute(
-            select(
-                Appointment.staff_id,
-                KpiGroup.code,
-                KpiGroup.counts_as_extra,
-                func.coalesce(func.sum(func.coalesce(Transaction.amount, 0)), 0).label('qty'),
-            )
-            .select_from(Transaction)
-            .join(Appointment, Appointment.id == Transaction.appointment_id)
-            .join(ACTIVE_GROUP_LINK, transaction_group_on())
-            .where(appt_revenue_filters(start, end, company_id, factual_at=factual_at))
-            .group_by(Appointment.staff_id, KpiGroup.code, KpiGroup.counts_as_extra)
-        )
+        await db.execute(_service_group_stmt(start, end, company_id, factual_at, by_staff=True))
     ).all()
     rows_by_staff: dict[int, list] = defaultdict(list)
     for row in service_group_rows:
@@ -4337,6 +3907,19 @@ async def _plan_metric_components_by_company(
     }
 
 
+async def _plan_branch_setting(
+    db: AsyncSession, start: date, end: date, company_id: int
+) -> PlanBranchSetting | None:
+    """The branch's saved percent rules for exactly this plan period."""
+    return await db.scalar(
+        select(PlanBranchSetting).where(
+            PlanBranchSetting.period_start == start,
+            PlanBranchSetting.period_end == end,
+            PlanBranchSetting.company_id == company_id,
+        )
+    )
+
+
 async def _plan_rules_for_branch(
     db: AsyncSession,
     start: date,
@@ -4345,13 +3928,7 @@ async def _plan_rules_for_branch(
     catalog: MetricCatalog,
 ) -> dict[str, float] | None:
     """Percent rules the branch plan was generated from, keyed by the metric code each one produces."""
-    setting = await db.scalar(
-        select(PlanBranchSetting).where(
-            PlanBranchSetting.period_start == start,
-            PlanBranchSetting.period_end == end,
-            PlanBranchSetting.company_id == company_id,
-        )
-    )
+    setting = await _plan_branch_setting(db, start, end, company_id)
     group_pcts = (await _group_plan_pcts(db, start, end, [company_id])).get(company_id, {})
     window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
     if window is not None and not window.covers(end):
@@ -4401,13 +3978,7 @@ async def _plan_metric_components_by_staff(
             )
         )
     ).scalars().all()
-    branch_setting = await db.scalar(
-        select(PlanBranchSetting).where(
-            PlanBranchSetting.period_start == start,
-            PlanBranchSetting.period_end == end,
-            PlanBranchSetting.company_id == company_id,
-        )
-    )
+    branch_setting = await _plan_branch_setting(db, start, end, company_id)
     branch_values: dict[str, Any] = {
         field: getattr(branch_setting, field, None)
         for field in BRANCH_SETTING_FIELDS

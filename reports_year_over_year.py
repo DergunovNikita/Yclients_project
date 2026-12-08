@@ -2,32 +2,50 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, extract, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     SERVICE_SOLD_ITEM_TYPE,
+    DateRange,
     ReportingWindow,
     StaffSelection,
     appointment_factual_at_condition,
+    appt_revenue_filters,
     business_appointment_condition,
     business_financial_master_condition,
     coerce_date,
     company_scope_clause,
+    day_window,
+    _direct_payment_filters,
     direct_revenue_classifiers,
+    _direct_revenue_stmt,
     factual_branch_date,
     fetch_reporting_windows,
+    _financial_account_join,
+    financial_appointment_branches_union,
     financial_appointment_match_condition,
     physical_account_condition,
     reporting_window_clause,
+    service_paid_filters,
     staff_match,
 )
-from dashboard_service import _opz_split_fields, _pct_change, fetch_opz_year_facts, fetch_year_over_year_facts
-from models import AccountCatalog, Appointment, FinancialTransaction, SyncSourceState
+from dashboard_service import (
+    OpzEvent,
+    _appointment_company_ids,
+    _first_visit_join,
+    _manual_opz_by_month,
+    _opz_split_fields,
+    _pct_change,
+    _scope_opz_events,
+)
+from kpi_groups import ACTIVE_GROUP_LINK, IS_EXTRA_GROUP, transaction_group_on
+from models import AccountCatalog, Appointment, FinancialTransaction, SyncSourceState, Transaction
 from report_payload import (
     DATE_FORMAT,
     MONEY_FORMAT,
@@ -47,6 +65,422 @@ YOY_SOURCES = (
     'appointments_detail',
     'financial_transactions_detail',
 )
+
+
+_YOY_ANNUAL_ZERO: dict[str, float | int] = {
+    'revenue': 0.0,
+    'service_revenue': 0.0,
+    'goods_revenue': 0.0,
+    'topup_revenue': 0.0,
+    'appointments': 0,
+    'first_visits': 0,
+    'unique_clients': 0,
+    'extra_service_count': 0.0,
+}
+_YOY_MONTHLY_ZERO: dict[str, float | int] = {
+    key: value for key, value in _YOY_ANNUAL_ZERO.items() if key not in ('unique_clients', 'extra_service_count')
+}
+
+
+async def _yoy_appointment_facts(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int | None,
+    staff_id: StaffSelection | None,
+    allowed_company_ids: list[int] | None,
+    factual_at: datetime | None,
+) -> tuple[dict[int, dict[str, float | int]], dict[int, dict[int, dict[str, float | int]]]]:
+    """Completed visits, clients, extra-service units and first visits: `({year: fields}, {year: {month: fields}})`."""
+    annual: dict[int, dict[str, float | int]] = {}
+    monthly: dict[int, dict[int, dict[str, float | int]]] = {}
+
+    appointment_year = extract('year', Appointment.date)
+    appointment_month = extract('month', Appointment.date)
+    appointment_filters = [
+        appt_revenue_filters(
+            start,
+            end,
+            company_id,
+            staff_id,
+            allowed_company_ids=allowed_company_ids,
+            factual_at=factual_at,
+        )
+    ]
+    extra_amount = case(
+        (IS_EXTRA_GROUP, func.coalesce(Transaction.amount, 0)),
+        else_=0,
+    )
+    appointment_annual_rows = (
+        await db.execute(
+            select(
+                appointment_year.label('year'),
+                func.count(func.distinct(Appointment.id)).label('appointments'),
+                func.count(func.distinct(Appointment.client_id)).label('unique_clients'),
+                func.coalesce(func.sum(extra_amount), 0).label('extra_service_count'),
+            )
+            .select_from(Appointment)
+            .outerjoin(Transaction, Transaction.appointment_id == Appointment.id)
+            .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on())
+            .where(*appointment_filters)
+            .group_by(appointment_year)
+        )
+    ).all()
+    for row in appointment_annual_rows:
+        annual.setdefault(int(row.year), {}).update(
+            appointments=int(row.appointments or 0),
+            unique_clients=int(row.unique_clients or 0),
+            extra_service_count=float(row.extra_service_count or 0),
+        )
+
+    appointment_month_rows = (
+        await db.execute(
+            select(
+                appointment_year.label('year'),
+                appointment_month.label('month'),
+                func.count(func.distinct(Appointment.id)).label('appointments'),
+            )
+            .select_from(Appointment)
+            .where(*appointment_filters)
+            .group_by(appointment_year, appointment_month)
+        )
+    ).all()
+    for row in appointment_month_rows:
+        monthly.setdefault(int(row.year), {}).setdefault(int(row.month), {})['appointments'] = int(
+            row.appointments or 0
+        )
+
+    # The bases of OPZ after a first visit; the rest of the completed visits are the repeat base.
+    first_days, on_first_day = _first_visit_join(DateRange(start, end), company_id, allowed_company_ids)
+    first_visit_month_rows = (
+        await db.execute(
+            select(
+                appointment_year.label('year'),
+                appointment_month.label('month'),
+                func.count(func.distinct(Appointment.id)).label('first_visits'),
+            )
+            .select_from(Appointment)
+            .join(first_days, on_first_day)
+            .where(*appointment_filters)
+            .group_by(appointment_year, appointment_month)
+        )
+    ).all()
+    for row in first_visit_month_rows:
+        year = int(row.year)
+        first_visits = int(row.first_visits or 0)
+        year_bucket = annual.setdefault(year, {})
+        year_bucket['first_visits'] = year_bucket.get('first_visits', 0) + first_visits
+        monthly.setdefault(year, {}).setdefault(int(row.month), {})['first_visits'] = first_visits
+    return annual, monthly
+
+
+async def _yoy_revenue_facts(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int | None,
+    staff_id: StaffSelection | None,
+    allowed_company_ids: list[int] | None,
+    factual_at: datetime | None,
+) -> tuple[dict[int, dict[str, float]], dict[int, dict[int, dict[str, float]]]]:
+    """Service, goods and top-up revenue by payment date: `({year: fields}, {year: {month: fields}})`."""
+    annual: dict[int, dict[str, float]] = {}
+    monthly: dict[int, dict[int, dict[str, float]]] = {}
+
+    def add(year: int, month: int, **revenue: float) -> None:
+        year_bucket = annual.setdefault(year, {})
+        for field, value in revenue.items():
+            year_bucket[field] = year_bucket.get(field, 0.0) + value
+        monthly.setdefault(year, {}).setdefault(month, {}).update(revenue)
+
+    payment_year = extract('year', FinancialTransaction.date)
+    payment_month = extract('month', FinancialTransaction.date)
+    service_filters = [
+        service_paid_filters(
+            start,
+            end,
+            company_id,
+            staff_id,
+            allowed_company_ids=allowed_company_ids,
+            factual_at=factual_at,
+        ),
+        physical_account_condition(),
+    ]
+    service_branches = financial_appointment_branches_union(
+        lambda join_condition: (
+            select(
+                payment_year.label('year'),
+                payment_month.label('month'),
+                FinancialTransaction.amount.label('amount'),
+            )
+            .select_from(FinancialTransaction)
+            .join(Appointment, join_condition)
+            .outerjoin(AccountCatalog, _financial_account_join())
+            .where(*service_filters)
+        )
+    )
+    service_rows = (
+        await db.execute(
+            select(
+                service_branches.c.year.label('year'),
+                service_branches.c.month.label('month'),
+                func.coalesce(func.sum(service_branches.c.amount), 0.0).label('service_revenue'),
+            )
+            .group_by(service_branches.c.year, service_branches.c.month)
+        )
+    ).all()
+    for row in service_rows:
+        add(int(row.year), int(row.month), service_revenue=float(row.service_revenue or 0))
+
+    direct_rows = (
+        await db.execute(
+            _direct_revenue_stmt(
+                _direct_payment_filters(DateRange(start, end), company_id, allowed_company_ids, factual_at),
+                staff_id,
+                columns=(payment_year.label('year'), payment_month.label('month')),
+                group_by=(payment_year, payment_month),
+                classified_only=True,
+            )
+        )
+    ).all()
+    for row in direct_rows:
+        add(
+            int(row.year),
+            int(row.month),
+            goods_revenue=float(row.goods_revenue or 0),
+            topup_revenue=float(row.topup_revenue or 0),
+        )
+    return annual, monthly
+
+
+async def _yoy_dependencies(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int | None,
+    staff_id: StaffSelection | None,
+    allowed_company_ids: list[int] | None,
+    factual_at: datetime | None,
+) -> dict[str, Any]:
+    """The span of visits the payments of each year and month rest on, per branch.
+
+    Shape: `{'annual': {year: {company_id: (first, last)}}, 'monthly': {year: {month: {company_id: (first, last)}}}}`.
+    Not `service_paid_filters`: the span also takes payments nobody is credited with and ties the staff filter
+    to two kinds of row. The differences are deliberate and pinned by `tests/test_yoy_dependencies.py`.
+    """
+    payment_year = extract('year', FinancialTransaction.date)
+    payment_month = extract('month', FinancialTransaction.date)
+    direct_component = or_(*direct_revenue_classifiers(staff_id))
+    dependency_component = or_(
+        and_(
+            FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
+            Appointment.attendance == COMPLETED_ATTENDANCE,
+            business_appointment_condition(),
+        ),
+        and_(
+            FinancialTransaction.master_id.is_(None),
+            direct_component,
+            business_appointment_condition(),
+        ),
+    )
+    dependency_filters = [
+        FinancialTransaction.amount > 0,
+        *day_window(FinancialTransaction.date, start, end),
+        physical_account_condition(),
+        dependency_component,
+        # Both anchors, matching service_paid_filters. Without the visit anchor a
+        # payment this report already excludes would still widen the appointment
+        # coverage this year demands, blanking the branch's opening year.
+        reporting_window_clause(FinancialTransaction.company_id, FinancialTransaction.date),
+        reporting_window_clause(Appointment.company_id, Appointment.date),
+    ]
+    dependency_scope = company_scope_clause(
+        FinancialTransaction.company_id, company_id, allowed_company_ids
+    )
+    if dependency_scope is not None:
+        dependency_filters.append(dependency_scope)
+    if staff_id is not None:
+        dependency_filters.append(or_(
+            and_(
+                FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
+                staff_match(Appointment.staff_id, staff_id),
+            ),
+            and_(
+                FinancialTransaction.master_id.is_(None),
+                direct_component,
+            ),
+        ))
+    if factual_at is not None:
+        dependency_filters.extend((
+            FinancialTransaction.date <= factual_at,
+            appointment_factual_at_condition(factual_at),
+        ))
+    dependency_branches = financial_appointment_branches_union(
+        lambda join_condition: (
+            select(
+                FinancialTransaction.company_id.label('company_id'),
+                payment_year.label('year'),
+                payment_month.label('month'),
+                Appointment.date.label('appointment_date'),
+            )
+            .select_from(FinancialTransaction)
+            .join(Appointment, join_condition)
+            .outerjoin(AccountCatalog, _financial_account_join())
+            .where(*dependency_filters)
+        )
+    )
+    dependency_rows = (
+        await db.execute(
+            select(
+                dependency_branches.c.company_id.label('company_id'),
+                dependency_branches.c.year.label('year'),
+                dependency_branches.c.month.label('month'),
+                func.min(dependency_branches.c.appointment_date).label('appointment_start'),
+                func.max(dependency_branches.c.appointment_date).label('appointment_end'),
+            )
+            .group_by(
+                dependency_branches.c.company_id,
+                dependency_branches.c.year,
+                dependency_branches.c.month,
+            )
+        )
+    ).all()
+    annual: dict[int, dict[int, tuple[date, date]]] = {}
+    monthly: dict[int, dict[int, dict[int, tuple[date, date]]]] = {}
+    for row in dependency_rows:
+        dependency_start = coerce_date(row.appointment_start)
+        dependency_end = coerce_date(row.appointment_end)
+        year = int(row.year)
+        item_company_id = int(row.company_id)
+        year_spans = annual.setdefault(year, {})
+        current = year_spans.get(item_company_id)
+        year_spans[item_company_id] = (
+            min(current[0], dependency_start) if current else dependency_start,
+            max(current[1], dependency_end) if current else dependency_end,
+        )
+        monthly.setdefault(year, {}).setdefault(int(row.month), {})[item_company_id] = (
+            dependency_start,
+            dependency_end,
+        )
+    return {'annual': annual, 'monthly': monthly}
+
+
+def _with_revenue_total(values: dict[str, float | int]) -> dict[str, float | int]:
+    values['revenue'] = sum(float(values[key]) for key in ('service_revenue', 'goods_revenue', 'topup_revenue'))
+    return values
+
+
+async def fetch_year_over_year_facts(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int | None = None,
+    staff_id: StaffSelection | None = None,
+    allowed_company_ids: list[int] | None = None,
+    factual_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Batch annual/monthly facts using the Overview/plan-fact primitives."""
+    scope = (db, start, end, company_id, staff_id, allowed_company_ids, factual_at)
+    appointment_annual, appointment_monthly = await _yoy_appointment_facts(*scope)
+    revenue_annual, revenue_monthly = await _yoy_revenue_facts(*scope)
+    return {
+        'annual': {
+            year: _with_revenue_total(
+                {**_YOY_ANNUAL_ZERO, **appointment_annual.get(year, {}), **revenue_annual.get(year, {})}
+            )
+            for year in {*appointment_annual, *revenue_annual}
+        },
+        'monthly': {
+            year: {
+                month: _with_revenue_total({
+                    **_YOY_MONTHLY_ZERO,
+                    **appointment_monthly.get(year, {}).get(month, {}),
+                    **revenue_monthly.get(year, {}).get(month, {}),
+                })
+                for month in {*appointment_monthly.get(year, {}), *revenue_monthly.get(year, {})}
+            }
+            for year in {*appointment_monthly, *revenue_monthly}
+        },
+        'appointment_dependencies': await _yoy_dependencies(*scope),
+    }
+
+
+def _widen_dependency(
+    dependencies: dict[int, tuple[date, date]],
+    company_id: int,
+    event: OpzEvent,
+) -> None:
+    """Grow the company's span of visits the event rests on to include this event's."""
+    dependency_start = min(event.last_visit_date, event.appointment_date)
+    dependency_end = max(event.last_visit_date, event.appointment_date)
+    current = dependencies.get(company_id)
+    dependencies[company_id] = (
+        min(current[0], dependency_start) if current else dependency_start,
+        max(current[1], dependency_end) if current else dependency_end,
+    )
+
+
+async def fetch_opz_year_facts(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int | None,
+    staff_id: StaffSelection | None,
+    allowed_company_ids: list[int] | None = None,
+    factual_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Load OPZ once per branch, returning annual and monthly counts.
+
+    Events are counted per anchor visit, so the months of a year sum to the year. `counts` and
+    `monthly_counts` carry the manual top-up; `monthly_first_visit_counts` and
+    `monthly_repeat_visit_counts` split the calculated events by the anchor visit and carry no
+    top-up. `appointment_dependencies` is the span of visits the year's events rest on;
+    `monthly_appointment_dependencies` is the same per event month, as
+    `{year: {month: {company_id: (first, last)}}}`.
+    """
+    company_ids = await _appointment_company_ids(
+        db, company_id, staff_id, allowed_company_ids
+    )
+    counts: dict[int, float] = defaultdict(float)
+    monthly_counts: defaultdict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    monthly_first_visit_counts: defaultdict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    monthly_repeat_visit_counts: defaultdict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    appointment_dependencies: defaultdict[
+        int, dict[int, tuple[date, date]]
+    ] = defaultdict(dict)
+    monthly_dependencies: defaultdict[
+        int, defaultdict[int, dict[int, tuple[date, date]]]
+    ] = defaultdict(lambda: defaultdict(dict))
+    for item_company_id, event in await _scope_opz_events(db, start, end, company_ids, staff_id, factual_at):
+        event_year = event.event_date.year
+        event_month = event.event_date.month
+        counts[event_year] += 1.0
+        monthly_counts[event_year][event_month] += 1.0
+        split_counts = monthly_first_visit_counts if event.first_visit else monthly_repeat_visit_counts
+        split_counts[event_year][event_month] += 1.0
+        _widen_dependency(appointment_dependencies[event_year], item_company_id, event)
+        _widen_dependency(monthly_dependencies[event_year][event_month], item_company_id, event)
+    # A staff filter counts events by one attribution, the barber of the visit, and a top-up
+    # owned by an administrator would not reconcile with it. The branch and network scopes carry it.
+    if staff_id is None:
+        manual_months = await _manual_opz_by_month(db, start, end, company_ids, factual_at)
+        for month_start, manual_value in manual_months.items():
+            counts[month_start.year] += manual_value
+            monthly_counts[month_start.year][month_start.month] += manual_value
+    return {
+        'counts': dict(counts),
+        'monthly_counts': {year: dict(months) for year, months in monthly_counts.items()},
+        'monthly_first_visit_counts': {year: dict(months) for year, months in monthly_first_visit_counts.items()},
+        'monthly_repeat_visit_counts': {year: dict(months) for year, months in monthly_repeat_visit_counts.items()},
+        'appointment_dependencies': {
+            year: dict(values)
+            for year, values in appointment_dependencies.items()
+        },
+        'monthly_appointment_dependencies': {
+            year: {month: dict(values) for month, values in months.items()}
+            for year, months in monthly_dependencies.items()
+        },
+    }
 
 
 async def _year_over_year_activity_bounds(

@@ -8,6 +8,7 @@ from datetime import date, datetime
 import pytest
 
 import dashboard_service
+import reports_year_over_year
 from models import Company, ManualFactMetric, PlanMetric, Staff
 
 NOW = datetime(2026, 11, 20, 12, 0)
@@ -135,7 +136,7 @@ async def test_overview_plan_fact_and_year_over_year_agree_on_daily_opz(async_se
 
     summary = await dashboard_service.fetch_summary(async_session, start, end, company_id=1, factual_at=NOW)
     _, branch = await _plan_fact(async_session, start, end)
-    yoy = await dashboard_service.fetch_opz_year_facts(
+    yoy = await reports_year_over_year.fetch_opz_year_facts(
         async_session, start, end, company_id=1, staff_id=None, factual_at=NOW
     )
     assert summary['visit_metrics']['opz_qty'] == branch['opz_qty'] == yoy['monthly_counts'][2026][11] == 5.0

@@ -8,6 +8,7 @@ import pytest
 
 import dashboard_reports
 import dashboard_service
+import reports_year_over_year
 from models import Appointment, Company, ManualFactMetric, Staff
 from report_helpers import table_rows
 
@@ -199,7 +200,7 @@ async def test_the_split_compares_with_the_previous_period_and_a_zero_base_has_n
 async def test_year_over_year_first_visits_follow_the_staff_filter(async_session):
     await _seed(async_session, _march_history())
 
-    facts = await dashboard_service.fetch_year_over_year_facts(
+    facts = await reports_year_over_year.fetch_year_over_year_facts(
         async_session, date(2025, 1, 1), date(2025, 12, 31), 1, 2, [1],
     )
 
@@ -208,7 +209,7 @@ async def test_year_over_year_first_visits_follow_the_staff_filter(async_session
     assert facts['monthly'][2025][3]['first_visits'] == 0
     # The same base the Overview divides by, with and without the filter.
     for staff_id in (None, 2):
-        facts = await dashboard_service.fetch_year_over_year_facts(
+        facts = await reports_year_over_year.fetch_year_over_year_facts(
             async_session, date(2025, 1, 1), date(2025, 12, 31), 1, staff_id, [1],
         )
         overview = (

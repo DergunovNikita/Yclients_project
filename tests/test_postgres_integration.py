@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 import dashboard_filters
 import dashboard_service
+import reports_year_over_year
 from conftest import assert_safe_test_database
 from clock import utcnow
 import sync_orchestrator
@@ -668,7 +669,7 @@ async def test_postgres_opz_split_counts_first_visits_per_branch(pg_session_fact
             metrics = (await dashboard_service.fetch_summary(
                 db, date(2025, 3, 1), date(2025, 3, 31), allowed_company_ids=[1, 2],
             ))['visit_metrics']
-            facts = await dashboard_service.fetch_year_over_year_facts(
+            facts = await reports_year_over_year.fetch_year_over_year_facts(
                 db, date(2025, 1, 1), date(2025, 12, 31), None, None, [1, 2],
             )
             second_branch = (await dashboard_service.fetch_summary(

@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dashboard_filters import (
+    StaffSelection,
     appt_revenue_filters,
     coerce_date,
+    factual_now,
+    _financial_account_join,
     financial_appointment_branches_union,
+    _financial_attributed_staff_id,
     financial_appointment_match_condition,
+    financial_goods_transaction_match_condition,
     goods_paid_filters,
     goods_revenue_filters,
     physical_account_condition,
 )
-from dashboard_service import fetch_paid_goods_rows
-from models import AccountCatalog, Appointment, Company, FinancialTransaction, GoodTransaction
+from models import AccountCatalog, Appointment, Company, FinancialTransaction, GoodCatalog, GoodTransaction, Staff
 from plan_config import normalize_plan_text
 from report_common import percent, period_key, period_starts
 from report_payload import (
@@ -37,6 +41,72 @@ from report_payload import (
 
 NO_SELLER = 'Без продавца'
 TOP_GOODS_IN_CHART = 12
+
+
+async def fetch_paid_goods_rows(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    company_id: int | None = None,
+    staff_id: StaffSelection | None = None,
+    allowed_company_ids: list[int] | None = None,
+    factual_at: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Paid goods operations using the Overview/plan-fact revenue formula."""
+    factual_at = factual_at or factual_now()
+    attributed_staff_id = _financial_attributed_staff_id()
+    good_id = func.coalesce(GoodTransaction.good_id, FinancialTransaction.sold_item_id)
+    stmt = (
+        select(
+            FinancialTransaction.id,
+            FinancialTransaction.company_id,
+            good_id.label('good_id'),
+            FinancialTransaction.date,
+            FinancialTransaction.amount,
+            attributed_staff_id.label('master_id'),
+            func.coalesce(GoodTransaction.good_title, GoodCatalog.title).label('good_title'),
+            Staff.name.label('staff_name'),
+        )
+        .select_from(FinancialTransaction)
+        .outerjoin(AccountCatalog, _financial_account_join())
+        .outerjoin(
+            GoodTransaction,
+            financial_goods_transaction_match_condition(),
+        )
+        .outerjoin(
+            GoodCatalog,
+            and_(
+                GoodCatalog.company_id == FinancialTransaction.company_id,
+                GoodCatalog.good_id == GoodTransaction.good_id,
+            ),
+        )
+        .outerjoin(Staff, Staff.id == attributed_staff_id)
+        .where(
+            goods_paid_filters(
+                start,
+                end,
+                company_id,
+                staff_id,
+                allowed_company_ids,
+                factual_at,
+            ),
+            physical_account_condition(),
+        )
+        .order_by(FinancialTransaction.date.asc(), FinancialTransaction.id.asc())
+    )
+    return [
+        {
+            'id': row.id,
+            'company_id': row.company_id,
+            'good_id': row.good_id,
+            'good_title': row.good_title,
+            'date': row.date,
+            'amount': float(row.amount or 0),
+            'master_id': row.master_id,
+            'staff_name': row.staff_name,
+        }
+        for row in (await db.execute(stmt)).all()
+    ]
 
 
 def _goods_payment_conditions(req: ReportRequest, *, by_seller: bool) -> list[Any]:

@@ -16,6 +16,7 @@ import dashboard_filters
 import dashboard_reports
 import dashboard_routes
 import dashboard_service
+import reports_goods
 import reports_team
 import reports_year_over_year
 import sync_pipeline
@@ -8516,7 +8517,7 @@ async def test_manual_opz_facts_reach_year_facts(async_session):
     ])
     await async_session.commit()
 
-    facts = await dashboard_service.fetch_opz_year_facts(
+    facts = await reports_year_over_year.fetch_opz_year_facts(
         async_session,
         date(2024, 1, 1),
         date(2025, 12, 31),
@@ -8721,7 +8722,7 @@ async def test_manual_opz_ignores_months_when_the_staff_was_not_an_administrator
 
     assert summary_response.json()['data']['visit_metrics']['opz_qty'] == 0.0
 
-    year_facts = await dashboard_service.fetch_opz_year_facts(
+    year_facts = await reports_year_over_year.fetch_opz_year_facts(
         async_session,
         date(2025, 1, 1),
         date(2025, 12, 31),
@@ -10254,10 +10255,10 @@ async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_s
     assert staff_data['administrator_personal']['opz_manual_qty'] == 5.0
 
     # The year facts answer a staff filter the same way, for the same reason.
-    branch_year = await dashboard_service.fetch_opz_year_facts(
+    branch_year = await reports_year_over_year.fetch_opz_year_facts(
         async_session, date(2025, 1, 1), date(2025, 12, 31), 1, None
     )
-    staff_year = await dashboard_service.fetch_opz_year_facts(
+    staff_year = await reports_year_over_year.fetch_opz_year_facts(
         async_session, date(2025, 1, 1), date(2025, 12, 31), 1, 2
     )
     assert branch_year['counts'] == {2025: 5.0}
@@ -12300,7 +12301,7 @@ async def test_opz_uses_branch_local_date_for_year_and_role_transition(async_ses
     ])
     await async_session.commit()
 
-    year_facts = await dashboard_service.fetch_opz_year_facts(
+    year_facts = await reports_year_over_year.fetch_opz_year_facts(
         async_session,
         date(2024, 12, 1),
         date(2025, 1, 31),
@@ -12720,14 +12721,14 @@ async def test_unmatched_goods_payment_is_not_attributed_to_appointment_master(a
     fallback_group = next(group for group in result['groups'] if group['staff_id'] == 2)
     staff_cells = {cell['code']: cell for cell in staff_group['metrics']}
     fallback_cells = {cell['code']: cell for cell in fallback_group['metrics']}
-    external_rows = await dashboard_service.fetch_paid_goods_rows(
+    external_rows = await reports_goods.fetch_paid_goods_rows(
         async_session,
         date(2025, 1, 1),
         date(2025, 1, 31),
         company_id=1,
         staff_id=1,
     )
-    fallback_rows = await dashboard_service.fetch_paid_goods_rows(
+    fallback_rows = await reports_goods.fetch_paid_goods_rows(
         async_session,
         date(2025, 1, 1),
         date(2025, 1, 31),
