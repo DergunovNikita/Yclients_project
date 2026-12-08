@@ -4,10 +4,8 @@ import logging
 from datetime import date
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
-import api
 import dashboard_reports
 import dashboard_routes
 import reports_team
@@ -276,30 +274,24 @@ async def _seed_personal_role(async_session):
 
 
 @pytest.mark.asyncio
-async def test_a_personal_role_gets_no_self_comparison_unless_it_asks(async_session):
+async def test_a_personal_role_gets_no_self_comparison_unless_it_asks(async_session, client):
     await _seed_personal_role(async_session)
-
-    async def override_db():
-        yield async_session
 
     async def override_access():
         return AccessContext.from_user(
             user_id=2, role='barber', portal_account_id=1, company_ids=[1], staff_id=2, staff_keys=((1, 2),),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
     params = {
         'report_id': 'new_vs_returning_cross', 'start_date': '2026-09-01', 'end_date': '2026-09-30',
         'period_preset': 'month',
     }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-        plain = await client.get('/dashboard/reports/data', params=params)
-        asked = await client.get('/dashboard/reports/data', params={**params, 'compare_previous': 'true'})
-        other_staff = await client.get(
-            '/dashboard/reports/data', params={**params, 'compare_staff_id': 3},
-        )
-    app.dependency_overrides.clear()
+    plain = await client.get('/dashboard/reports/data', params=params)
+    asked = await client.get('/dashboard/reports/data', params={**params, 'compare_previous': 'true'})
+    other_staff = await client.get(
+        '/dashboard/reports/data', params={**params, 'compare_staff_id': 3},
+    )
 
     assert plain.status_code == 200
     assert 'comparison' not in plain.json()['data']
@@ -314,30 +306,24 @@ async def test_a_personal_role_gets_no_self_comparison_unless_it_asks(async_sess
 
 
 @pytest.mark.asyncio
-async def test_compare_previous_without_a_preset_uses_the_preceding_window(async_session):
+async def test_compare_previous_without_a_preset_uses_the_preceding_window(async_session, client):
     await _seed_personal_role(async_session)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
     params = {
         'report_id': 'new_vs_returning_cross', 'start_date': '2026-09-01', 'end_date': '2026-09-30',
         'compare_previous': 'true',
     }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-        response = await client.get('/dashboard/reports/data', params=params)
-        explicit = await client.get('/dashboard/reports/data', params={
-            **params, 'compare_start_date': '2026-07-01', 'compare_end_date': '2026-07-31',
-        })
-    app.dependency_overrides.clear()
+    response = await client.get('/dashboard/reports/data', params=params)
+    explicit = await client.get('/dashboard/reports/data', params={
+        **params, 'compare_start_date': '2026-07-01', 'compare_end_date': '2026-07-31',
+    })
 
     assert response.json()['data']['comparison']['period']['start'] == '2026-08-02'
     assert explicit.json()['data']['comparison']['period']['start'] == '2026-07-01'
 
 
 @pytest.mark.asyncio
-async def test_table_deltas_follow_the_preset_even_with_another_employee_but_not_a_typed_window(async_session):
+async def test_table_deltas_follow_the_preset_even_with_another_employee_but_not_a_typed_window(async_session, client):
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -356,26 +342,20 @@ async def test_table_deltas_follow_the_preset_even_with_another_employee_but_not
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(user_id=1, role='owner', portal_account_id=1, company_ids=[1])
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
     params = {
         'report_id': 'new_vs_returning_cross', 'start_date': '2026-08-31', 'end_date': '2026-09-05',
         'compare_staff_id': 2,
     }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-        with_preset = await client.get('/dashboard/reports/data', params={**params, 'period_preset': 'week'})
-        plain = await client.get('/dashboard/reports/data', params=params)
-        # A window typed by hand governs the whole page: the preset no longer picks the table's baseline.
-        explicit = await client.get('/dashboard/reports/data', params={
-            **params, 'period_preset': 'week', 'compare_start_date': '2026-08-25', 'compare_end_date': '2026-08-30',
-        })
-    app.dependency_overrides.clear()
+    with_preset = await client.get('/dashboard/reports/data', params={**params, 'period_preset': 'week'})
+    plain = await client.get('/dashboard/reports/data', params=params)
+    # A window typed by hand governs the whole page: the preset no longer picks the table's baseline.
+    explicit = await client.get('/dashboard/reports/data', params={
+        **params, 'period_preset': 'week', 'compare_start_date': '2026-08-25', 'compare_end_date': '2026-08-30',
+    })
 
     def new_clients_change(response):
         assert response.status_code == 200, response.text

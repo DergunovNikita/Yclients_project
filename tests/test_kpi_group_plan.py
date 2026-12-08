@@ -271,33 +271,22 @@ async def test_empty_cells_of_gone_groups_do_not_block_the_save(async_session):
 
 
 @pytest.mark.asyncio
-async def test_the_save_endpoint_rejects_retired_percent_fields_and_foreign_groups(async_session):
-    from httpx import ASGITransport, AsyncClient
+async def test_the_save_endpoint_rejects_retired_percent_fields_and_foreign_groups(async_session, client):
 
-    import api
-    from api import app
 
     await _seed(async_session)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            retired = await client.post(
-                '/dashboard/plan/settings', json={'month': MONTH, 'branches': [{'company_id': 1, 'wax_pct': 10}],
-                                                 'staff': []})
-            foreign = await client.post(
-                '/dashboard/plan/settings', json={'month': MONTH,
-                                                 'branches': [{'company_id': 1, 'group_pcts': {'4': 10}}],
-                                                 'staff': []})
-            fine = await client.post(
-                '/dashboard/plan/settings', json={'month': MONTH,
-                                                 'branches': [{'company_id': 1, 'group_pcts': {'2': 10}}],
-                                                 'staff': []})
-    finally:
-        app.dependency_overrides.clear()
+    retired = await client.post(
+        '/dashboard/plan/settings', json={'month': MONTH, 'branches': [{'company_id': 1, 'wax_pct': 10}],
+                                         'staff': []})
+    foreign = await client.post(
+        '/dashboard/plan/settings', json={'month': MONTH,
+                                         'branches': [{'company_id': 1, 'group_pcts': {'4': 10}}],
+                                         'staff': []})
+    fine = await client.post(
+        '/dashboard/plan/settings', json={'month': MONTH,
+                                         'branches': [{'company_id': 1, 'group_pcts': {'2': 10}}],
+                                         'staff': []})
 
     assert retired.status_code == 422
     assert foreign.status_code == 400

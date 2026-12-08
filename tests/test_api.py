@@ -23,32 +23,25 @@ from models import (
 
 
 @pytest.mark.asyncio
-async def test_api_key_blocks_unauthorized_requests(async_session, monkeypatch):
+async def test_api_key_blocks_unauthorized_requests(monkeypatch, client):
     monkeypatch.setattr(api, 'API_KEY', 'secret123')
     import auth_deps
 
     monkeypatch.setattr(auth_deps, 'API_KEY', 'secret123')
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
 
-    async def override_db():
-        yield async_session
+    r1 = await client.get('/dashboard/branches')
+    assert r1.status_code == 401
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r1 = await client.get('/dashboard/branches')
-        assert r1.status_code == 401
+    r2 = await client.get('/dashboard/branches', headers={'X-API-Key': 'wrong'})
+    assert r2.status_code == 401
 
-        r2 = await client.get('/dashboard/branches', headers={'X-API-Key': 'wrong'})
-        assert r2.status_code == 401
+    r3 = await client.get('/dashboard/branches', headers={'X-API-Key': 'secret123'})
+    assert r3.status_code == 200
 
-        r3 = await client.get('/dashboard/branches', headers={'X-API-Key': 'secret123'})
-        assert r3.status_code == 200
+    r4 = await client.get('/health')
+    assert r4.status_code == 200
 
-        r4 = await client.get('/health')
-        assert r4.status_code == 200
-
-    app.dependency_overrides.clear()
     monkeypatch.setattr(api, 'API_KEY', '')
     monkeypatch.setattr(auth_deps, 'API_KEY', '')
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
@@ -56,23 +49,15 @@ async def test_api_key_blocks_unauthorized_requests(async_session, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['incremental', 'refresh', 'full'])
-async def test_sync_trigger_queues_a_job_for_every_sync_mode(async_session, monkeypatch, mode):
+async def test_sync_trigger_queues_a_job_for_every_sync_mode(async_session, monkeypatch, mode, client):
     """The dashboard must be able to request each mode the pipeline implements."""
 
-    async def override_db():
-        yield async_session
-
     monkeypatch.setattr(api, 'SYNC_API_TOKEN', 'test-sync-token')
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            response = await client.post(
-                '/sync/trigger',
-                json={'mode': mode, 'initiator': 'dashboard'},
-                headers={'X-Sync-Token': 'test-sync-token'},
-            )
-    finally:
-        app.dependency_overrides.clear()
+    response = await client.post(
+        '/sync/trigger',
+        json={'mode': mode, 'initiator': 'dashboard'},
+        headers={'X-Sync-Token': 'test-sync-token'},
+    )
 
     assert response.status_code == 200, response.text
     job = (await async_session.execute(select(SyncJob))).scalar_one()
@@ -89,27 +74,20 @@ async def test_sync_trigger_queues_a_job_for_every_sync_mode(async_session, monk
 
 
 @pytest.mark.asyncio
-async def test_sync_trigger_rejects_unconfigured_token(async_session, monkeypatch):
-    async def override_db():
-        yield async_session
-
+async def test_sync_trigger_rejects_unconfigured_token(monkeypatch, client):
     monkeypatch.setattr(api, 'SYNC_API_TOKEN', '')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        no_header = await client.post('/sync/trigger', json={'mode': 'incremental'})
-        empty_header = await client.post(
-            '/sync/trigger',
-            json={'mode': 'incremental'},
-            headers={'X-Sync-Token': ''},
-        )
-        arbitrary_header = await client.post(
-            '/sync/trigger',
-            json={'mode': 'incremental'},
-            headers={'X-Sync-Token': 'anything'},
-        )
+    no_header = await client.post('/sync/trigger', json={'mode': 'incremental'})
+    empty_header = await client.post(
+        '/sync/trigger',
+        json={'mode': 'incremental'},
+        headers={'X-Sync-Token': ''},
+    )
+    arbitrary_header = await client.post(
+        '/sync/trigger',
+        json={'mode': 'incremental'},
+        headers={'X-Sync-Token': 'anything'},
+    )
 
-    app.dependency_overrides.clear()
 
     assert no_header.status_code == 401
     assert empty_header.status_code == 401
@@ -117,24 +95,17 @@ async def test_sync_trigger_rejects_unconfigured_token(async_session, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_sync_routes_reject_missing_or_wrong_token(async_session, monkeypatch):
-    async def override_db():
-        yield async_session
-
+async def test_sync_routes_reject_missing_or_wrong_token(monkeypatch, client):
     monkeypatch.setattr(api, 'SYNC_API_TOKEN', 'test-sync-token')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        missing_trigger = await client.post('/sync/trigger', json={'mode': 'incremental'})
-        wrong_trigger = await client.post(
-            '/sync/trigger',
-            json={'mode': 'incremental'},
-            headers={'X-Sync-Token': 'wrong'},
-        )
-        missing_status = await client.get('/sync/status')
-        wrong_status = await client.get('/sync/status', headers={'X-Sync-Token': 'wrong'})
+    missing_trigger = await client.post('/sync/trigger', json={'mode': 'incremental'})
+    wrong_trigger = await client.post(
+        '/sync/trigger',
+        json={'mode': 'incremental'},
+        headers={'X-Sync-Token': 'wrong'},
+    )
+    missing_status = await client.get('/sync/status')
+    wrong_status = await client.get('/sync/status', headers={'X-Sync-Token': 'wrong'})
 
-    app.dependency_overrides.clear()
 
     assert missing_trigger.status_code == 401
     assert wrong_trigger.status_code == 401
@@ -143,22 +114,14 @@ async def test_sync_routes_reject_missing_or_wrong_token(async_session, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_sync_status_reports_the_sync_state_and_the_queue(async_session, monkeypatch):
-    async def override_db():
-        yield async_session
-
+async def test_sync_status_reports_the_sync_state_and_the_queue(monkeypatch, client):
     monkeypatch.setattr(api, 'SYNC_API_TOKEN', 'test-sync-token')
     # The sync state lives behind a separate synchronous engine.
     monkeypatch.setattr(api, 'get_sync_status', lambda: {'status': 'idle'})
-    app.dependency_overrides[api.get_async_db] = override_db
     headers = {'X-Sync-Token': 'test-sync-token'}
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            empty = await client.get('/sync/status', headers=headers)
-            await client.post('/sync/trigger', json={'mode': 'refresh'}, headers=headers)
-            queued = await client.get('/sync/status', headers=headers)
-    finally:
-        app.dependency_overrides.clear()
+    empty = await client.get('/sync/status', headers=headers)
+    await client.post('/sync/trigger', json={'mode': 'refresh'}, headers=headers)
+    queued = await client.get('/sync/status', headers=headers)
 
     assert empty.status_code == 200
     assert empty.json()['sync'] == {'status': 'idle'}
@@ -197,15 +160,8 @@ async def test_liveness_answers_without_touching_the_database():
 
 
 @pytest.mark.asyncio
-async def test_readiness_reports_the_database(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get('/health/ready')
-    app.dependency_overrides.clear()
+async def test_readiness_reports_the_database(client):
+    response = await client.get('/health/ready')
 
     assert response.status_code == 200
     assert response.json() == {'status': 'ok', 'database': 'ok'}
@@ -227,7 +183,6 @@ async def test_readiness_fails_when_the_database_cannot_answer():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url='http://test') as client:
         response = await client.get('/health/ready')
-    app.dependency_overrides.clear()
 
     assert response.status_code == 503
     assert response.json() == {'status': 'degraded', 'database': 'error'}
@@ -267,7 +222,6 @@ async def test_dashboard_requests_are_timed_and_name_the_report(async_session, m
             })
     finally:
         logger.removeHandler(handler)
-        app.dependency_overrides.clear()
 
     messages = [record.getMessage() for record in records if 'dashboard_api_request' in record.getMessage()]
     assert any('path=/dashboard/branches report_id=-' in message for message in messages), messages
@@ -280,23 +234,15 @@ async def test_dashboard_requests_are_timed_and_name_the_report(async_session, m
 
 
 @pytest.mark.asyncio
-async def test_sync_trigger_bounds_free_text_and_lists(async_session, monkeypatch):
-    async def override_db():
-        yield async_session
-
+async def test_sync_trigger_bounds_free_text_and_lists(monkeypatch, client):
     monkeypatch.setattr(api, 'SYNC_API_TOKEN', 'test-sync-token')
-    app.dependency_overrides[api.get_async_db] = override_db
     headers = {'X-Sync-Token': 'test-sync-token'}
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            long_initiator = await client.post(
-                '/sync/trigger', json={'initiator': 'x' * 10_000, 'global_sync': True}, headers=headers
-            )
-            long_list = await client.post(
-                '/sync/trigger', json={'company_ids': list(range(10_000)), 'global_sync': True}, headers=headers
-            )
-    finally:
-        app.dependency_overrides.clear()
+    long_initiator = await client.post(
+        '/sync/trigger', json={'initiator': 'x' * 10_000, 'global_sync': True}, headers=headers
+    )
+    long_list = await client.post(
+        '/sync/trigger', json={'company_ids': list(range(10_000)), 'global_sync': True}, headers=headers
+    )
 
     assert long_initiator.status_code == 422
     assert long_list.status_code == 422
@@ -406,7 +352,6 @@ async def test_request_log_cannot_be_forged_through_the_path_or_report_id(async_
     finally:
         logger.removeHandler(handler)
         logger.setLevel(previous_level)
-        app.dependency_overrides.clear()
 
     timed = [message for message in records if 'dashboard_api_request' in message]
     assert len(timed) == 1, timed
@@ -425,18 +370,10 @@ def test_logged_path_has_control_characters_escaped():
 
 
 @pytest.mark.asyncio
-async def test_api_responses_are_not_cacheable_by_default(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            dashboard = await client.get('/dashboard/branches')
-            health = await client.get('/health')
-            missing = await client.get('/no-such-route')
-    finally:
-        app.dependency_overrides.clear()
+async def test_api_responses_are_not_cacheable_by_default(client):
+    dashboard = await client.get('/dashboard/branches')
+    health = await client.get('/health')
+    missing = await client.get('/no-such-route')
 
     assert missing.status_code == 404
     for response in (dashboard, health, missing):
@@ -445,15 +382,7 @@ async def test_api_responses_are_not_cacheable_by_default(async_session):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['/groups', '/companies', '/clients', '/stats', '/export/csv/companies'])
-async def test_the_raw_table_api_is_gone(async_session, path):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            response = await client.get(path)
-    finally:
-        app.dependency_overrides.clear()
+async def test_the_raw_table_api_is_gone(path, client):
+    response = await client.get(path)
 
     assert response.status_code == 404

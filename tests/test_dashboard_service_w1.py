@@ -228,7 +228,11 @@ async def test_duplicate_manual_fact_rows_are_refused(async_session):
 
 
 @pytest.mark.asyncio
-async def test_first_concurrent_metric_visibility_save_answers_409_and_the_retry_wins(async_session, monkeypatch):
+async def test_first_concurrent_metric_visibility_save_answers_409_and_the_retry_wins(
+    async_session,
+    monkeypatch,
+    client,
+):
     async_session.add(PortalAccount(id=1, label='Tenant', created_at=datetime(2025, 1, 1)))
     await async_session.commit()
     ctx = AccessContext.from_user(user_id=5, role='owner', portal_account_id=1, company_ids=[1])
@@ -247,21 +251,13 @@ async def test_first_concurrent_metric_visibility_save_answers_409_and_the_retry
 
     monkeypatch.setattr(dashboard_routes, 'log_portal_audit', audit_after_a_rival_insert)
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return ctx
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            body = {'role': 'manager', 'visible_codes': ['avg_check']}
-            raced = await client.put('/dashboard/metric-visibility', json=body)
-            retried = await client.put('/dashboard/metric-visibility', json=body)
-    finally:
-        app.dependency_overrides.clear()
+    body = {'role': 'manager', 'visible_codes': ['avg_check']}
+    raced = await client.put('/dashboard/metric-visibility', json=body)
+    retried = await client.put('/dashboard/metric-visibility', json=body)
 
     assert raced.status_code == 409
     assert raced.json()['detail'] == dashboard_routes.METRIC_VISIBILITY_CONFLICT_DETAIL

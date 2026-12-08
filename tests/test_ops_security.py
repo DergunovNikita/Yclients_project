@@ -22,7 +22,6 @@ from clock import utcnow
 from models import Base, PortalAccount, PortalEmailToken, PortalRefreshToken, PortalUser
 
 
-
 def printed(func, *args):
     # capsys trips over the installed pytest-asyncio, so capture stdout by hand.
     buffer = io.StringIO()

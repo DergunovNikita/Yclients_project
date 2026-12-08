@@ -85,7 +85,6 @@ async def http(async_session, january_data):
     app.dependency_overrides[api.get_async_db] = override_db
     async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
         yield client
-    app.dependency_overrides.clear()
 
 
 async def _plan_fact(http, period, **params):

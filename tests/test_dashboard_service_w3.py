@@ -5,12 +5,9 @@ baseline of a window at the start of the calendar."""
 from datetime import date, datetime
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, select
 
-import api
 import dashboard_service
-from api import app
 from kpi_helpers import extra_service
 from models import (
     AccountCatalog,
@@ -256,18 +253,10 @@ def test_a_window_at_the_start_of_the_calendar_has_no_baseline():
 
 
 @pytest.mark.asyncio
-async def test_overview_answers_400_for_a_window_before_the_supported_calendar(async_session):
+async def test_overview_answers_400_for_a_window_before_the_supported_calendar(client):
     params = {'start_date': '0001-01-10', 'end_date': '0001-01-20', 'period_preset': 'month'}
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            response = await client.get('/dashboard/bundle', params=params)
-    finally:
-        app.dependency_overrides.clear()
+    response = await client.get('/dashboard/bundle', params=params)
 
     assert response.status_code == 400
     assert 'start_date' in response.json()['detail']

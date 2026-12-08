@@ -100,64 +100,49 @@ async def auth_db(async_session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_login_and_me(auth_db, monkeypatch):
+async def test_login_and_me(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
-    async def override_db():
-        yield auth_db
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
+    payload = login.json()
+    assert 'access_token' not in payload['data']
+    assert 'token_type' not in payload['data']
+    assert client.cookies.get(ACCESS_COOKIE_NAME)
+    assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    assert client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    set_cookie_headers = login.headers.get_list('set-cookie')
+    assert any(f'{ACCESS_COOKIE_NAME}=' in item and 'HttpOnly' in item for item in set_cookie_headers)
+    assert any(f'{REFRESH_COOKIE_NAME}=' in item and 'HttpOnly' in item for item in set_cookie_headers)
+    assert any(f'{AUTH_CSRF_COOKIE_NAME}=' in item and 'HttpOnly' not in item for item in set_cookie_headers)
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-        assert login.status_code == 200
-        payload = login.json()
-        assert 'access_token' not in payload['data']
-        assert 'token_type' not in payload['data']
-        assert client.cookies.get(ACCESS_COOKIE_NAME)
-        assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
-        assert client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-        set_cookie_headers = login.headers.get_list('set-cookie')
-        assert any(f'{ACCESS_COOKIE_NAME}=' in item and 'HttpOnly' in item for item in set_cookie_headers)
-        assert any(f'{REFRESH_COOKIE_NAME}=' in item and 'HttpOnly' in item for item in set_cookie_headers)
-        assert any(f'{AUTH_CSRF_COOKIE_NAME}=' in item and 'HttpOnly' not in item for item in set_cookie_headers)
-
-        me = await client.get('/auth/me')
-        assert me.status_code == 200
-        assert me.json()['data']['role'] == 'owner'
-
-    app.dependency_overrides.clear()
+    me = await client.get('/auth/me')
+    assert me.status_code == 200
+    assert me.json()['data']['role'] == 'owner'
 
 
 @pytest.mark.asyncio
-async def test_refresh_keeps_cookie_session_without_returning_access_token(auth_db, monkeypatch):
+async def test_refresh_keeps_cookie_session_without_returning_access_token(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
-    async def override_db():
-        yield auth_db
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
+    initial_session = (await auth_db.scalars(
+        select(PortalRefreshToken).where(PortalRefreshToken.user_id == 1)
+    )).one()
+    initial_session_id = initial_session.id
+    initial_token_hash = initial_session.token_hash
+    missing_csrf = await client.post('/auth/refresh')
+    bearer_without_csrf = await client.post(
+        '/auth/refresh',
+        headers={'Authorization': 'Bearer not-a-valid-session-choice'},
+    )
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    refresh = await client.post('/auth/refresh', headers={'X-CSRF-Token': csrf})
+    rotated_sessions = list((await auth_db.scalars(
+        select(PortalRefreshToken).where(PortalRefreshToken.user_id == 1)
+    )).all())
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-        assert login.status_code == 200
-        initial_session = (await auth_db.scalars(
-            select(PortalRefreshToken).where(PortalRefreshToken.user_id == 1)
-        )).one()
-        initial_session_id = initial_session.id
-        initial_token_hash = initial_session.token_hash
-        missing_csrf = await client.post('/auth/refresh')
-        bearer_without_csrf = await client.post(
-            '/auth/refresh',
-            headers={'Authorization': 'Bearer not-a-valid-session-choice'},
-        )
-        csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-        refresh = await client.post('/auth/refresh', headers={'X-CSRF-Token': csrf})
-        rotated_sessions = list((await auth_db.scalars(
-            select(PortalRefreshToken).where(PortalRefreshToken.user_id == 1)
-        )).all())
-
-    app.dependency_overrides.clear()
 
     assert missing_csrf.status_code == 403
     assert bearer_without_csrf.status_code == 403
@@ -223,7 +208,7 @@ async def test_refresh_rotation_rejects_a_token_preloaded_before_a_competing_rot
 
 
 @pytest.mark.asyncio
-async def test_sessions_list_removes_inactive_and_oldest_excess_sessions(auth_db, monkeypatch):
+async def test_sessions_list_removes_inactive_and_oldest_excess_sessions(auth_db, monkeypatch, client):
     monkeypatch.setattr(auth_sessions, 'AUTH_MAX_ACTIVE_SESSIONS', 3)
     now = utcnow()
     auth_db.add_all([
@@ -249,24 +234,17 @@ async def test_sessions_list_removes_inactive_and_oldest_excess_sessions(auth_db
     ])
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     bearer = create_access_token(1, 'owner', 0, 100)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get('/auth/sessions', headers={'Authorization': f'Bearer {bearer}'})
-        removed_session = await client.get(
-            '/auth/me',
-            headers={'Authorization': f'Bearer {create_access_token(1, "owner", 0, 104)}'},
-        )
-        kept_session = await client.get(
-            '/auth/me',
-            headers={'Authorization': f'Bearer {create_access_token(1, "owner", 0, 100)}'},
-        )
+    response = await client.get('/auth/sessions', headers={'Authorization': f'Bearer {bearer}'})
+    removed_session = await client.get(
+        '/auth/me',
+        headers={'Authorization': f'Bearer {create_access_token(1, "owner", 0, 104)}'},
+    )
+    kept_session = await client.get(
+        '/auth/me',
+        headers={'Authorization': f'Bearer {create_access_token(1, "owner", 0, 100)}'},
+    )
 
-    app.dependency_overrides.clear()
 
     assert response.status_code == 200
     assert [item['id'] for item in response.json()['data']] == [100, 101, 102]
@@ -281,32 +259,25 @@ async def test_sessions_list_removes_inactive_and_oldest_excess_sessions(auth_db
 
 
 @pytest.mark.asyncio
-async def test_logout_requires_csrf_for_cookie_session(auth_db, monkeypatch):
+async def test_logout_requires_csrf_for_cookie_session(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
-    async def override_db():
-        yield auth_db
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-        assert login.status_code == 200
+    missing_csrf = await client.post('/auth/logout')
+    assert client.cookies.get(ACCESS_COOKIE_NAME)
+    assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    bearer_without_csrf = await client.post(
+        '/auth/logout',
+        headers={'Authorization': 'Bearer not-a-valid-session-choice'},
+    )
+    assert client.cookies.get(ACCESS_COOKIE_NAME)
+    assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
 
-        missing_csrf = await client.post('/auth/logout')
-        assert client.cookies.get(ACCESS_COOKIE_NAME)
-        assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
-        bearer_without_csrf = await client.post(
-            '/auth/logout',
-            headers={'Authorization': 'Bearer not-a-valid-session-choice'},
-        )
-        assert client.cookies.get(ACCESS_COOKIE_NAME)
-        assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
 
-        csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-        logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
-
-    app.dependency_overrides.clear()
 
     assert missing_csrf.status_code == 403
     assert bearer_without_csrf.status_code == 403
@@ -331,15 +302,8 @@ def _refresh_set_cookies(response):
 
 
 @pytest.mark.asyncio
-async def test_login_sets_the_refresh_cookie_on_the_direct_and_proxied_auth_paths(auth_db):
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-    app.dependency_overrides.clear()
+async def test_login_sets_the_refresh_cookie_on_the_direct_and_proxied_auth_paths(auth_db, client):
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
 
     cookies = _refresh_set_cookies(login)
     assert set(cookies) == {'/auth', '/api/auth'}
@@ -368,7 +332,6 @@ async def test_refresh_works_for_a_client_that_only_holds_the_proxied_cookie(aut
                 'X-CSRF-Token': csrf,
             },
         )
-    app.dependency_overrides.clear()
 
     assert refresh.status_code == 200
     rotated = _refresh_set_cookies(refresh)
@@ -378,18 +341,11 @@ async def test_refresh_works_for_a_client_that_only_holds_the_proxied_cookie(aut
 
 
 @pytest.mark.asyncio
-async def test_logout_clears_the_refresh_cookie_on_both_paths(auth_db):
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-        assert login.status_code == 200
-        csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-        logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
-    app.dependency_overrides.clear()
+async def test_logout_clears_the_refresh_cookie_on_both_paths(auth_db, client):
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
 
     assert logout.status_code == 200
     cleared = _refresh_set_cookies(logout)
@@ -448,7 +404,6 @@ async def test_cookie_mutation_requires_csrf_but_bearer_does_not(auth_db, monkey
             json={'current_password': 'Admin12345!', 'new_password': 'Bearer12345!'},
         )
 
-    app.dependency_overrides.clear()
 
     assert missing_csrf.status_code == 403
     assert bearer_with_cookies_without_csrf.status_code == 403
@@ -457,7 +412,7 @@ async def test_cookie_mutation_requires_csrf_but_bearer_does_not(auth_db, monkey
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_me_without_selected_tenant(auth_db, monkeypatch):
+async def test_platform_admin_me_without_selected_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     platform_admin = PortalUser(
         id=50,
@@ -473,16 +428,9 @@ async def test_platform_admin_me_without_selected_tenant(auth_db, monkeypatch):
     auth_db.add(platform_admin)
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 50, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        me = await client.get('/auth/me', headers={'Authorization': f'Bearer {token}'})
+    me = await client.get('/auth/me', headers={'Authorization': f'Bearer {token}'})
 
-    app.dependency_overrides.clear()
 
     assert me.status_code == 200
     assert me.json()['data']['role'] == 'platform_admin'
@@ -490,7 +438,7 @@ async def test_platform_admin_me_without_selected_tenant(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_lists_portal_accounts(auth_db, monkeypatch):
+async def test_platform_admin_lists_portal_accounts(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     platform_admin = PortalUser(
         id=51,
@@ -506,20 +454,13 @@ async def test_platform_admin_lists_portal_accounts(auth_db, monkeypatch):
     auth_db.add(platform_admin)
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 51, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/auth/portal-accounts',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        alias = await client.get('/auth/admin/portal-accounts', headers={'Authorization': f'Bearer {token}'})
+    response = await client.get(
+        '/auth/portal-accounts',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    alias = await client.get('/auth/admin/portal-accounts', headers={'Authorization': f'Bearer {token}'})
 
-    app.dependency_overrides.clear()
 
     assert alias.status_code == 404
     assert response.status_code == 200
@@ -534,7 +475,7 @@ async def test_platform_admin_lists_portal_accounts(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_yclients_payload_test_requires_and_audits_selected_tenant(auth_db, monkeypatch):
+async def test_platform_admin_yclients_payload_test_requires_and_audits_selected_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     partner_secret = 'platform-partner-secret'
     login_secret = 'platform-login-secret'
@@ -568,39 +509,32 @@ async def test_platform_admin_yclients_payload_test_requires_and_audits_selected
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 52, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     payload = {
         'partner_token': partner_secret,
         'login': login_secret,
         'password': password_secret,
     }
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        missing_tenant = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}'},
-            json=payload,
-        )
-        unknown_tenant = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '999'},
-            json=payload,
-        )
-        unknown_tenant_saved_test = await client.post(
-            '/auth/admin/yclients-credentials/404/test',
-            headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '999'},
-        )
-        selected_tenant = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '1'},
-            json=payload,
-        )
+    missing_tenant = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}'},
+        json=payload,
+    )
+    unknown_tenant = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '999'},
+        json=payload,
+    )
+    unknown_tenant_saved_test = await client.post(
+        '/auth/admin/yclients-credentials/404/test',
+        headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '999'},
+    )
+    selected_tenant = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '1'},
+        json=payload,
+    )
 
-    app.dependency_overrides.clear()
 
     assert missing_tenant.status_code == 400
     assert unknown_tenant.status_code == 404
@@ -653,7 +587,7 @@ async def test_platform_admin_yclients_payload_test_requires_and_audits_selected
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_update_clears_platform_admin_tenant(auth_db, monkeypatch):
+async def test_platform_admin_update_clears_platform_admin_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     actor = PortalUser(
         id=55,
@@ -681,20 +615,13 @@ async def test_platform_admin_update_clears_platform_admin_tenant(auth_db, monke
     auth_db.add(PortalUserBranch(user_id=56, company_id=1))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 55, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        updated = await client.patch(
-            '/auth/admin/users/56',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'full_name': 'Clean Platform'},
-        )
+    updated = await client.patch(
+        '/auth/admin/users/56',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'full_name': 'Clean Platform'},
+    )
 
-    app.dependency_overrides.clear()
 
     assert updated.status_code == 200
     await auth_db.refresh(dirty_admin)
@@ -706,7 +633,7 @@ async def test_platform_admin_update_clears_platform_admin_tenant(auth_db, monke
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(auth_db, monkeypatch):
+async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
@@ -752,25 +679,18 @@ async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(au
     ])
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 52, 'platform_admin')
     headers = {'Authorization': f'Bearer {token}'}
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        all_credentials = await client.get('/auth/admin/yclients-credentials', headers=headers)
-        tenant_b_credentials = await client.get(
-            '/auth/admin/yclients-credentials',
-            headers={**headers, 'X-Portal-Account-Id': '2'},
-        )
-        unknown_tenant_credentials = await client.get(
-            '/auth/admin/yclients-credentials',
-            headers={**headers, 'X-Portal-Account-Id': '999'},
-        )
+    all_credentials = await client.get('/auth/admin/yclients-credentials', headers=headers)
+    tenant_b_credentials = await client.get(
+        '/auth/admin/yclients-credentials',
+        headers={**headers, 'X-Portal-Account-Id': '2'},
+    )
+    unknown_tenant_credentials = await client.get(
+        '/auth/admin/yclients-credentials',
+        headers={**headers, 'X-Portal-Account-Id': '999'},
+    )
 
-    app.dependency_overrides.clear()
 
     assert all_credentials.status_code == 400
     assert all_credentials.json()['detail'] == 'portal_account_id is required'
@@ -801,7 +721,7 @@ async def test_platform_admin_filters_yclients_credentials_by_selected_tenant(au
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_move_yclients_credentials_requires_company_ids(auth_db, monkeypatch):
+async def test_platform_admin_move_yclients_credentials_requires_company_ids(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
@@ -835,31 +755,24 @@ async def test_platform_admin_move_yclients_credentials_requires_company_ids(aut
     auth_db.add(YClientsCredentialCompany(credential_id=3, company_id=1))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 53, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.patch(
-            '/auth/admin/yclients-credentials/3',
-            headers={
-                'Authorization': f'Bearer {token}',
-                'X-Portal-Account-Id': '1',
-            },
-            json={'portal_account_id': 2, 'is_active': True},
-        )
-        unknown_tenant = await client.patch(
-            '/auth/admin/yclients-credentials/3',
-            headers={
-                'Authorization': f'Bearer {token}',
-                'X-Portal-Account-Id': '1',
-            },
-            json={'portal_account_id': 999, 'company_ids': [], 'is_active': True},
-        )
+    response = await client.patch(
+        '/auth/admin/yclients-credentials/3',
+        headers={
+            'Authorization': f'Bearer {token}',
+            'X-Portal-Account-Id': '1',
+        },
+        json={'portal_account_id': 2, 'is_active': True},
+    )
+    unknown_tenant = await client.patch(
+        '/auth/admin/yclients-credentials/3',
+        headers={
+            'Authorization': f'Bearer {token}',
+            'X-Portal-Account-Id': '1',
+        },
+        json={'portal_account_id': 999, 'company_ids': [], 'is_active': True},
+    )
 
-    app.dependency_overrides.clear()
 
     assert response.status_code == 400
     assert 'company_ids' in response.json()['detail']
@@ -872,7 +785,7 @@ async def test_platform_admin_move_yclients_credentials_requires_company_ids(aut
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_move_yclients_credentials_updates_company_bindings(auth_db, monkeypatch):
+async def test_platform_admin_move_yclients_credentials_updates_company_bindings(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
@@ -906,23 +819,16 @@ async def test_platform_admin_move_yclients_credentials_updates_company_bindings
     auth_db.add(YClientsCredentialCompany(credential_id=4, company_id=1))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 54, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.patch(
-            '/auth/admin/yclients-credentials/4',
-            headers={
-                'Authorization': f'Bearer {token}',
-                'X-Portal-Account-Id': '1',
-            },
-            json={'portal_account_id': 2, 'company_ids': [3], 'is_active': True},
-        )
+    response = await client.patch(
+        '/auth/admin/yclients-credentials/4',
+        headers={
+            'Authorization': f'Bearer {token}',
+            'X-Portal-Account-Id': '1',
+        },
+        json={'portal_account_id': 2, 'company_ids': [3], 'is_active': True},
+    )
 
-    app.dependency_overrides.clear()
 
     assert response.status_code == 200
     credential = await auth_db.get(YClientsCredential, 4)
@@ -932,7 +838,7 @@ async def test_platform_admin_move_yclients_credentials_updates_company_bindings
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_create_yclients_credentials_rejects_unknown_tenant(auth_db, monkeypatch):
+async def test_platform_admin_create_yclients_credentials_rejects_unknown_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     platform_admin = PortalUser(
         id=57,
@@ -948,26 +854,19 @@ async def test_platform_admin_create_yclients_credentials_rejects_unknown_tenant
     auth_db.add(platform_admin)
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 57, 'platform_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/auth/admin/yclients-credentials',
-            headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '999'},
-            json={
-                'title': 'Unknown tenant',
-                'partner_token': 'create-partner-secret',
-                'login': 'create-login-secret',
-                'password': 'create-password-secret',
-                'company_ids': [],
-            },
-        )
+    response = await client.post(
+        '/auth/admin/yclients-credentials',
+        headers={'Authorization': f'Bearer {token}', 'X-Portal-Account-Id': '999'},
+        json={
+            'title': 'Unknown tenant',
+            'partner_token': 'create-partner-secret',
+            'login': 'create-login-secret',
+            'password': 'create-password-secret',
+            'company_ids': [],
+        },
+    )
 
-    app.dependency_overrides.clear()
 
     assert response.status_code == 404
     assert response.json()['detail'] == 'Portal account not found'
@@ -976,7 +875,7 @@ async def test_platform_admin_create_yclients_credentials_rejects_unknown_tenant
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_user_management_is_scoped_to_selected_tenant(auth_db, monkeypatch):
+async def test_platform_admin_user_management_is_scoped_to_selected_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
     auth_db.add(PortalAccount(id=2, label='Second tenant', created_at=utcnow()))
@@ -1012,23 +911,16 @@ async def test_platform_admin_user_management_is_scoped_to_selected_tenant(auth_
     auth_db.add(Staff(id=9102, name='Tenant B Staff', email='staff-b@example.com', company_id=3, fired=0))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 53, 'platform_admin')
     headers = {'Authorization': f'Bearer {token}'}
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        no_tenant = await client.get('/auth/admin/users', headers=headers)
-        tenant_a = await client.get('/auth/admin/users', headers={**headers, 'X-Portal-Account-Id': '1'})
-        tenant_b = await client.get('/auth/admin/users', headers={**headers, 'X-Portal-Account-Id': '2'})
-        tenant_b_passwords = await client.get(
-            '/auth/admin/initial-passwords',
-            headers={**headers, 'X-Portal-Account-Id': '2'},
-        )
+    no_tenant = await client.get('/auth/admin/users', headers=headers)
+    tenant_a = await client.get('/auth/admin/users', headers={**headers, 'X-Portal-Account-Id': '1'})
+    tenant_b = await client.get('/auth/admin/users', headers={**headers, 'X-Portal-Account-Id': '2'})
+    tenant_b_passwords = await client.get(
+        '/auth/admin/initial-passwords',
+        headers={**headers, 'X-Portal-Account-Id': '2'},
+    )
 
-    app.dependency_overrides.clear()
 
     assert no_tenant.status_code == 400
     assert no_tenant.json()['detail'] == 'X-Portal-Account-Id is required'
@@ -1052,7 +944,7 @@ async def test_platform_admin_user_management_is_scoped_to_selected_tenant(auth_
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_creates_tenant_users_in_selected_existing_tenant(auth_db, monkeypatch):
+async def test_platform_admin_creates_tenant_users_in_selected_existing_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     platform_admin = PortalUser(
         id=53,
@@ -1068,40 +960,33 @@ async def test_platform_admin_creates_tenant_users_in_selected_existing_tenant(a
     auth_db.add(platform_admin)
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
     token = await issue_access_token(auth_db, 53, 'platform_admin')
     headers = {'Authorization': f'Bearer {token}'}
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        owner = await client.post(
-            '/auth/admin/users',
-            headers=headers,
-            json={
-                'email': 'network.owner@example.com',
-                'password': 'Owner12345!',
-                'full_name': 'Network Owner',
-                'role': 'owner',
-                'portal_account_id': 1,
-                'company_ids': [],
-            },
-        )
-        manager = await client.post(
-            '/auth/admin/users',
-            headers=headers,
-            json={
-                'email': 'network.manager@example.com',
-                'password': 'Manager12345!',
-                'full_name': 'Network Manager',
-                'role': 'manager',
-                'portal_account_id': 1,
-                'company_ids': [1],
-            },
-        )
+    owner = await client.post(
+        '/auth/admin/users',
+        headers=headers,
+        json={
+            'email': 'network.owner@example.com',
+            'password': 'Owner12345!',
+            'full_name': 'Network Owner',
+            'role': 'owner',
+            'portal_account_id': 1,
+            'company_ids': [],
+        },
+    )
+    manager = await client.post(
+        '/auth/admin/users',
+        headers=headers,
+        json={
+            'email': 'network.manager@example.com',
+            'password': 'Manager12345!',
+            'full_name': 'Network Manager',
+            'role': 'manager',
+            'portal_account_id': 1,
+            'company_ids': [1],
+        },
+    )
 
-    app.dependency_overrides.clear()
 
     assert owner.status_code == 200
     assert owner.json()['data']['role'] == 'owner'
@@ -1117,55 +1002,39 @@ async def test_platform_admin_creates_tenant_users_in_selected_existing_tenant(a
 
 
 @pytest.mark.asyncio
-async def test_dashboard_auth_alias_login(auth_db, monkeypatch):
+async def test_dashboard_auth_alias_login(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        login = await client.post(
-            '/dashboard/auth/login',
-            json={'email': 'admin@example.com', 'password': 'Admin12345!'},
-        )
-        assert login.status_code == 200
-        assert login.json()['data']['user']['role'] == 'owner'
-
-    app.dependency_overrides.clear()
+    login = await client.post(
+        '/dashboard/auth/login',
+        json={'email': 'admin@example.com', 'password': 'Admin12345!'},
+    )
+    assert login.status_code == 200
+    assert login.json()['data']['user']['role'] == 'owner'
 
 
 @pytest.mark.asyncio
-async def test_branch_user_cannot_access_other_branch(auth_db, monkeypatch):
+async def test_branch_user_cannot_access_other_branch(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 2, 'manager')
 
-    async def override_db():
-        yield auth_db
+    allowed = await client.get(
+        '/dashboard/branches',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert allowed.status_code == 200
+    assert [item['id'] for item in allowed.json()['data']] == [1]
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        allowed = await client.get(
-            '/dashboard/branches',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        assert allowed.status_code == 200
-        assert [item['id'] for item in allowed.json()['data']] == [1]
-
-        forbidden = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 2},
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        assert forbidden.status_code == 403
-
-    app.dependency_overrides.clear()
+    forbidden = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 2},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert forbidden.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_onboarding_branches_queue_full_sync(auth_db, monkeypatch):
+async def test_onboarding_branches_queue_full_sync(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     token = await issue_access_token(auth_db, 1, 'owner')
@@ -1193,27 +1062,20 @@ async def test_onboarding_branches_queue_full_sync(auth_db, monkeypatch):
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    credentials = await client.post(
+        '/onboarding/credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
+    )
+    assert credentials.status_code == 200
+    credential_id = credentials.json()['data']['credential_id']
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        credentials = await client.post(
-            '/onboarding/credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
-        )
-        assert credentials.status_code == 200
-        credential_id = credentials.json()['data']['credential_id']
+    branches = await client.post(
+        '/onboarding/branches',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'credential_id': credential_id, 'company_ids': [1, 2]},
+    )
 
-        branches = await client.post(
-            '/onboarding/branches',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'credential_id': credential_id, 'company_ids': [1, 2]},
-        )
-
-    app.dependency_overrides.clear()
 
     assert branches.status_code == 200
     data = branches.json()['data']
@@ -1234,7 +1096,7 @@ async def test_onboarding_branches_queue_full_sync(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_db, monkeypatch):
+async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
@@ -1266,25 +1128,18 @@ async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    response = await client.post(
+        '/onboarding/credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/onboarding/credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
-        )
-
-    app.dependency_overrides.clear()
 
     assert response.status_code == 409
 
 
 @pytest.mark.asyncio
-async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypatch):
+async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
@@ -1316,27 +1171,20 @@ async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypa
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    credentials = await client.post(
+        '/onboarding/credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
+    )
+    assert credentials.status_code == 200
+    credential_id = credentials.json()['data']['credential_id']
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        credentials = await client.post(
-            '/onboarding/credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
-        )
-        assert credentials.status_code == 200
-        credential_id = credentials.json()['data']['credential_id']
+    branches = await client.post(
+        '/onboarding/branches',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'credential_id': credential_id, 'company_ids': [3]},
+    )
 
-        branches = await client.post(
-            '/onboarding/branches',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'credential_id': credential_id, 'company_ids': [3]},
-        )
-
-    app.dependency_overrides.clear()
 
     assert branches.status_code == 200
     branch = (
@@ -1350,7 +1198,7 @@ async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_credential(auth_db, monkeypatch):
+async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_credential(auth_db, monkeypatch, client):
     """Owner takes over branches from an admin-only tenant even if a platform
     admin previously uploaded YClients credentials for them: the stale
     credential<->company link is detached, and the owner's fresh credential
@@ -1402,27 +1250,20 @@ async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_crede
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    credentials = await client.post(
+        '/onboarding/credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
+    )
+    assert credentials.status_code == 200
+    credential_id = credentials.json()['data']['credential_id']
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        credentials = await client.post(
-            '/onboarding/credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
-        )
-        assert credentials.status_code == 200
-        credential_id = credentials.json()['data']['credential_id']
+    branches = await client.post(
+        '/onboarding/branches',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'credential_id': credential_id, 'company_ids': [3]},
+    )
 
-        branches = await client.post(
-            '/onboarding/branches',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'credential_id': credential_id, 'company_ids': [3]},
-        )
-
-    app.dependency_overrides.clear()
 
     assert branches.status_code == 200
     branch = (
@@ -1482,11 +1323,9 @@ async def test_register_requires_email_verification_before_login(auth_db, monkey
     assert created_user.email_verified_at is not None
     assert created_user.portal_account_id is None
 
-    app.dependency_overrides.clear()
-
 
 @pytest.mark.asyncio
-async def test_register_email_failure_rolls_back_unverified_account(auth_db, monkeypatch):
+async def test_register_email_failure_rolls_back_unverified_account(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setattr('auth_routes.AUTH_PUBLIC_REGISTRATION_ENABLED', True)
     monkeypatch.setattr('auth_routes.AUTH_EMAIL_VERIFY_REQUIRED', True)
@@ -1496,22 +1335,15 @@ async def test_register_email_failure_rolls_back_unverified_account(auth_db, mon
 
     monkeypatch.setattr('auth_service.send_auth_email', _fail_email)
 
-    async def override_db():
-        yield auth_db
+    failed = await client.post(
+        '/auth/register',
+        json={'email': 'mailfail@example.com', 'password': 'MailFail123!', 'full_name': 'Mail Fail'},
+    )
+    retry = await client.post(
+        '/auth/register',
+        json={'email': 'mailfail@example.com', 'password': 'MailFail123!', 'full_name': 'Mail Fail'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        failed = await client.post(
-            '/auth/register',
-            json={'email': 'mailfail@example.com', 'password': 'MailFail123!', 'full_name': 'Mail Fail'},
-        )
-        retry = await client.post(
-            '/auth/register',
-            json={'email': 'mailfail@example.com', 'password': 'MailFail123!', 'full_name': 'Mail Fail'},
-        )
-
-    app.dependency_overrides.clear()
 
     assert failed.status_code == 503
     assert failed.json()['detail'] == 'Email delivery failed'
@@ -1523,31 +1355,24 @@ async def test_register_email_failure_rolls_back_unverified_account(auth_db, mon
 
 
 @pytest.mark.asyncio
-async def test_register_is_blocked_when_public_registration_disabled(auth_db, monkeypatch):
+async def test_register_is_blocked_when_public_registration_disabled(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setattr('auth_routes.AUTH_PUBLIC_REGISTRATION_ENABLED', False)
     before_count = await auth_db.scalar(select(func.count()).select_from(PortalUser))
 
-    async def override_db():
-        yield auth_db
+    new_email = await client.post(
+        '/auth/register',
+        json={'email': 'blocked@example.com', 'password': 'Blocked123!', 'full_name': 'Blocked'},
+    )
+    duplicate_email = await client.post(
+        '/auth/register',
+        json={'email': 'admin@example.com', 'password': 'Blocked123!', 'full_name': 'Blocked'},
+    )
+    dashboard_prefix = await client.post(
+        '/dashboard/auth/register',
+        json={'email': 'blocked2@example.com', 'password': 'Blocked123!', 'full_name': 'Blocked'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        new_email = await client.post(
-            '/auth/register',
-            json={'email': 'blocked@example.com', 'password': 'Blocked123!', 'full_name': 'Blocked'},
-        )
-        duplicate_email = await client.post(
-            '/auth/register',
-            json={'email': 'admin@example.com', 'password': 'Blocked123!', 'full_name': 'Blocked'},
-        )
-        dashboard_prefix = await client.post(
-            '/dashboard/auth/register',
-            json={'email': 'blocked2@example.com', 'password': 'Blocked123!', 'full_name': 'Blocked'},
-        )
-
-    app.dependency_overrides.clear()
     after_count = await auth_db.scalar(select(func.count()).select_from(PortalUser))
 
     assert new_email.status_code == 403
@@ -1580,7 +1405,6 @@ async def test_login_rate_limit_is_scoped_by_email_and_ip(auth_db, monkeypatch):
     different_email = await post_login('203.0.113.10', 'other@example.com')
     different_ip = await post_login('203.0.113.11', 'admin@example.com')
 
-    app.dependency_overrides.clear()
 
     assert first.status_code == 401
     assert second.status_code == 401
@@ -1618,7 +1442,6 @@ async def test_login_rate_limit_ignores_spoofed_forwarded_for_by_default(auth_db
             headers={'X-Forwarded-For': '203.0.113.12'},
         )
 
-    app.dependency_overrides.clear()
 
     assert first.status_code == 401
     assert second.status_code == 401
@@ -1645,7 +1468,6 @@ async def test_login_rate_limit_has_route_ip_aggregate_bucket(auth_db, monkeypat
     async with AsyncClient(transport=other_transport, base_url='http://test') as client:
         other_ip = await client.post('/auth/login', json={'email': 'three@example.com', 'password': 'wrong'})
 
-    app.dependency_overrides.clear()
 
     assert first.status_code == 401
     assert second.status_code == 401
@@ -1654,21 +1476,14 @@ async def test_login_rate_limit_has_route_ip_aggregate_bucket(auth_db, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_forgot_password_rate_limit_preserves_email_cooldown_flow(auth_db, monkeypatch):
+async def test_forgot_password_rate_limit_preserves_email_cooldown_flow(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_routes.AUTH_RATE_LIMIT_MAX_REQUESTS', 5)
     monkeypatch.setattr('auth_routes.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 10)
     monkeypatch.setattr('auth_routes.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
 
-    async def override_db():
-        yield auth_db
+    first = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
+    second = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        first = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
-        second = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
-
-    app.dependency_overrides.clear()
 
     assert first.status_code == 200
     assert second.status_code == 200
@@ -1709,7 +1524,6 @@ async def test_reset_password_rate_limit_does_not_consume_valid_token(auth_db, m
             json={'token': raw_token, 'password': 'Changed12345!'},
         )
 
-    app.dependency_overrides.clear()
 
     assert invalid.status_code == 400
     assert limited.status_code == 429
@@ -1717,7 +1531,7 @@ async def test_reset_password_rate_limit_does_not_consume_valid_token(auth_db, m
 
 
 @pytest.mark.asyncio
-async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monkeypatch):
+async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     owner = PortalUser(
@@ -1748,21 +1562,14 @@ async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monk
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    state = await client.get('/onboarding/state', headers={'Authorization': f'Bearer {token}'})
+    before_count = await auth_db.scalar(select(func.count(PortalAccount.id)))
+    credentials = await client.post(
+        '/onboarding/credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        state = await client.get('/onboarding/state', headers={'Authorization': f'Bearer {token}'})
-        before_count = await auth_db.scalar(select(func.count(PortalAccount.id)))
-        credentials = await client.post(
-            '/onboarding/credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
-        )
-
-    app.dependency_overrides.clear()
 
     assert state.status_code == 200
     assert state.json()['data']['step'] == 'pending_credentials'
@@ -1779,277 +1586,205 @@ async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monk
 
 
 @pytest.mark.asyncio
-async def test_owner_creates_manager(auth_db, monkeypatch):
+async def test_owner_creates_manager(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'newmanager@example.com',
-                'password': 'Manager12345!',
-                'full_name': 'New Manager',
-                'role': 'manager',
-                'company_ids': [1],
-            },
-        )
-        assert created.status_code == 200
-        data = created.json()['data']
-        assert data['email'] == 'newmanager@example.com'
-        assert data['role'] == 'manager'
-        assert data['company_ids'] == [1]
-        assert data['email_verified'] is True
-
-    app.dependency_overrides.clear()
+    created = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'newmanager@example.com',
+            'password': 'Manager12345!',
+            'full_name': 'New Manager',
+            'role': 'manager',
+            'company_ids': [1],
+        },
+    )
+    assert created.status_code == 200
+    data = created.json()['data']
+    assert data['email'] == 'newmanager@example.com'
+    assert data['role'] == 'manager'
+    assert data['company_ids'] == [1]
+    assert data['email_verified'] is True
 
 
 @pytest.mark.asyncio
-async def test_owner_can_assign_multiple_branches_to_manager_and_branch_admin(auth_db, monkeypatch):
+async def test_owner_can_assign_multiple_branches_to_manager_and_branch_admin(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    manager = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'multibranch.manager@example.com',
+            'password': 'Manager12345!',
+            'full_name': 'Multi Branch Manager',
+            'role': 'manager',
+            'company_ids': [1, 2],
+        },
+    )
+    viewer = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'multibranch.branch-admin@example.com',
+            'password': 'Viewer12345!',
+            'full_name': 'Multi Branch Admin',
+            'role': 'branch_admin',
+            'company_ids': [1, 2],
+        },
+    )
+    updated = await client.patch(
+        '/auth/admin/users/2',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'company_ids': [1, 2]},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        manager = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'multibranch.manager@example.com',
-                'password': 'Manager12345!',
-                'full_name': 'Multi Branch Manager',
-                'role': 'manager',
-                'company_ids': [1, 2],
-            },
-        )
-        viewer = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'multibranch.branch-admin@example.com',
-                'password': 'Viewer12345!',
-                'full_name': 'Multi Branch Admin',
-                'role': 'branch_admin',
-                'company_ids': [1, 2],
-            },
-        )
-        updated = await client.patch(
-            '/auth/admin/users/2',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'company_ids': [1, 2]},
-        )
-
-        assert manager.status_code == 200
-        assert manager.json()['data']['company_ids'] == [1, 2]
-        assert viewer.status_code == 200
-        assert viewer.json()['data']['company_ids'] == [1, 2]
-        assert updated.status_code == 200
-        assert updated.json()['data']['company_ids'] == [1, 2]
-
-    app.dependency_overrides.clear()
+    assert manager.status_code == 200
+    assert manager.json()['data']['company_ids'] == [1, 2]
+    assert viewer.status_code == 200
+    assert viewer.json()['data']['company_ids'] == [1, 2]
+    assert updated.status_code == 200
+    assert updated.json()['data']['company_ids'] == [1, 2]
 
 
 @pytest.mark.asyncio
-async def test_owner_updates_user_email_login(auth_db, monkeypatch):
+async def test_owner_updates_user_email_login(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    updated = await client.patch(
+        '/auth/admin/users/2',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'email': 'New.Manager@Example.COM', 'full_name': 'Manager Renamed'},
+    )
+    assert updated.status_code == 200
+    assert updated.json()['data']['email'] == 'new.manager@example.com'
+    assert updated.json()['data']['email_verified'] is True
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        updated = await client.patch(
-            '/auth/admin/users/2',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'email': 'New.Manager@Example.COM', 'full_name': 'Manager Renamed'},
-        )
-        assert updated.status_code == 200
-        assert updated.json()['data']['email'] == 'new.manager@example.com'
-        assert updated.json()['data']['email_verified'] is True
+    old_login = await client.post(
+        '/auth/login',
+        json={'email': 'manager@example.com', 'password': 'Manager12345!'},
+    )
+    assert old_login.status_code == 401
 
-        old_login = await client.post(
-            '/auth/login',
-            json={'email': 'manager@example.com', 'password': 'Manager12345!'},
-        )
-        assert old_login.status_code == 401
-
-        new_login = await client.post(
-            '/auth/login',
-            json={'email': 'new.manager@example.com', 'password': 'Manager12345!'},
-        )
-        assert new_login.status_code == 200
-
-    app.dependency_overrides.clear()
+    new_login = await client.post(
+        '/auth/login',
+        json={'email': 'new.manager@example.com', 'password': 'Manager12345!'},
+    )
+    assert new_login.status_code == 200
 
 
 @pytest.mark.asyncio
-async def test_owner_update_user_email_rejects_duplicate(auth_db, monkeypatch):
+async def test_owner_update_user_email_rejects_duplicate(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        updated = await client.patch(
-            '/auth/admin/users/2',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'email': 'branch@example.com'},
-        )
-        assert updated.status_code == 409
-
-    app.dependency_overrides.clear()
+    updated = await client.patch(
+        '/auth/admin/users/2',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'email': 'branch@example.com'},
+    )
+    assert updated.status_code == 409
 
 
 @pytest.mark.asyncio
-async def test_branch_admin_creates_manager_in_own_branch(auth_db, monkeypatch):
+async def test_branch_admin_creates_manager_in_own_branch(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 3, 'branch_admin')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'viewer@example.com',
-                'password': 'Viewer12345!',
-                'role': 'manager',
-                'company_ids': [1],
-            },
-        )
-        assert created.status_code == 200
-        assert created.json()['data']['role'] == 'manager'
-
-    app.dependency_overrides.clear()
+    created = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'viewer@example.com',
+            'password': 'Viewer12345!',
+            'role': 'manager',
+            'company_ids': [1],
+        },
+    )
+    assert created.status_code == 200
+    assert created.json()['data']['role'] == 'manager'
 
 
 @pytest.mark.asyncio
-async def test_branch_admin_cannot_create_peer_role(auth_db, monkeypatch):
+async def test_branch_admin_cannot_create_peer_role(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 3, 'branch_admin')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'peer@example.com',
-                'password': 'Branch12345!',
-                'role': 'branch_admin',
-                'company_ids': [1],
-            },
-        )
-        assert created.status_code == 403
-
-    app.dependency_overrides.clear()
+    created = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'peer@example.com',
+            'password': 'Branch12345!',
+            'role': 'branch_admin',
+            'company_ids': [1],
+        },
+    )
+    assert created.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_branch_admin_cannot_create_user_in_foreign_branch(auth_db, monkeypatch):
+async def test_branch_admin_cannot_create_user_in_foreign_branch(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 3, 'branch_admin')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'foreign@example.com',
-                'password': 'Viewer12345!',
-                'role': 'manager',
-                'company_ids': [2],
-            },
-        )
-        assert created.status_code == 403
-
-    app.dependency_overrides.clear()
+    created = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'foreign@example.com',
+            'password': 'Viewer12345!',
+            'role': 'manager',
+            'company_ids': [2],
+        },
+    )
+    assert created.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_owner_lists_same_rank_and_lower(auth_db, monkeypatch):
+async def test_owner_lists_same_rank_and_lower(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        payload = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
-        assert payload.status_code == 200
-        data = payload.json()['data']
-        emails = {item['email'] for item in data}
-        assert 'admin@example.com' in emails
-        assert 'manager@example.com' in emails
-        assert 'branch@example.com' in emails
-
-    app.dependency_overrides.clear()
+    payload = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
+    assert payload.status_code == 200
+    data = payload.json()['data']
+    emails = {item['email'] for item in data}
+    assert 'admin@example.com' in emails
+    assert 'manager@example.com' in emails
+    assert 'branch@example.com' in emails
 
 
 @pytest.mark.asyncio
-async def test_manager_cannot_create_or_update_users(auth_db, monkeypatch):
+async def test_manager_cannot_create_or_update_users(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 2, 'manager')
 
-    async def override_db():
-        yield auth_db
+    created = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'blocked@example.com',
+            'password': 'Viewer12345!',
+            'role': 'barber',
+            'company_ids': [1],
+        },
+    )
+    assert created.status_code == 403
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'blocked@example.com',
-                'password': 'Viewer12345!',
-                'role': 'barber',
-                'company_ids': [1],
-            },
-        )
-        assert created.status_code == 403
+    updated = await client.patch(
+        '/auth/admin/users/3',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'full_name': 'Blocked Update'},
+    )
+    assert updated.status_code == 403
 
-        updated = await client.patch(
-            '/auth/admin/users/3',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'full_name': 'Blocked Update'},
-        )
-        assert updated.status_code == 403
-
-        listed = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
-        assert listed.status_code == 403
-
-    app.dependency_overrides.clear()
+    listed = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
+    assert listed.status_code == 403
 
 
 @pytest.mark.parametrize('phase', ['credential_test', 'company_discovery'])
@@ -2061,6 +1796,7 @@ async def test_create_yclients_credential_failures_are_sanitized_and_audited(
     phase,
     failure_kind,
     expected_status,
+    client,
 ):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     secret = 'credential-create-secret'
@@ -2085,24 +1821,17 @@ async def test_create_yclients_credential_failures_are_sanitized_and_audited(
     monkeypatch.setattr('data_sources.YClientsAPI', UpstreamFails)
     company_ids = [1] if phase == 'credential_test' else []
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/auth/admin/yclients-credentials',
-            headers={'Authorization': f"Bearer {await issue_access_token(auth_db, 1, 'owner')}"},
-            json={
-                'title': 'Credential that fails safely',
-                'partner_token': secret,
-                'login': 'login',
-                'password': 'password',
-                'company_ids': company_ids,
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/auth/admin/yclients-credentials',
+        headers={'Authorization': f"Bearer {await issue_access_token(auth_db, 1, 'owner')}"},
+        json={
+            'title': 'Credential that fails safely',
+            'partner_token': secret,
+            'login': 'login',
+            'password': 'password',
+            'company_ids': company_ids,
+        },
+    )
 
     assert response.status_code == expected_status
     assert response.json()['detail'] == 'Data source authentication failed'
@@ -2148,7 +1877,7 @@ async def test_create_credential_does_not_save_one_when_the_group_listing_fails(
 
 
 @pytest.mark.asyncio
-async def test_owner_manages_yclients_credentials(auth_db, monkeypatch):
+async def test_owner_manages_yclients_credentials(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     token = await issue_access_token(auth_db, 1, 'owner')
@@ -2205,142 +1934,135 @@ async def test_owner_manages_yclients_credentials(auth_db, monkeypatch):
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    payload_test = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'partner_token': partner_secret,
+            'login': login_secret,
+            'password': password_secret,
+        },
+    )
+    assert payload_test.status_code == 200
+    assert payload_test.json()['source_type'] == 'yclients'
+    assert_no_raw_secret_fields(payload_test.json())
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        payload_test = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'partner_token': partner_secret,
-                'login': login_secret,
-                'password': password_secret,
-            },
-        )
-        assert payload_test.status_code == 200
-        assert payload_test.json()['source_type'] == 'yclients'
-        assert_no_raw_secret_fields(payload_test.json())
+    missing_payload_test = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}'},
+        json={},
+    )
+    assert missing_payload_test.status_code == 400
+    assert missing_payload_test.json()['detail'] == 'Invalid credential request'
+    for identifier in ('partner_token', 'login', 'password'):
+        assert identifier not in missing_payload_test.text
 
-        missing_payload_test = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}'},
-            json={},
-        )
-        assert missing_payload_test.status_code == 400
-        assert missing_payload_test.json()['detail'] == 'Invalid credential request'
-        for identifier in ('partner_token', 'login', 'password'):
-            assert identifier not in missing_payload_test.text
+    unsupported_source_test = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'source_type': 'unsupported',
+            'partner_token': partner_secret,
+            'login': login_secret,
+            'password': password_secret,
+        },
+    )
+    assert unsupported_source_test.status_code == 400
+    assert unsupported_source_test.json()['detail'] == 'Unsupported credential source type'
+    for secret in all_secret_values:
+        assert secret not in unsupported_source_test.text
 
-        unsupported_source_test = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'source_type': 'unsupported',
-                'partner_token': partner_secret,
-                'login': login_secret,
-                'password': password_secret,
-            },
-        )
-        assert unsupported_source_test.status_code == 400
-        assert unsupported_source_test.json()['detail'] == 'Unsupported credential source type'
-        for secret in all_secret_values:
-            assert secret not in unsupported_source_test.text
+    bad_payload_test = await client.post(
+        '/auth/admin/yclients-credentials/test',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'partner_token': bad_partner_secret,
+            'login': bad_login_secret,
+            'password': bad_password_secret,
+        },
+    )
+    assert bad_payload_test.status_code == 400
+    assert_no_raw_secret_fields(bad_payload_test.json())
 
-        bad_payload_test = await client.post(
-            '/auth/admin/yclients-credentials/test',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'partner_token': bad_partner_secret,
-                'login': bad_login_secret,
-                'password': bad_password_secret,
-            },
-        )
-        assert bad_payload_test.status_code == 400
-        assert_no_raw_secret_fields(bad_payload_test.json())
+    invalid_create = await client.post(
+        '/auth/admin/yclients-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'title': 'Invalid credential',
+            'partner_token': validation_secret * 300,
+            'login': validation_secret,
+            'password': validation_secret,
+            'company_ids': [1],
+        },
+    )
+    assert invalid_create.status_code == 422
+    assert invalid_create.json()['detail'] == 'Invalid credential request'
+    for identifier in ('partner_token', 'login', 'password'):
+        assert identifier not in invalid_create.text
 
-        invalid_create = await client.post(
-            '/auth/admin/yclients-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'title': 'Invalid credential',
-                'partner_token': validation_secret * 300,
-                'login': validation_secret,
-                'password': validation_secret,
-                'company_ids': [1],
-            },
-        )
-        assert invalid_create.status_code == 422
-        assert invalid_create.json()['detail'] == 'Invalid credential request'
-        for identifier in ('partner_token', 'login', 'password'):
-            assert identifier not in invalid_create.text
+    created = await client.post(
+        '/auth/admin/yclients-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'title': 'Main credential',
+            'partner_token': partner_secret,
+            'login': login_secret,
+            'password': password_secret,
+            'company_ids': [1],
+        },
+    )
+    assert created.status_code == 200
+    data = created.json()['data']
+    assert data['title'] == 'Main credential'
+    assert data['company_ids'] == [1]
+    assert data['has_partner_token'] is True
+    assert data['has_login'] is True
+    assert data['has_password'] is True
+    assert 'partner_token' not in data
+    assert 'login' not in data
+    assert 'password' not in data
+    assert_no_raw_secret_fields(created.json())
+    for secret in all_secret_values:
+        assert secret not in created.text
+        assert secret not in payload_test.text
+        assert secret not in bad_payload_test.text
+        assert secret not in missing_payload_test.text
+        assert secret not in unsupported_source_test.text
+        assert secret not in invalid_create.text
 
-        created = await client.post(
-            '/auth/admin/yclients-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'title': 'Main credential',
-                'partner_token': partner_secret,
-                'login': login_secret,
-                'password': password_secret,
-                'company_ids': [1],
-            },
-        )
-        assert created.status_code == 200
-        data = created.json()['data']
-        assert data['title'] == 'Main credential'
-        assert data['company_ids'] == [1]
-        assert data['has_partner_token'] is True
-        assert data['has_login'] is True
-        assert data['has_password'] is True
-        assert 'partner_token' not in data
-        assert 'login' not in data
-        assert 'password' not in data
-        assert_no_raw_secret_fields(created.json())
-        for secret in all_secret_values:
-            assert secret not in created.text
-            assert secret not in payload_test.text
-            assert secret not in bad_payload_test.text
-            assert secret not in missing_payload_test.text
-            assert secret not in unsupported_source_test.text
-            assert secret not in invalid_create.text
+    checked = await client.post(
+        f"/auth/admin/yclients-credentials/{data['id']}/test",
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert checked.status_code == 200
 
-        checked = await client.post(
-            f"/auth/admin/yclients-credentials/{data['id']}/test",
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        assert checked.status_code == 200
+    updated = await client.patch(
+        f"/auth/admin/yclients-credentials/{data['id']}",
+        headers={'Authorization': f'Bearer {token}'},
+        json={'title': 'Updated credential', 'company_ids': [2], 'is_active': True},
+    )
+    assert updated.status_code == 200
+    updated_row = next(item for item in updated.json()['data'] if item['id'] == data['id'])
+    assert updated_row['title'] == 'Updated credential'
+    assert updated_row['company_ids'] == [2]
 
-        updated = await client.patch(
-            f"/auth/admin/yclients-credentials/{data['id']}",
-            headers={'Authorization': f'Bearer {token}'},
-            json={'title': 'Updated credential', 'company_ids': [2], 'is_active': True},
-        )
-        assert updated.status_code == 200
-        updated_row = next(item for item in updated.json()['data'] if item['id'] == data['id'])
-        assert updated_row['title'] == 'Updated credential'
-        assert updated_row['company_ids'] == [2]
+    checked_after_update = await client.post(
+        f"/auth/admin/yclients-credentials/{data['id']}/test",
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert checked_after_update.status_code == 200
 
-        checked_after_update = await client.post(
-            f"/auth/admin/yclients-credentials/{data['id']}/test",
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        assert checked_after_update.status_code == 200
+    listed = await client.get('/auth/admin/yclients-credentials', headers={'Authorization': f'Bearer {token}'})
+    assert listed.status_code == 200
+    assert listed.json()['data'][0]['company_ids'] == [2]
+    assert_no_raw_secret_fields(checked.json())
+    assert_no_raw_secret_fields(checked_after_update.json())
+    assert_no_raw_secret_fields(listed.json())
+    for secret in all_secret_values:
+        assert secret not in checked.text
+        assert secret not in checked_after_update.text
+        assert secret not in listed.text
 
-        listed = await client.get('/auth/admin/yclients-credentials', headers={'Authorization': f'Bearer {token}'})
-        assert listed.status_code == 200
-        assert listed.json()['data'][0]['company_ids'] == [2]
-        assert_no_raw_secret_fields(checked.json())
-        assert_no_raw_secret_fields(checked_after_update.json())
-        assert_no_raw_secret_fields(listed.json())
-        for secret in all_secret_values:
-            assert secret not in checked.text
-            assert secret not in checked_after_update.text
-            assert secret not in listed.text
-
-    app.dependency_overrides.clear()
 
     audits = (
         await auth_db.execute(
@@ -2388,7 +2110,7 @@ async def test_owner_manages_yclients_credentials(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_saved_yclients_credentials_test_failures_are_sanitized(auth_db, monkeypatch):
+async def test_saved_yclients_credentials_test_failures_are_sanitized(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     partner_secret = 'saved-partner-secret'
@@ -2418,34 +2140,27 @@ async def test_saved_yclients_credentials_test_failures_are_sanitized(auth_db, m
 
     monkeypatch.setattr('data_sources.YClientsAPI', FailingYClientsAPI)
 
-    async def override_db():
-        yield auth_db
+    failed = await client.post(
+        f'/auth/admin/yclients-credentials/{credential.id}/test',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    listed_after_failed = await client.get(
+        '/auth/admin/yclients-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        failed = await client.post(
-            f'/auth/admin/yclients-credentials/{credential.id}/test',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        listed_after_failed = await client.get(
-            '/auth/admin/yclients-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-        )
+    credential.partner_token_encrypted = 'not-a-valid-fernet-token'
+    await auth_db.commit()
 
-        credential.partner_token_encrypted = 'not-a-valid-fernet-token'
-        await auth_db.commit()
+    corrupt = await client.post(
+        f'/auth/admin/yclients-credentials/{credential.id}/test',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    listed_after_corrupt = await client.get(
+        '/auth/admin/yclients-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+    )
 
-        corrupt = await client.post(
-            f'/auth/admin/yclients-credentials/{credential.id}/test',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        listed_after_corrupt = await client.get(
-            '/auth/admin/yclients-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-
-    app.dependency_overrides.clear()
 
     assert failed.status_code == 400
     assert failed.json()['detail'] == 'Data source authentication failed'
@@ -2480,44 +2195,28 @@ async def test_saved_yclients_credentials_test_failures_are_sanitized(auth_db, m
 
 
 @pytest.mark.asyncio
-async def test_branch_admin_cannot_manage_yclients_credentials(auth_db, monkeypatch):
+async def test_branch_admin_cannot_manage_yclients_credentials(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 3, 'branch_admin')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        listed = await client.get('/auth/admin/yclients-credentials', headers={'Authorization': f'Bearer {token}'})
-        assert listed.status_code == 403
-
-    app.dependency_overrides.clear()
+    listed = await client.get('/auth/admin/yclients-credentials', headers={'Authorization': f'Bearer {token}'})
+    assert listed.status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_owner_deletes_manager(auth_db, monkeypatch):
+async def test_owner_deletes_manager(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        deleted = await client.delete('/auth/admin/users/2', headers={'Authorization': f'Bearer {token}'})
-        assert deleted.status_code == 200
-        listed = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
-        emails = [item['email'] for item in listed.json()['data']]
-        assert 'manager@example.com' not in emails
-
-    app.dependency_overrides.clear()
+    deleted = await client.delete('/auth/admin/users/2', headers={'Authorization': f'Bearer {token}'})
+    assert deleted.status_code == 200
+    listed = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
+    emails = [item['email'] for item in listed.json()['data']]
+    assert 'manager@example.com' not in emails
 
 
 @pytest.mark.asyncio
-async def test_cross_tenant_update_and_delete_match_not_found_response(auth_db, monkeypatch):
+async def test_cross_tenant_update_and_delete_match_not_found_response(auth_db, monkeypatch, client):
     """A cross-tenant id must be indistinguishable from one that does not exist at all.
 
     Before the fix, admin_update_user/admin_delete_user returned a distinguishable 403 ("Cannot
@@ -2548,23 +2247,16 @@ async def test_cross_tenant_update_and_delete_match_not_found_response(auth_db, 
 
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     headers = {'Authorization': f'Bearer {token}'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        missing_patch = await client.patch(
-            '/auth/admin/users/999999', headers=headers, json={'full_name': 'Nobody'}
-        )
-        cross_tenant_patch = await client.patch(
-            '/auth/admin/users/70', headers=headers, json={'full_name': 'Hijacked'}
-        )
-        missing_delete = await client.delete('/auth/admin/users/999998', headers=headers)
-        cross_tenant_delete = await client.delete('/auth/admin/users/70', headers=headers)
+    missing_patch = await client.patch(
+        '/auth/admin/users/999999', headers=headers, json={'full_name': 'Nobody'}
+    )
+    cross_tenant_patch = await client.patch(
+        '/auth/admin/users/70', headers=headers, json={'full_name': 'Hijacked'}
+    )
+    missing_delete = await client.delete('/auth/admin/users/999998', headers=headers)
+    cross_tenant_delete = await client.delete('/auth/admin/users/70', headers=headers)
 
-    app.dependency_overrides.clear()
 
     assert missing_patch.status_code == 404
     assert cross_tenant_patch.status_code == 404
@@ -2576,40 +2268,32 @@ async def test_cross_tenant_update_and_delete_match_not_found_response(auth_db, 
 
 
 @pytest.mark.asyncio
-async def test_created_manager_is_mirrored_but_hidden_from_dashboard_staff(auth_db, monkeypatch):
+async def test_created_manager_is_mirrored_but_hidden_from_dashboard_staff(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {token}'},
-            json={
-                'email': 'worker@example.com',
-                'password': 'Worker12345!',
-                'full_name': 'Worker One',
-                'role': 'manager',
-                'company_ids': [1],
-            },
-        )
-        assert created.status_code == 200
-        staff = await client.get('/dashboard/staff', headers={'Authorization': f'Bearer {token}'})
-        assert staff.status_code == 200
-        names = [row['name'] for row in staff.json()['data']]
-        # The mirror row exists (the account is tied to a chair for the portal) but the selectors do not offer it.
-        assert 'Worker One' not in names
-        assert await auth_db.scalar(select(func.count()).select_from(Staff).where(Staff.name == 'Worker One')) == 1
-
-    app.dependency_overrides.clear()
+    created = await client.post(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'email': 'worker@example.com',
+            'password': 'Worker12345!',
+            'full_name': 'Worker One',
+            'role': 'manager',
+            'company_ids': [1],
+        },
+    )
+    assert created.status_code == 200
+    staff = await client.get('/dashboard/staff', headers={'Authorization': f'Bearer {token}'})
+    assert staff.status_code == 200
+    names = [row['name'] for row in staff.json()['data']]
+    # The mirror row exists (the account is tied to a chair for the portal) but the selectors do not offer it.
+    assert 'Worker One' not in names
+    assert await auth_db.scalar(select(func.count()).select_from(Staff).where(Staff.name == 'Worker One')) == 1
 
 
 @pytest.mark.asyncio
-async def test_provision_staff_account(auth_db, monkeypatch):
+async def test_provision_staff_account(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(
         Staff(
@@ -2624,92 +2308,76 @@ async def test_provision_staff_account(auth_db, monkeypatch):
     await auth_db.commit()
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    created = await client.post(
+        '/auth/admin/staff/9003/create-account',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'role': 'barber'},
+    )
+    assert created.status_code == 400
+    assert 'Real email is required' in created.json()['detail']
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        created = await client.post(
-            '/auth/admin/staff/9003/create-account',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'role': 'barber'},
+    created = await client.post(
+        '/auth/admin/staff/9003/create-account',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'role': 'barber', 'email': 'worker9003@example.com', 'company_ids': [1, 2]},
+    )
+    assert created.status_code == 200
+    data = created.json()['data']
+    assert data['email'] == 'worker9003@example.com'
+    assert data['user_id'] == 9003
+    assert data['staff_id'] == 9003
+    assert 'initial_password' not in data
+    branch_ids = (
+        await auth_db.execute(
+            select(PortalUserBranch.company_id)
+            .where(PortalUserBranch.user_id == 9003)
+            .order_by(PortalUserBranch.company_id.asc())
         )
-        assert created.status_code == 400
-        assert 'Real email is required' in created.json()['detail']
+    ).scalars().all()
+    assert branch_ids == [1, 2]
 
-        created = await client.post(
-            '/auth/admin/staff/9003/create-account',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'role': 'barber', 'email': 'worker9003@example.com', 'company_ids': [1, 2]},
-        )
-        assert created.status_code == 200
-        data = created.json()['data']
-        assert data['email'] == 'worker9003@example.com'
-        assert data['user_id'] == 9003
-        assert data['staff_id'] == 9003
-        assert 'initial_password' not in data
-        branch_ids = (
-            await auth_db.execute(
-                select(PortalUserBranch.company_id)
-                .where(PortalUserBranch.user_id == 9003)
-                .order_by(PortalUserBranch.company_id.asc())
-            )
-        ).scalars().all()
-        assert branch_ids == [1, 2]
-
-        passwords = await client.get(
-            '/auth/admin/initial-passwords',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-        assert passwords.status_code == 200
-        pending_invites = passwords.json()['data']
-        assert any(row['email'] == 'worker9003@example.com' for row in pending_invites)
-        for row in pending_invites:
-            assert 'initial_password' not in row
-
-    app.dependency_overrides.clear()
+    passwords = await client.get(
+        '/auth/admin/initial-passwords',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert passwords.status_code == 200
+    pending_invites = passwords.json()['data']
+    assert any(row['email'] == 'worker9003@example.com' for row in pending_invites)
+    for row in pending_invites:
+        assert 'initial_password' not in row
 
 
 @pytest.mark.asyncio
-async def test_change_password_updates_hash_and_invalidates_old_password(auth_db, monkeypatch):
+async def test_change_password_updates_hash_and_invalidates_old_password(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 2, 'manager')
 
-    async def override_db():
-        yield auth_db
+    user = (await auth_db.execute(select(PortalUser).where(PortalUser.id == 2))).scalar_one()
+    changed = await client.post(
+        '/auth/change-password',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'current_password': 'Manager12345!', 'new_password': 'NewManager123!'},
+    )
+    assert changed.status_code == 200
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        user = (await auth_db.execute(select(PortalUser).where(PortalUser.id == 2))).scalar_one()
-        changed = await client.post(
-            '/auth/change-password',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'current_password': 'Manager12345!', 'new_password': 'NewManager123!'},
-        )
-        assert changed.status_code == 200
+    await auth_db.refresh(user)
+    assert user.password_changed_at is not None
 
-        await auth_db.refresh(user)
-        assert user.password_changed_at is not None
+    login_old = await client.post(
+        '/auth/login',
+        json={'email': 'manager@example.com', 'password': 'Manager12345!'},
+    )
+    assert login_old.status_code == 401
 
-        login_old = await client.post(
-            '/auth/login',
-            json={'email': 'manager@example.com', 'password': 'Manager12345!'},
-        )
-        assert login_old.status_code == 401
-
-        login_new = await client.post(
-            '/auth/login',
-            json={'email': 'manager@example.com', 'password': 'NewManager123!'},
-        )
-        assert login_new.status_code == 200
-
-    app.dependency_overrides.clear()
+    login_new = await client.post(
+        '/auth/login',
+        json={'email': 'manager@example.com', 'password': 'NewManager123!'},
+    )
+    assert login_new.status_code == 200
 
 
 @pytest.mark.asyncio
-async def test_initial_passwords_endpoint_lists_pending_invites_without_passwords(auth_db, monkeypatch):
+async def test_initial_passwords_endpoint_lists_pending_invites_without_passwords(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(
         Staff(
@@ -2746,36 +2414,29 @@ async def test_initial_passwords_endpoint_lists_pending_invites_without_password
     super_token = await issue_access_token(auth_db, 1, 'owner')
     branch_token = await issue_access_token(auth_db, 3, 'branch_admin')
 
-    async def override_db():
-        yield auth_db
+    await client.post(
+        '/auth/admin/provision-accounts',
+        headers={'Authorization': f'Bearer {super_token}'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        await client.post(
-            '/auth/admin/provision-accounts',
-            headers={'Authorization': f'Bearer {super_token}'},
-        )
+    pending_invites = await client.get(
+        '/auth/admin/initial-passwords',
+        headers={'Authorization': f'Bearer {branch_token}'},
+    )
+    assert pending_invites.status_code == 200
+    data = pending_invites.json()['data']
+    emails = {row['email'] for row in data}
+    assert 'branch.worker@example.com' in emails
+    assert 'other.branch.worker@example.com' not in emails
+    for row in data:
+        assert row['user_id']
+        assert 'initial_password' not in row
+    branch_row = next(row for row in data if row['email'] == 'branch.worker@example.com')
+    assert branch_row['full_name'] == 'Branch Worker'
+    assert branch_row['staff_id'] == 9004
+    assert branch_row['company_ids'] == [1]
+    assert branch_row['password_reset_sent_at'] is None
 
-        pending_invites = await client.get(
-            '/auth/admin/initial-passwords',
-            headers={'Authorization': f'Bearer {branch_token}'},
-        )
-        assert pending_invites.status_code == 200
-        data = pending_invites.json()['data']
-        emails = {row['email'] for row in data}
-        assert 'branch.worker@example.com' in emails
-        assert 'other.branch.worker@example.com' not in emails
-        for row in data:
-            assert row['user_id']
-            assert 'initial_password' not in row
-        branch_row = next(row for row in data if row['email'] == 'branch.worker@example.com')
-        assert branch_row['full_name'] == 'Branch Worker'
-        assert branch_row['staff_id'] == 9004
-        assert branch_row['company_ids'] == [1]
-        assert branch_row['password_reset_sent_at'] is None
-
-    app.dependency_overrides.clear()
 
     # Bulk provisioning asks nobody, so the label has to come from the CRM position — it is
     # what the user list shows and the only thing per-role money visibility can key on.
@@ -2787,7 +2448,7 @@ async def test_initial_passwords_endpoint_lists_pending_invites_without_password
 
 
 @pytest.mark.asyncio
-async def test_create_account_without_a_role_takes_it_from_the_crm_position(auth_db, monkeypatch):
+async def test_create_account_without_a_role_takes_it_from_the_crm_position(auth_db, monkeypatch, client):
     """The row-menu shortcut skips the modal, so nobody picks a role — the server must.
 
     Deriving it in the browser instead would make the answer depend on which button was
@@ -2817,32 +2478,25 @@ async def test_create_account_without_a_role_takes_it_from_the_crm_position(auth
     await auth_db.commit()
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     roles = {}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        # The modal preselects from this rather than deriving the role a second time.
-        listing = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
-        assert listing.status_code == 200
-        suggested = {
-            row['staff_id']: row['suggested_role']
-            for row in listing.json()['data']
-            if row.get('staff_id') in (9101, 9102) and not row['is_portal_user']
-        }
-        assert suggested == {9101: 'admin', 9102: 'barber'}
+    # The modal preselects from this rather than deriving the role a second time.
+    listing = await client.get('/auth/admin/users', headers={'Authorization': f'Bearer {token}'})
+    assert listing.status_code == 200
+    suggested = {
+        row['staff_id']: row['suggested_role']
+        for row in listing.json()['data']
+        if row.get('staff_id') in (9101, 9102) and not row['is_portal_user']
+    }
+    assert suggested == {9101: 'admin', 9102: 'barber'}
 
-        for staff_id in (9101, 9102):
-            created = await client.post(
-                f'/auth/admin/staff/{staff_id}/create-account',
-                headers={'Authorization': f'Bearer {token}'},
-                json={'company_ids': [1]},
-            )
-            assert created.status_code == 200, created.text
-            roles[staff_id] = created.json()['data']['role']
-    app.dependency_overrides.clear()
+    for staff_id in (9101, 9102):
+        created = await client.post(
+            f'/auth/admin/staff/{staff_id}/create-account',
+            headers={'Authorization': f'Bearer {token}'},
+            json={'company_ids': [1]},
+        )
+        assert created.status_code == 200, created.text
+        roles[staff_id] = created.json()['data']['role']
 
     assert roles == {9101: 'admin', 9102: 'barber'}
 
@@ -3048,7 +2702,7 @@ async def test_distribute_credentials_is_refused_when_mail_cannot_leave(auth_db,
 
 
 @pytest.mark.asyncio
-async def test_mass_provision_requires_real_staff_email(auth_db, monkeypatch):
+async def test_mass_provision_requires_real_staff_email(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(
         Staff(
@@ -3074,18 +2728,11 @@ async def test_mass_provision_requires_real_staff_email(auth_db, monkeypatch):
     await auth_db.commit()
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    response = await client.post(
+        '/auth/admin/provision-accounts',
+        headers={'Authorization': f'Bearer {token}'},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/auth/admin/provision-accounts',
-            headers={'Authorization': f'Bearer {token}'},
-        )
-
-    app.dependency_overrides.clear()
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -3095,7 +2742,7 @@ async def test_mass_provision_requires_real_staff_email(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_distribute_credentials_sends_real_email_only(auth_db, monkeypatch):
+async def test_distribute_credentials_sends_real_email_only(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     sent = []
 
@@ -3136,28 +2783,20 @@ async def test_distribute_credentials_sends_real_email_only(auth_db, monkeypatch
 
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/auth/admin/distribute-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'user_ids': [10, 11]},
-        )
-        assert response.status_code == 200
-        data = response.json()['data']
-        assert data['sent_count'] == 1
-        assert len(data['skipped']) == 1
-        assert sent == ['real.user@example.com']
-
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/auth/admin/distribute-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'user_ids': [10, 11]},
+    )
+    assert response.status_code == 200
+    data = response.json()['data']
+    assert data['sent_count'] == 1
+    assert len(data['skipped']) == 1
+    assert sent == ['real.user@example.com']
 
 
 @pytest.mark.asyncio
-async def test_distribute_credentials_reports_invite_failures_after_rollback(auth_db, monkeypatch):
+async def test_distribute_credentials_reports_invite_failures_after_rollback(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
     for user_id in (12, 13):
@@ -3187,19 +2826,12 @@ async def test_distribute_credentials_reports_invite_failures_after_rollback(aut
     monkeypatch.setattr('auth_routes.send_account_invite_email', _fail_first_after_rollback)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    response = await client.post(
+        '/auth/admin/distribute-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'user_ids': [12, 13]},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/auth/admin/distribute-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'user_ids': [12, 13]},
-        )
-
-    app.dependency_overrides.clear()
 
     # The rollback expires the loaded rows; the second recipient must still be processed, not 500 the batch.
     assert response.status_code == 200
@@ -3214,7 +2846,7 @@ async def test_distribute_credentials_reports_invite_failures_after_rollback(aut
 
 
 @pytest.mark.asyncio
-async def test_distribute_credentials_does_not_leak_cross_tenant_email(auth_db, monkeypatch):
+async def test_distribute_credentials_does_not_leak_cross_tenant_email(auth_db, monkeypatch, client):
     """The select behind distribute-credentials must be tenant-scoped.
 
     Before the fix, PortalUser rows were fetched with no tenant filter at all, and the target's
@@ -3243,19 +2875,12 @@ async def test_distribute_credentials_does_not_leak_cross_tenant_email(auth_db, 
 
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    response = await client.post(
+        '/auth/admin/distribute-credentials',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'user_ids': [71]},
+    )
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/auth/admin/distribute-credentials',
-            headers={'Authorization': f'Bearer {token}'},
-            json={'user_ids': [71]},
-        )
-
-    app.dependency_overrides.clear()
 
     assert response.status_code == 200
     # No trace of the tenant-B user's email anywhere in the payload, not just outside `errors`.
@@ -3298,27 +2923,19 @@ async def _seed_demo_owner(db, user_id: int = 90):
 
 
 @pytest.mark.asyncio
-async def test_demo_login_returns_is_demo_and_scoped_companies(auth_db):
+async def test_demo_login_returns_is_demo_and_scoped_companies(auth_db, client):
     await _seed_demo_owner(auth_db)
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        resp = await client.post('/auth/demo-login')
-        assert resp.status_code == 200
-        user = resp.json()['data']['user']
-        assert 'access_token' not in resp.json()['data']
-        assert 'token_type' not in resp.json()['data']
-        assert user['is_demo'] is True
-        assert sorted(user['company_ids']) == [1, 2]
-        assert client.cookies.get(ACCESS_COOKIE_NAME)
-        assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
-        assert client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-
-    app.dependency_overrides.clear()
+    resp = await client.post('/auth/demo-login')
+    assert resp.status_code == 200
+    user = resp.json()['data']['user']
+    assert 'access_token' not in resp.json()['data']
+    assert 'token_type' not in resp.json()['data']
+    assert user['is_demo'] is True
+    assert sorted(user['company_ids']) == [1, 2]
+    assert client.cookies.get(ACCESS_COOKIE_NAME)
+    assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    assert client.cookies.get(AUTH_CSRF_COOKIE_NAME)
 
 
 @pytest.mark.asyncio
@@ -3362,116 +2979,76 @@ async def test_demo_tenant_hides_reports_its_data_cannot_populate(auth_db):
     async with AsyncClient(transport=transport, base_url='http://test') as anon:
         full = await anon.get('/dashboard/reports')
         assert 'year_over_year' in {item['id'] for item in full.json()['data']}
-    app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio
-async def test_demo_login_returns_503_when_not_provisioned(auth_db):
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        resp = await client.post('/auth/demo-login')
-        assert resp.status_code == 503
-        assert resp.json()['detail'] == 'Demo mode is not available'
-
-    app.dependency_overrides.clear()
+async def test_demo_login_returns_503_when_not_provisioned(auth_db, client):
+    resp = await client.post('/auth/demo-login')
+    assert resp.status_code == 503
+    assert resp.json()['detail'] == 'Demo mode is not available'
 
 
 @pytest.mark.asyncio
-async def test_demo_login_rate_limited_after_window_cap(auth_db, monkeypatch):
+async def test_demo_login_rate_limited_after_window_cap(auth_db, monkeypatch, client):
     await _seed_demo_owner(auth_db)
     auth_routes._demo_login_hits.clear()
     monkeypatch.setattr(auth_routes, '_DEMO_LOGIN_MAX_PER_WINDOW', 3)
 
-    async def override_db():
-        yield auth_db
+    codes = [(await client.post('/auth/demo-login')).status_code for _ in range(4)]
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        codes = [(await client.post('/auth/demo-login')).status_code for _ in range(4)]
-
-    app.dependency_overrides.clear()
     assert codes == [200, 200, 200, 429]
 
 
 @pytest.mark.asyncio
-async def test_onboarding_state_done_for_demo_user(auth_db):
+async def test_onboarding_state_done_for_demo_user(auth_db, client):
     # The demo tenant has branches but no YClients credentials, so a non-demo
     # owner would report 'pending_credentials'; 'done' proves the is_demo bypass.
     demo_id = await _seed_demo_owner(auth_db)
     token = await issue_access_token(auth_db, demo_id, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        resp = await client.get('/onboarding/state', headers={'Authorization': f'Bearer {token}'})
-        assert resp.status_code == 200
-        assert resp.json()['data']['step'] == 'done'
-
-    app.dependency_overrides.clear()
+    resp = await client.get('/onboarding/state', headers={'Authorization': f'Bearer {token}'})
+    assert resp.status_code == 200
+    assert resp.json()['data']['step'] == 'done'
 
 
 @pytest.mark.asyncio
-async def test_forbid_demo_blocks_writes_but_allows_reads(auth_db):
+async def test_forbid_demo_blocks_writes_but_allows_reads(auth_db, client):
     demo_id = await _seed_demo_owner(auth_db)
     headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, demo_id, "owner")}'}
 
-    async def override_db():
-        yield auth_db
+    for path in (
+        '/sync/trigger',
+        '/dashboard/plan/opz_fact',
+        '/dashboard/payments/yandex_pay',
+        '/onboarding/credentials',
+        '/auth/logout-all',
+    ):
+        resp = await client.post(path, headers=headers, json={})
+        assert resp.status_code == 403, (path, resp.status_code, resp.text)
+        assert resp.json()['detail'] == 'Demo account is read-only'
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        for path in (
-            '/sync/trigger',
-            '/dashboard/plan/opz_fact',
-            '/dashboard/payments/yandex_pay',
-            '/onboarding/credentials',
-            '/auth/logout-all',
-        ):
-            resp = await client.post(path, headers=headers, json={})
-            assert resp.status_code == 403, (path, resp.status_code, resp.text)
-            assert resp.json()['detail'] == 'Demo account is read-only'
+    batch = await client.patch(
+        '/dashboard/services',
+        headers=headers,
+        json={'row_changes': []},
+    )
+    assert batch.status_code == 403
+    assert batch.json()['detail'] == 'Demo account is read-only'
 
-        batch = await client.patch(
-            '/dashboard/services',
-            headers=headers,
-            json={'row_changes': []},
-        )
-        assert batch.status_code == 403
-        assert batch.json()['detail'] == 'Demo account is read-only'
-
-        me = await client.get('/auth/me', headers=headers)
-        assert me.status_code == 200
-        assert me.json()['data']['is_demo'] is True
-
-    app.dependency_overrides.clear()
+    me = await client.get('/auth/me', headers=headers)
+    assert me.status_code == 200
+    assert me.json()['data']['is_demo'] is True
 
 
 @pytest.mark.asyncio
-async def test_forbid_demo_does_not_block_non_demo_owner(auth_db):
+async def test_forbid_demo_does_not_block_non_demo_owner(auth_db, client):
     headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 1, "owner")}'}
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        me = await client.get('/auth/me', headers=headers)
-        assert me.status_code == 200
-        assert me.json()['data']['is_demo'] is False
-        logout_all = await client.post('/auth/logout-all', headers=headers)
-        assert logout_all.status_code == 200
-
-    app.dependency_overrides.clear()
+    me = await client.get('/auth/me', headers=headers)
+    assert me.status_code == 200
+    assert me.json()['data']['is_demo'] is False
+    logout_all = await client.post('/auth/logout-all', headers=headers)
+    assert logout_all.status_code == 200
 
 
 def test_access_context_money_metric_helpers():
@@ -3528,27 +3105,21 @@ async def _create_then_relabel(client, token: str, email: str, role: str) -> dic
 
 
 @pytest.mark.asyncio
-async def test_create_user_refuses_barber_and_administrator(auth_db, monkeypatch):
+async def test_create_user_refuses_barber_and_administrator(auth_db, monkeypatch, client):
     """Made here they would get an empty mirror staff row and read zeros; they come from their YClients row."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-        statuses = [
-            (
-                await client.post(
-                    '/auth/admin/users',
-                    headers={'Authorization': f'Bearer {token}'},
-                    json={'email': f'{role}.refused@example.com', 'role': role, 'company_ids': [1]},
-                )
-            ).status_code
-            for role in ('admin', 'barber')
-        ]
-    app.dependency_overrides.clear()
+    statuses = [
+        (
+            await client.post(
+                '/auth/admin/users',
+                headers={'Authorization': f'Bearer {token}'},
+                json={'email': f'{role}.refused@example.com', 'role': role, 'company_ids': [1]},
+            )
+        ).status_code
+        for role in ('admin', 'barber')
+    ]
 
     assert statuses == [400, 400]
     refused = await auth_db.execute(select(PortalUser).where(PortalUser.email.like('%.refused@example.com')))
@@ -3556,57 +3127,50 @@ async def test_create_user_refuses_barber_and_administrator(auth_db, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_admin_and_barber_are_one_rank_under_two_names(auth_db, monkeypatch):
+async def test_admin_and_barber_are_one_rank_under_two_names(auth_db, monkeypatch, client):
     """Two labels, one level of access: the picker names the job, it does not grant anything."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     created = {}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        for role in ('admin', 'barber'):
-            created[role] = await _create_then_relabel(client, token, f'{role}.pair@example.com', role)
+    for role in ('admin', 'barber'):
+        created[role] = await _create_then_relabel(client, token, f'{role}.pair@example.com', role)
 
-        # The rank tie is what makes the pair equal, so nothing about the name `admin` may
-        # read as an administrator: the gates are membership in USER_ADMIN_ROLES, not a string.
-        admin_headers = {
-            'Authorization': f'Bearer {await issue_access_token(auth_db, created["admin"]["id"], "admin")}'
-        }
-        barber_headers = {
-            'Authorization': f'Bearer {await issue_access_token(auth_db, created["barber"]["id"], "barber")}'
-        }
-        # A tie in rank: neither of the pair can create the other.
-        creations = []
-        for headers, role in ((admin_headers, 'barber'), (barber_headers, 'admin')):
-            response = await client.post(
-                '/auth/admin/users',
-                headers=headers,
-                json={
-                    'email': f'{role}.child@example.com',
-                    'password': 'PairTest12345!',
-                    'full_name': f'Child {role}',
-                    'role': role,
-                    'company_ids': [1],
-                },
+    # The rank tie is what makes the pair equal, so nothing about the name `admin` may
+    # read as an administrator: the gates are membership in USER_ADMIN_ROLES, not a string.
+    admin_headers = {
+        'Authorization': f'Bearer {await issue_access_token(auth_db, created["admin"]["id"], "admin")}'
+    }
+    barber_headers = {
+        'Authorization': f'Bearer {await issue_access_token(auth_db, created["barber"]["id"], "barber")}'
+    }
+    # A tie in rank: neither of the pair can create the other.
+    creations = []
+    for headers, role in ((admin_headers, 'barber'), (barber_headers, 'admin')):
+        response = await client.post(
+            '/auth/admin/users',
+            headers=headers,
+            json={
+                'email': f'{role}.child@example.com',
+                'password': 'PairTest12345!',
+                'full_name': f'Child {role}',
+                'role': role,
+                'company_ids': [1],
+            },
+        )
+        creations.append(response.status_code)
+    visibility = await client.get('/dashboard/metric-visibility', headers={'Authorization': f'Bearer {token}'})
+    refusals = {
+        '/auth/admin/users': (await client.get('/auth/admin/users', headers=admin_headers)).status_code,
+        '/auth/admin/meta': (await client.get('/auth/admin/meta', headers=admin_headers)).status_code,
+        '/dashboard/plan/settings': (
+            await client.get(
+                '/dashboard/plan/settings',
+                params={'month': '2025-01', 'company_id': 1},
+                headers=admin_headers,
             )
-            creations.append(response.status_code)
-        visibility = await client.get('/dashboard/metric-visibility', headers={'Authorization': f'Bearer {token}'})
-        refusals = {
-            '/auth/admin/users': (await client.get('/auth/admin/users', headers=admin_headers)).status_code,
-            '/auth/admin/meta': (await client.get('/auth/admin/meta', headers=admin_headers)).status_code,
-            '/dashboard/plan/settings': (
-                await client.get(
-                    '/dashboard/plan/settings',
-                    params={'month': '2025-01', 'company_id': 1},
-                    headers=admin_headers,
-                )
-            ).status_code,
-        }
-    app.dependency_overrides.clear()
+        ).status_code,
+    }
 
     assert creations == [403, 403]
     assert visibility.status_code == 200
@@ -3631,7 +3195,7 @@ async def test_admin_and_barber_are_one_rank_under_two_names(auth_db, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_label_is_what_opens_the_manual_fact_tabs(auth_db, monkeypatch):
+async def test_the_label_is_what_opens_the_manual_fact_tabs(auth_db, monkeypatch, client):
     """The pair's only asymmetry, end to end.
 
     The role lands in `staff.position` (portal_staff_sync), `normalize_staff_category` reads
@@ -3642,22 +3206,15 @@ async def test_the_label_is_what_opens_the_manual_fact_tabs(auth_db, monkeypatch
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     owner_token = await issue_access_token(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     scopes = {}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        for role in ('admin', 'barber'):
-            user_id = (await _create_then_relabel(client, owner_token, f'{role}.tabs@example.com', role))['id']
-            me = await client.get(
-                '/auth/me',
-                headers={'Authorization': f'Bearer {await issue_access_token(auth_db, user_id, role)}'},
-            )
-            assert me.status_code == 200
-            scopes[role] = me.json()['data']['manual_fact_scope']
-    app.dependency_overrides.clear()
+    for role in ('admin', 'barber'):
+        user_id = (await _create_then_relabel(client, owner_token, f'{role}.tabs@example.com', role))['id']
+        me = await client.get(
+            '/auth/me',
+            headers={'Authorization': f'Bearer {await issue_access_token(auth_db, user_id, role)}'},
+        )
+        assert me.status_code == 200
+        scopes[role] = me.json()['data']['manual_fact_scope']
 
     # Same rank, same gates, same money — and still only one of them may enter reviews / OPZ.
     assert scopes == {'admin': 'self', 'barber': 'none'}
@@ -3742,7 +3299,7 @@ async def test_a_mirror_row_whose_id_collides_with_its_user_is_still_portal_owne
 
 
 @pytest.mark.asyncio
-async def test_me_reports_the_manual_fact_scope(auth_db, monkeypatch):
+async def test_me_reports_the_manual_fact_scope(auth_db, monkeypatch, client):
     """The portal draws the reviews / additional-OPZ tabs from this field alone."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     for user_id, position in ((9101, 'Администратор'), (9102, 'Барбер')):
@@ -3773,27 +3330,20 @@ async def test_me_reports_the_manual_fact_scope(auth_db, monkeypatch):
     auth_db.add(PortalUserBranch(user_id=9102, company_id=1))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        payloads = {}
-        for user_id, role in (
-            (1, 'owner'),
-            (2, 'manager'),
-            (3, 'branch_admin'),
-            (9101, 'admin'),
-            (9102, 'barber'),
-        ):
-            response = await client.get(
-                '/auth/me',
-                headers={'Authorization': f'Bearer {await issue_access_token(auth_db, user_id, role)}'},
-            )
-            assert response.status_code == 200
-            payloads[user_id] = response.json()['data']
-    app.dependency_overrides.clear()
+    payloads = {}
+    for user_id, role in (
+        (1, 'owner'),
+        (2, 'manager'),
+        (3, 'branch_admin'),
+        (9101, 'admin'),
+        (9102, 'barber'),
+    ):
+        response = await client.get(
+            '/auth/me',
+            headers={'Authorization': f'Bearer {await issue_access_token(auth_db, user_id, role)}'},
+        )
+        assert response.status_code == 200
+        payloads[user_id] = response.json()['data']
 
     # Every branch-level role answers the same way, without touching the staff tables.
     assert [payloads[user_id]['manual_fact_scope'] for user_id in (1, 2, 3)] == ['branch'] * 3
@@ -3805,7 +3355,7 @@ async def test_me_reports_the_manual_fact_scope(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_me_ignores_a_staff_row_outside_the_assigned_branches(auth_db, monkeypatch):
+async def test_me_ignores_a_staff_row_outside_the_assigned_branches(auth_db, monkeypatch, client):
     """The tabs and the endpoints must answer the same question.
 
     A provisioned employee keeps the CRM staff row of a branch they were moved away from
@@ -3838,21 +3388,14 @@ async def test_me_ignores_a_staff_row_outside_the_assigned_branches(auth_db, mon
     auth_db.add(PortalUserBranch(user_id=9103, company_id=2))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 9103, "barber")}'}
-        me = await client.get('/auth/me', headers=headers)
-        editor = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'}, headers=headers)
-        summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers=headers,
-        )
-    app.dependency_overrides.clear()
+    headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 9103, "barber")}'}
+    me = await client.get('/auth/me', headers=headers)
+    editor = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'}, headers=headers)
+    summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers=headers,
+    )
 
     assert me.status_code == 200
     assert me.json()['data']['manual_fact_scope'] == 'none'
@@ -3866,7 +3409,7 @@ async def test_me_ignores_a_staff_row_outside_the_assigned_branches(auth_db, mon
 
 
 @pytest.mark.asyncio
-async def test_unonboarded_owner_sees_no_users_from_other_tenants(auth_db, monkeypatch):
+async def test_unonboarded_owner_sees_no_users_from_other_tenants(auth_db, monkeypatch, client):
     """`portal_account_id IS NULL` must not become a shared bucket for every fresh owner.
 
     An owner who registered but has not onboarded yet has `portal_account_id = None`. A tenant
@@ -3903,18 +3446,11 @@ async def test_unonboarded_owner_sees_no_users_from_other_tenants(auth_db, monke
     )
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     token = await issue_access_token(auth_db, 55, 'owner')
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        headers = {'Authorization': f'Bearer {token}'}
-        users = await client.get('/auth/admin/users', headers=headers)
-        passwords = await client.get('/auth/admin/initial-passwords', headers=headers)
+    headers = {'Authorization': f'Bearer {token}'}
+    users = await client.get('/auth/admin/users', headers=headers)
+    passwords = await client.get('/auth/admin/initial-passwords', headers=headers)
 
-    app.dependency_overrides.clear()
 
     assert users.status_code == 200
     assert users.json()['data'] == []
@@ -3923,7 +3459,7 @@ async def test_unonboarded_owner_sees_no_users_from_other_tenants(auth_db, monke
 
 
 @pytest.mark.asyncio
-async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db, monkeypatch):
+async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db, monkeypatch, client):
     """The Staff mirror-row repair on GET /admin/users must not reach across tenants.
 
     `provision_staff_account` can assign a staff member to multiple branches without syncing
@@ -3967,28 +3503,21 @@ async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db
     auth_db.add(PortalUserBranch(user_id=62, company_id=3))
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     tenant_a_token = await issue_access_token(auth_db, 1, 'owner')
     tenant_b_token = await issue_access_token(auth_db, 60, 'owner')
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        from_tenant_a = await client.get(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {tenant_a_token}'},
-        )
-        repaired_by_a = await auth_db.scalar(
-            select(func.count()).select_from(Staff).where(Staff.portal_user_id == 62)
-        )
+    from_tenant_a = await client.get(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {tenant_a_token}'},
+    )
+    repaired_by_a = await auth_db.scalar(
+        select(func.count()).select_from(Staff).where(Staff.portal_user_id == 62)
+    )
 
-        from_tenant_b = await client.get(
-            '/auth/admin/users',
-            headers={'Authorization': f'Bearer {tenant_b_token}'},
-        )
+    from_tenant_b = await client.get(
+        '/auth/admin/users',
+        headers={'Authorization': f'Bearer {tenant_b_token}'},
+    )
 
-    app.dependency_overrides.clear()
 
     assert from_tenant_a.status_code == 200
     # Tenant A's admin opening their own page must not write tenant B's Staff mirror row.
@@ -4004,7 +3533,7 @@ async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db
 
 
 @pytest.mark.asyncio
-async def test_delete_session_is_scoped_to_the_owning_user(auth_db, monkeypatch):
+async def test_delete_session_is_scoped_to_the_owning_user(auth_db, monkeypatch, client):
     """DELETE /sessions/{id} must not let one user revoke another user's session."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     now = utcnow()
@@ -4019,21 +3548,14 @@ async def test_delete_session_is_scoped_to_the_owning_user(auth_db, monkeypatch)
     auth_db.add(victim_session)
     await auth_db.commit()
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     attacker_token = await issue_access_token(auth_db, 2, 'manager')  # a different user
     owner_token = await issue_access_token(auth_db, 1, 'owner')  # the session's actual owner
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        attack = await client.delete('/auth/sessions/501', headers={'Authorization': f'Bearer {attacker_token}'})
-        still_present = await auth_db.scalar(
-            select(func.count()).select_from(PortalRefreshToken).where(PortalRefreshToken.id == 501)
-        )
-        own_delete = await client.delete('/auth/sessions/501', headers={'Authorization': f'Bearer {owner_token}'})
+    attack = await client.delete('/auth/sessions/501', headers={'Authorization': f'Bearer {attacker_token}'})
+    still_present = await auth_db.scalar(
+        select(func.count()).select_from(PortalRefreshToken).where(PortalRefreshToken.id == 501)
+    )
+    own_delete = await client.delete('/auth/sessions/501', headers={'Authorization': f'Bearer {owner_token}'})
 
-    app.dependency_overrides.clear()
 
     assert attack.status_code == 404
     assert still_present == 1
@@ -4087,7 +3609,6 @@ class _Api:
 
     async def __aexit__(self, *exc):
         await self.client.__aexit__(*exc)
-        app.dependency_overrides.clear()
 
 
 async def _bearer(auth_db, user_id, role):
@@ -4536,7 +4057,6 @@ async def test_change_password_is_rate_limited(auth_db, monkeypatch):
     second = await attempt('203.0.113.20')
     limited = await attempt('203.0.113.20')
     other_ip = await attempt('203.0.113.21')
-    app.dependency_overrides.clear()
     auth_routes._auth_rate_limit_hits.clear()
 
     assert first.status_code == 400
@@ -4880,7 +4400,6 @@ async def test_login_rate_limit_buckets_visitors_behind_the_trusted_proxy_separa
         # A wrong secret falls back to the socket peer, whatever X-Forwarded-For claims.
         forged = [(await login(f'203.0.113.{n}', 'wrong')).status_code for n in range(10, 13)]
 
-    app.dependency_overrides.clear()
     assert noisy == [401, 401, 429]
     assert other_visitor.status_code == 401
     assert forged == [401, 401, 429]
@@ -5021,23 +4540,16 @@ async def test_issue_session_never_expires_past_the_absolute_cap(auth_db, monkey
 
 
 @pytest.mark.asyncio
-async def test_refresh_route_retries_with_the_previous_cookie_within_grace(auth_db):
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        assert (
-            await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-        ).status_code == 200
-        first_refresh = client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
-        csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-        assert (await client.post('/auth/refresh', headers={'X-CSRF-Token': csrf})).status_code == 200
-        client.cookies.set(REFRESH_COOKIE_NAME, first_refresh, path='/auth')
-        csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-        retry = await client.post('/auth/refresh', headers={'X-CSRF-Token': csrf})
-    app.dependency_overrides.clear()
+async def test_refresh_route_retries_with_the_previous_cookie_within_grace(auth_db, client):
+    assert (
+        await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    ).status_code == 200
+    first_refresh = client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    assert (await client.post('/auth/refresh', headers={'X-CSRF-Token': csrf})).status_code == 200
+    client.cookies.set(REFRESH_COOKIE_NAME, first_refresh, path='/auth')
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    retry = await client.post('/auth/refresh', headers={'X-CSRF-Token': csrf})
     assert retry.status_code == 200
 
 
@@ -5070,34 +4582,26 @@ PUBLIC_PATHS = {
 
 
 @pytest.mark.asyncio
-async def test_every_route_but_the_public_ones_demands_credentials(auth_db, monkeypatch):
+async def test_every_route_but_the_public_ones_demands_credentials(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setattr('auth_deps.API_KEY', '')
 
-    async def override_db():
-        yield auth_db
-
-    app.dependency_overrides[api.get_async_db] = override_db
     protected = []
     answers = {}
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            for route in app.routes:
-                path = getattr(route, 'path', None)
-                if path is None:
-                    continue
-                url = re.sub(r'\{[^}]+\}', '1', path)
-                for method in sorted(set(route.methods) - {'HEAD', 'OPTIONS'}):
-                    if path in PUBLIC_PATHS:
-                        continue
-                    response = await client.request(method, url)
-                    protected.append((method, path))
-                    answers[(method, path)] = response.status_code
-            # The public pair that does not need a body: still open, with no credentials at all.
-            health = await client.get('/health')
-            logout = await client.post('/auth/logout')
-    finally:
-        app.dependency_overrides.clear()
+    for route in app.routes:
+        path = getattr(route, 'path', None)
+        if path is None:
+            continue
+        url = re.sub(r'\{[^}]+\}', '1', path)
+        for method in sorted(set(route.methods) - {'HEAD', 'OPTIONS'}):
+            if path in PUBLIC_PATHS:
+                continue
+            response = await client.request(method, url)
+            protected.append((method, path))
+            answers[(method, path)] = response.status_code
+    # The public pair that does not need a body: still open, with no credentials at all.
+    health = await client.get('/health')
+    logout = await client.post('/auth/logout')
 
     assert len(protected) > 40
     assert {key: code for key, code in answers.items() if code != 401} == {}

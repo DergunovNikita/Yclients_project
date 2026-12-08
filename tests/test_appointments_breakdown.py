@@ -1,11 +1,8 @@
 from datetime import date, datetime
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
-import api
 import dashboard_service
-from api import app
 from report_helpers import table_rows
 from dashboard_service import _ready_appointments_breakdown, fetch_appointments_breakdown
 from models import (
@@ -93,7 +90,7 @@ def test_appointment_breakdown_rejects_inconsistent_totals():
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_exposes_exact_appointment_contract(async_session, monkeypatch):
+async def test_dashboard_summary_exposes_exact_appointment_contract(async_session, monkeypatch, client):
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='One', group_id=1))
     await async_session.commit()
@@ -104,21 +101,14 @@ async def test_dashboard_summary_exposes_exact_appointment_contract(async_sessio
 
     monkeypatch.setattr(dashboard_service.yclients_analytics, 'fetch_record_stats', fake_record_stats)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2026-06-01',
-                'end_date': '2026-06-30',
-                'company_id': 1,
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2026-06-01',
+            'end_date': '2026-06-30',
+            'company_id': 1,
+        },
+    )
 
     assert response.status_code == 200
     breakdown = response.json()['data']['summary']['appointments_breakdown']
@@ -136,7 +126,7 @@ async def test_dashboard_summary_exposes_exact_appointment_contract(async_sessio
 
 
 @pytest.mark.asyncio
-async def test_confirmed_appointment_is_not_counted_as_completed_visit(async_session, monkeypatch):
+async def test_confirmed_appointment_is_not_counted_as_completed_visit(async_session, monkeypatch, client):
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='One', group_id=1))
     async_session.add(Staff(id=1, name='Master', company_id=1, fired=0))
@@ -198,21 +188,14 @@ async def test_confirmed_appointment_is_not_counted_as_completed_visit(async_ses
 
     monkeypatch.setattr(dashboard_service.yclients_analytics, 'fetch_record_stats', fake_record_stats)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2026-06-01',
-                'end_date': '2026-06-18',
-                'company_id': 1,
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2026-06-01',
+            'end_date': '2026-06-18',
+            'company_id': 1,
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -225,7 +208,7 @@ async def test_confirmed_appointment_is_not_counted_as_completed_visit(async_ses
 
 
 @pytest.mark.asyncio
-async def test_cancellation_report_uses_exact_aggregate_counts(async_session, monkeypatch):
+async def test_cancellation_report_uses_exact_aggregate_counts(async_session, monkeypatch, client):
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='One', group_id=1))
     async_session.add(Staff(id=1, name='Master', company_id=1, fired=0))
@@ -260,22 +243,15 @@ async def test_cancellation_report_uses_exact_aggregate_counts(async_session, mo
 
     monkeypatch.setattr(dashboard_service.yclients_analytics, 'fetch_record_stats', fake_record_stats)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'bookings_dynamics',
-                'start_date': '2026-06-01',
-                'end_date': '2026-06-18',
-                'company_id': 1,
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'bookings_dynamics',
+            'start_date': '2026-06-01',
+            'end_date': '2026-06-18',
+            'company_id': 1,
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()['data']

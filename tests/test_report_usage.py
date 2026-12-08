@@ -68,7 +68,6 @@ def usage_app(async_session, monkeypatch):
         state['ctx'], is_demo=state['demo']
     )
     yield state
-    app.dependency_overrides.clear()
 
 
 async def _seed(session):

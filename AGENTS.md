@@ -17,6 +17,9 @@
 - **Зависимости**: pip + requirements.txt (рантайм, его ставит Dockerfile) + requirements-dev.txt (pytest, ruff, aiosqlite; CI и локально) — не uv, не poetry
 - **Тесты**: pytest + pytest-asyncio (`asyncio_mode = strict`) + httpx `AsyncClient` / `ASGITransport` (`TestClient` только в
   `test_ops_security.py` и `test_security_config.py`)
+  Эндпоинт-тест берёт `client` из `tests/conftest.py` (БД — его `async_session`, подмены зависимостей сбрасывает autouse-фикстура после
+  каждого теста); свой `AsyncClient` — только когда нужен особый транспорт (`raise_app_exceptions=False`, адрес клиента) или несколько
+  клиентов с отдельными cookie
 
 ### Structure
 Модули в корне; фронтенд в `web/`, служебные скрипты в `scripts/`:

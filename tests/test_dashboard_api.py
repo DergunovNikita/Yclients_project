@@ -159,15 +159,8 @@ def assert_revenue_block_is_counts_only(summary):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_reports_registry_contract(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get('/dashboard/reports')
-    app.dependency_overrides.clear()
+async def test_dashboard_reports_registry_contract(client):
+    r = await client.get('/dashboard/reports')
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -201,19 +194,12 @@ async def test_dashboard_reports_registry_contract(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_reports_catalog_hides_money_reports_but_keeps_overview_link_target(async_session):
-    async def override_db():
-        yield async_session
-
+async def test_dashboard_reports_catalog_hides_money_reports_but_keeps_overview_link_target(client):
     money_blind = AccessContext.from_user(
         user_id=11, role='manager', portal_account_id=1, company_ids=[1], money_metrics=frozenset()
     )
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = lambda: money_blind
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        narrowed = await client.get('/dashboard/reports')
-    app.dependency_overrides.clear()
+    narrowed = await client.get('/dashboard/reports')
 
     visible = {item['id'] for item in narrowed.json()['data']}
     # The Overview links to this report, so a role without revenue has to be able to open it.
@@ -308,23 +294,16 @@ def test_report_requires_financials_reads_the_resolved_definition():
 
 
 @pytest.mark.asyncio
-async def test_report_data_alias_resolves_to_canonical_id(async_session):
+async def test_report_data_alias_resolves_to_canonical_id(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     params = {'start_date': '2025-01-01', 'end_date': '2025-01-31'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        via_alias = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'revenue_dynamics'})
-        canonical = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'financial_overview'})
-        stub = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'conversion_funnel'})
-        unknown = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'missing'})
-    app.dependency_overrides.clear()
+    via_alias = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'revenue_dynamics'})
+    canonical = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'financial_overview'})
+    stub = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'conversion_funnel'})
+    unknown = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'missing'})
 
     assert via_alias.status_code == 200 and canonical.status_code == 200
     aliased = via_alias.json()['data']
@@ -339,73 +318,52 @@ async def test_report_data_alias_resolves_to_canonical_id(async_session):
 
 
 @pytest.mark.asyncio
-async def test_a_period_at_the_edge_of_the_calendar_is_a_client_error_not_a_crash(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        futures = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'goods_dynamics', 'start_date': '2026-01-01', 'end_date': '9999-12-31'},
-        )
-        past = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'new_vs_returning_cross', 'start_date': '0001-01-01', 'end_date': '2026-01-01'},
-        )
-    app.dependency_overrides.clear()
+async def test_a_period_at_the_edge_of_the_calendar_is_a_client_error_not_a_crash(client):
+    futures = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'goods_dynamics', 'start_date': '2026-01-01', 'end_date': '9999-12-31'},
+    )
+    past = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'new_vs_returning_cross', 'start_date': '0001-01-01', 'end_date': '2026-01-01'},
+    )
 
     assert (futures.status_code, past.status_code) == (400, 400)
 
 
 @pytest.mark.asyncio
-async def test_a_comparison_window_at_the_end_of_the_calendar_is_a_client_error_not_a_crash(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'financial_overview',
-                'start_date': '2026-05-01',
-                'end_date': '2026-05-31',
-                'compare_start_date': '2026-01-01',
-                'compare_end_date': '9999-12-31',
-            },
-        )
-    app.dependency_overrides.clear()
+async def test_a_comparison_window_at_the_end_of_the_calendar_is_a_client_error_not_a_crash(client):
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'financial_overview',
+            'start_date': '2026-05-01',
+            'end_date': '2026-05-31',
+            'compare_start_date': '2026-01-01',
+            'compare_end_date': '9999-12-31',
+        },
+    )
 
     assert response.status_code == 400
     assert 'compare_end_date' in response.json()['detail']
 
 
 @pytest.mark.asyncio
-async def test_report_gates_are_evaluated_on_the_canonical_id(async_session):
+async def test_report_gates_are_evaluated_on_the_canonical_id(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     money_blind = AccessContext.from_user(
         user_id=11, role='manager', portal_account_id=1, company_ids=[1], money_metrics=frozenset()
     )
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = lambda: money_blind
-    transport = ASGITransport(app=app)
     params = {'start_date': '2025-01-01', 'end_date': '2025-01-31'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        # Counts-only report reached through an alias that the old substring heuristic never flagged.
-        allowed = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'cancellation_analysis'})
-        # Money report reached through an alias: the alias must not dodge the gate.
-        denied = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'revenue_dynamics'})
-        unknown = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'conversion_funnel'})
-    app.dependency_overrides.clear()
+    # Counts-only report reached through an alias that the old substring heuristic never flagged.
+    allowed = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'cancellation_analysis'})
+    # Money report reached through an alias: the alias must not dodge the gate.
+    denied = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'revenue_dynamics'})
+    unknown = await client.get('/dashboard/reports/data', params={**params, 'report_id': 'conversion_funnel'})
 
     assert allowed.status_code == 200
     assert allowed.json()['data']['report_id'] == 'bookings_dynamics'
@@ -416,7 +374,7 @@ async def test_report_gates_are_evaluated_on_the_canonical_id(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_report_data_ready_report_and_compare(async_session):
+async def test_dashboard_report_data_ready_report_and_compare(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -469,24 +427,17 @@ async def test_dashboard_report_data_ready_report_and_compare(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'financial_overview',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'granularity': 'month',
-                'compare_start_date': '2024-12-01',
-                'compare_end_date': '2024-12-31',
-            },
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'financial_overview',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'granularity': 'month',
+            'compare_start_date': '2024-12-01',
+            'compare_end_date': '2024-12-31',
+        },
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -504,7 +455,7 @@ async def test_dashboard_report_data_ready_report_and_compare(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_client_reports_are_aggregated_without_client_pii(async_session):
+async def test_dashboard_client_reports_are_aggregated_without_client_pii(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -522,29 +473,22 @@ async def test_dashboard_client_reports_are_aggregated_without_client_pii(async_
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        recency = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'new_vs_returning_cross',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-            },
-        )
-        churn = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'revenue_at_risk',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-            },
-        )
-    app.dependency_overrides.clear()
+    recency = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'new_vs_returning_cross',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+        },
+    )
+    churn = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'revenue_at_risk',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+        },
+    )
 
     assert recency.status_code == 200
     recency_data = recency.json()['data']
@@ -565,7 +509,7 @@ async def test_dashboard_client_reports_are_aggregated_without_client_pii(async_
 
 
 @pytest.mark.asyncio
-async def test_dashboard_client_reports_revenue_uses_paid_service_rows(async_session):
+async def test_dashboard_client_reports_revenue_uses_paid_service_rows(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -616,17 +560,10 @@ async def test_dashboard_client_reports_revenue_uses_paid_service_rows(async_ses
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'top_clients_pareto', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'top_clients_pareto', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -657,10 +594,7 @@ async def test_dashboard_client_reports_revenue_uses_paid_service_rows(async_ses
 
 
 @pytest.mark.asyncio
-async def test_dashboard_year_over_year_uses_actual_history_and_overview_formulas(
-    async_session,
-    monkeypatch,
-):
+async def test_dashboard_year_over_year_uses_actual_history_and_overview_formulas(async_session, monkeypatch, client):
     monkeypatch.setattr(
         dashboard_reports,
         '_report_now',
@@ -817,22 +751,15 @@ async def test_dashboard_year_over_year_uses_actual_history_and_overview_formula
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'year_over_year',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 1,
-            },
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'year_over_year',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 1,
+        },
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -893,10 +820,7 @@ async def test_dashboard_year_over_year_uses_actual_history_and_overview_formula
 
 
 @pytest.mark.asyncio
-async def test_year_over_year_charts_render_values_after_full_historical_sync(
-    async_session,
-    monkeypatch,
-):
+async def test_year_over_year_charts_render_values_after_full_historical_sync(async_session, monkeypatch, client):
     """Charts must carry numbers, not an all-None series, once a full sync certifies coverage.
 
     The coverage window is derived from sync_pipeline rather than hardcoded, so a change
@@ -986,24 +910,17 @@ async def test_year_over_year_charts_render_values_after_full_historical_sync(
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/reports/data',
-            # year_over_year ignores the range, but the endpoint still requires it
-            # and the frontend keeps sending it from its hidden date inputs.
-            params={
-                'report_id': 'year_over_year',
-                'start_date': '2026-07-01',
-                'end_date': '2026-07-31',
-                'company_id': 1,
-            },
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/reports/data',
+        # year_over_year ignores the range, but the endpoint still requires it
+        # and the frontend keeps sending it from its hidden date inputs.
+        params={
+            'report_id': 'year_over_year',
+            'start_date': '2026-07-01',
+            'end_date': '2026-07-31',
+            'company_id': 1,
+        },
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -1150,22 +1067,15 @@ async def test_year_over_year_current_december_31_remains_partial(
 
 
 @pytest.mark.asyncio
-async def test_dashboard_year_over_year_empty_scope_returns_empty_actual_history(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'year_over_year',
-                'start_date': '2024-12-01',
-                'end_date': '2025-01-31',
-            },
-        )
-    app.dependency_overrides.clear()
+async def test_dashboard_year_over_year_empty_scope_returns_empty_actual_history(client):
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'year_over_year',
+            'start_date': '2024-12-01',
+            'end_date': '2025-01-31',
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -2510,7 +2420,7 @@ async def test_reporting_end_cuts_each_branch_separately(async_session):
 
 
 @pytest.mark.asyncio
-async def test_reporting_end_drops_the_plan_of_a_departed_branch(async_session):
+async def test_reporting_end_drops_the_plan_of_a_departed_branch(async_session, client):
     """The plan is trimmed with the facts, or the network reads a miss it never made.
 
     Facts after the handover stop counting; a plan left standing for the same month would
@@ -2537,21 +2447,14 @@ async def test_reporting_end_drops_the_plan_of_a_departed_branch(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        august = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-08-01', 'end_date': '2025-08-31'},
-        )
-        september = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-09-01', 'end_date': '2025-09-30'},
-        )
-    app.dependency_overrides.clear()
+    august = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-08-01', 'end_date': '2025-08-31'},
+    )
+    september = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-09-01', 'end_date': '2025-09-30'},
+    )
 
     def groups(response):
         return {g['title'] for g in response.json()['data']['groups']}
@@ -3131,10 +3034,7 @@ async def test_year_over_year_uses_configured_branch_scope_when_access_is_unrest
 
 
 @pytest.mark.asyncio
-async def test_dashboard_year_over_year_keeps_partial_multi_company_year(
-    async_session,
-    monkeypatch,
-):
+async def test_dashboard_year_over_year_keeps_partial_multi_company_year(async_session, monkeypatch, client):
     monkeypatch.setattr(
         dashboard_reports,
         '_report_now',
@@ -3228,21 +3128,14 @@ async def test_dashboard_year_over_year_keeps_partial_multi_company_year(
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'year_over_year',
-                'start_date': '2024-01-01',
-                'end_date': '2024-12-31',
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'year_over_year',
+            'start_date': '2024-01-01',
+            'end_date': '2024-12-31',
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -4239,54 +4132,47 @@ async def test_year_over_year_nonfactual_visits_do_not_advance_latest_year(
 
 
 @pytest.mark.asyncio
-async def test_dashboard_report_data_validates_request(async_session):
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bad_granularity = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'financial_overview',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'granularity': 'quarter',
-            },
-        )
-        bad_report = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'missing', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        bad_compare = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'financial_overview',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'compare_start_date': '2024-12-01',
-            },
-        )
-        bad_company = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'financial_overview',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 999,
-            },
-        )
-        bad_staff = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'financial_overview',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'staff_id': 999,
-            },
-        )
-    app.dependency_overrides.clear()
+async def test_dashboard_report_data_validates_request(client):
+    bad_granularity = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'financial_overview',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'granularity': 'quarter',
+        },
+    )
+    bad_report = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'missing', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    bad_compare = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'financial_overview',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'compare_start_date': '2024-12-01',
+        },
+    )
+    bad_company = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'financial_overview',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 999,
+        },
+    )
+    bad_staff = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'financial_overview',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'staff_id': 999,
+        },
+    )
 
     assert bad_granularity.status_code == 400
     assert bad_report.status_code == 400
@@ -4296,7 +4182,7 @@ async def test_dashboard_report_data_validates_request(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_report_data_partial_sources(async_session):
+async def test_dashboard_report_data_partial_sources(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', company_id=1))
@@ -4311,17 +4197,10 @@ async def test_dashboard_report_data_partial_sources(async_session):
     ))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        partial = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'nps_dashboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    partial = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'nps_dashboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert partial.status_code == 200
     partial_data = partial.json()['data']
@@ -4332,22 +4211,15 @@ async def test_dashboard_report_data_partial_sources(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_staff_leaderboard_report_returns_top_tables(async_session):
+async def test_dashboard_staff_leaderboard_report_returns_top_tables(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -4375,7 +4247,7 @@ async def test_dashboard_staff_leaderboard_report_returns_top_tables(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_dashboard_staff_efficiency_revenue_uses_paid_service_rows(async_session):
+async def test_dashboard_staff_efficiency_revenue_uses_paid_service_rows(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add_all([
@@ -4425,17 +4297,10 @@ async def test_dashboard_staff_efficiency_revenue_uses_paid_service_rows(async_s
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'staff_efficiency', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'staff_efficiency', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -4475,7 +4340,7 @@ async def test_dashboard_staff_efficiency_revenue_uses_paid_service_rows(async_s
 
 
 @pytest.mark.asyncio
-async def test_goods_report_revenue_matches_paid_overview_component(async_session):
+async def test_goods_report_revenue_matches_paid_overview_component(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -4520,23 +4385,16 @@ async def test_goods_report_revenue_matches_paid_overview_component(async_sessio
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={
-                'report_id': 'goods_dynamics',
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 1,
-                'granularity': 'month',
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={
+            'report_id': 'goods_dynamics',
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 1,
+            'granularity': 'month',
+        },
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -4680,7 +4538,6 @@ async def test_dashboard_staff_leaderboard_report_returns_retryable_503_on_total
 
         monkeypatch.setattr(reports_team, 'fetch_plan_fact', defect)
         crashed = await client.get('/dashboard/reports/data', params=params)
-    app.dependency_overrides.clear()
 
     assert crashed.status_code == 500
     assert r.status_code == 503
@@ -4693,7 +4550,7 @@ async def test_dashboard_staff_leaderboard_report_returns_retryable_503_on_total
 
 
 @pytest.mark.asyncio
-async def test_dashboard_staff_leaderboard_returns_partial_with_null_optional_sums(async_session, monkeypatch):
+async def test_dashboard_staff_leaderboard_returns_partial_with_null_optional_sums(async_session, monkeypatch, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(portal_account_id=1, id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1, fired=0))
@@ -4718,17 +4575,10 @@ async def test_dashboard_staff_leaderboard_returns_partial_with_null_optional_su
 
     monkeypatch.setattr(dashboard_service, '_extra_service_revenue_by_staff', unavailable)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -4743,7 +4593,11 @@ async def test_dashboard_staff_leaderboard_returns_partial_with_null_optional_su
 
 
 @pytest.mark.asyncio
-async def test_staff_leaderboard_applies_component_money_permissions_without_raw_leaks(async_session, monkeypatch):
+async def test_staff_leaderboard_applies_component_money_permissions_without_raw_leaks(
+    async_session,
+    monkeypatch,
+    client,
+):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     await async_session.commit()
@@ -4789,9 +4643,6 @@ async def test_staff_leaderboard_applies_component_money_permissions_without_raw
             }
         }
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=10,
@@ -4802,15 +4653,11 @@ async def test_staff_leaderboard_applies_component_money_permissions_without_raw
         )
 
     monkeypatch.setattr(reports_team, 'fetch_plan_fact', fake_plan_fact)
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -4995,40 +4842,33 @@ async def test_plan_fact_staff_query_count_does_not_grow_with_staff_count(async_
 
 
 @pytest.mark.asyncio
-async def test_dashboard_bundle_requires_api_key(async_session, monkeypatch):
+async def test_dashboard_bundle_requires_api_key(monkeypatch, client):
     monkeypatch.setattr(auth_deps, 'API_KEY', 'k')
 
-    async def override_db():
-        yield async_session
+    r = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    assert r.status_code == 401
+    r2 = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'X-API-Key': 'k'},
+    )
+    assert r2.status_code == 200
+    body = r2.json()
+    assert body['success'] is True
+    assert 'summary' in body['data']
+    assert 'revenue_daily' in body['data']
+    assert 'top_services' in body['data']
+    assert 'extra_services' in body['data']
+    assert 'plan_fact' not in body['data']
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        assert r.status_code == 401
-        r2 = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'X-API-Key': 'k'},
-        )
-        assert r2.status_code == 200
-        body = r2.json()
-        assert body['success'] is True
-        assert 'summary' in body['data']
-        assert 'revenue_daily' in body['data']
-        assert 'top_services' in body['data']
-        assert 'extra_services' in body['data']
-        assert 'plan_fact' not in body['data']
-
-    app.dependency_overrides.clear()
     monkeypatch.setattr(auth_deps, 'API_KEY', '')
 
 
 @pytest.mark.asyncio
-async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_session, monkeypatch):
+async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_session, monkeypatch, client):
     """A visit that starts after the request began is in no block, even when the clock has moved on by then."""
     day = date(2026, 8, 10)
     ticks = []
@@ -5068,17 +4908,10 @@ async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_sess
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': day.isoformat(), 'end_date': day.isoformat()},
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': day.isoformat(), 'end_date': day.isoformat()},
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -5090,7 +4923,7 @@ async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_sess
 
 
 @pytest.mark.asyncio
-async def test_platform_admin_dashboard_bundle_requires_selected_tenant(async_session, monkeypatch):
+async def test_platform_admin_dashboard_bundle_requires_selected_tenant(async_session, monkeypatch, client):
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     async_session.add(Group(id=1, title='Group'))
     async_session.add(Company(id=1, title='Tenant A Branch', group_id=1))
@@ -5114,26 +4947,19 @@ async def test_platform_admin_dashboard_bundle_requires_selected_tenant(async_se
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     token = await issue_access_token(async_session, 900, 'platform_admin')
     headers = {'Authorization': f'Bearer {token}'}
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        missing_tenant = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2026-06-01', 'end_date': '2026-06-21'},
-            headers=headers,
-        )
-        selected_tenant = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2026-06-01', 'end_date': '2026-06-21'},
-            headers={**headers, 'X-Portal-Account-Id': '2'},
-        )
+    missing_tenant = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2026-06-01', 'end_date': '2026-06-21'},
+        headers=headers,
+    )
+    selected_tenant = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2026-06-01', 'end_date': '2026-06-21'},
+        headers={**headers, 'X-Portal-Account-Id': '2'},
+    )
 
-    app.dependency_overrides.clear()
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
 
     assert missing_tenant.status_code == 403
@@ -5153,7 +4979,7 @@ async def test_platform_admin_dashboard_bundle_requires_selected_tenant(async_se
     ],
 )
 @pytest.mark.asyncio
-async def test_dashboard_widgets_reject_foreign_staff_scope(async_session, monkeypatch, path):
+async def test_dashboard_widgets_reject_foreign_staff_scope(async_session, monkeypatch, path, client):
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     async_session.add(Group(id=1, title='Group'))
     async_session.add_all([
@@ -5176,9 +5002,6 @@ async def test_dashboard_widgets_reject_foreign_staff_scope(async_session, monke
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     token = await issue_access_token(async_session, 910, 'owner')
     headers = {'Authorization': f'Bearer {token}'}
     params = {
@@ -5187,12 +5010,8 @@ async def test_dashboard_widgets_reject_foreign_staff_scope(async_session, monke
         'company_id': 1,
         'staff_id': 20,
     }
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(path, params=params, headers=headers)
+    response = await client.get(path, params=params, headers=headers)
 
-    app.dependency_overrides.clear()
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
 
     assert response.status_code == 400
@@ -5200,7 +5019,7 @@ async def test_dashboard_widgets_reject_foreign_staff_scope(async_session, monke
 
 
 @pytest.mark.asyncio
-async def test_linked_viewer_dashboard_metrics_are_staff_scoped(async_session, monkeypatch):
+async def test_linked_viewer_dashboard_metrics_are_staff_scoped(async_session, monkeypatch, client):
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     async_session.add(Group(id=1, title='Group'))
     async_session.add(Company(id=1, title='Branch', group_id=1))
@@ -5302,88 +5121,81 @@ async def test_linked_viewer_dashboard_metrics_are_staff_scoped(async_session, m
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     viewer_token = await issue_access_token(async_session, 100, 'barber')
     manager_token = await issue_access_token(async_session, 101, 'manager')
     owner_token = await issue_access_token(async_session, 102, 'owner')
     branch_admin_token = await issue_access_token(async_session, 103, 'branch_admin')
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        viewer_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {viewer_token}'},
-        )
-        forbidden_other_staff = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 2},
-            headers={'Authorization': f'Bearer {viewer_token}'},
-        )
-        manager_other_staff = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 2},
-            headers={'Authorization': f'Bearer {manager_token}'},
-        )
-        manager_bundle = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {manager_token}'},
-        )
-        manager_plan_settings = await client.get(
-            '/dashboard/plan/settings',
-            params={'month': '2025-01'},
-            headers={'Authorization': f'Bearer {manager_token}'},
-        )
-        manager_services = await client.get(
-            '/dashboard/services',
-            params={'company_id': 1},
-            headers={'Authorization': f'Bearer {manager_token}'},
-        )
-        manager_service_batch = await client.patch(
-            '/dashboard/services',
-            json={'row_changes': []},
-            headers={'Authorization': f'Bearer {manager_token}'},
-        )
-        manager_review_facts = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-01-15'},
-            headers={'Authorization': f'Bearer {manager_token}'},
-        )
-        owner_bundle = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {owner_token}'},
-        )
-        branch_admin_bundle = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {branch_admin_token}'},
-        )
-        branch_admin_finance_report = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'financial_overview', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {branch_admin_token}'},
-        )
-        branch_admin_operations_report = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'bookings_dynamics', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {branch_admin_token}'},
-        )
-        branch_admin_plan_settings = await client.get(
-            '/dashboard/plan/settings',
-            params={'month': '2025-01'},
-            headers={'Authorization': f'Bearer {branch_admin_token}'},
-        )
-        branch_admin_plan_fact = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers={'Authorization': f'Bearer {branch_admin_token}'},
-        )
+    viewer_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {viewer_token}'},
+    )
+    forbidden_other_staff = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 2},
+        headers={'Authorization': f'Bearer {viewer_token}'},
+    )
+    manager_other_staff = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 2},
+        headers={'Authorization': f'Bearer {manager_token}'},
+    )
+    manager_bundle = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {manager_token}'},
+    )
+    manager_plan_settings = await client.get(
+        '/dashboard/plan/settings',
+        params={'month': '2025-01'},
+        headers={'Authorization': f'Bearer {manager_token}'},
+    )
+    manager_services = await client.get(
+        '/dashboard/services',
+        params={'company_id': 1},
+        headers={'Authorization': f'Bearer {manager_token}'},
+    )
+    manager_service_batch = await client.patch(
+        '/dashboard/services',
+        json={'row_changes': []},
+        headers={'Authorization': f'Bearer {manager_token}'},
+    )
+    manager_review_facts = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-01-15'},
+        headers={'Authorization': f'Bearer {manager_token}'},
+    )
+    owner_bundle = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {owner_token}'},
+    )
+    branch_admin_bundle = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {branch_admin_token}'},
+    )
+    branch_admin_finance_report = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'financial_overview', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {branch_admin_token}'},
+    )
+    branch_admin_operations_report = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'bookings_dynamics', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {branch_admin_token}'},
+    )
+    branch_admin_plan_settings = await client.get(
+        '/dashboard/plan/settings',
+        params={'month': '2025-01'},
+        headers={'Authorization': f'Bearer {branch_admin_token}'},
+    )
+    branch_admin_plan_fact = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers={'Authorization': f'Bearer {branch_admin_token}'},
+    )
 
-    app.dependency_overrides.clear()
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
 
     assert viewer_summary.status_code == 200
@@ -5430,7 +5242,7 @@ async def test_linked_viewer_dashboard_metrics_are_staff_scoped(async_session, m
 
 
 @pytest.mark.asyncio
-async def test_metric_visibility_config_controls_money_metrics(async_session, monkeypatch):
+async def test_metric_visibility_config_controls_money_metrics(async_session, monkeypatch, client):
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     async_session.add(Group(id=1, title='Group'))
     async_session.add(Company(id=1, title='Branch', group_id=1))
@@ -5474,9 +5286,6 @@ async def test_metric_visibility_config_controls_money_metrics(async_session, mo
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     owner_headers = {'Authorization': f'Bearer {await issue_access_token(async_session, 200, "owner")}'}
     manager_headers = {'Authorization': f'Bearer {await issue_access_token(async_session, 201, "manager")}'}
     summary_params = {'start_date': '2025-01-01', 'end_date': '2025-01-31'}
@@ -5510,48 +5319,44 @@ async def test_metric_visibility_config_controls_money_metrics(async_session, mo
             }
         }
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        manager_default = await get_summary(client, params=summary_params, headers=manager_headers)
-        manager_plan_fact = await client.get(
-            '/dashboard/widget/plan_fact', params=summary_params, headers=manager_headers
-        )
-        config = await client.get('/dashboard/metric-visibility', headers=owner_headers)
-        manager_put_forbidden = await client.put(
-            '/dashboard/metric-visibility',
-            json={'role': 'manager', 'visible_codes': ['revenue']},
-            headers=manager_headers,
-        )
-        bad_code = await client.put(
-            '/dashboard/metric-visibility',
-            json={'role': 'manager', 'visible_codes': ['nonsense']},
-            headers=owner_headers,
-        )
-        bad_role = await client.put(
-            '/dashboard/metric-visibility',
-            json={'role': 'owner', 'visible_codes': ['revenue']},
-            headers=owner_headers,
-        )
-        granted = await client.put(
-            '/dashboard/metric-visibility',
-            json={'role': 'manager', 'visible_codes': ['avg_check']},
-            headers=owner_headers,
-        )
-        manager_after = await get_summary(client, params=summary_params, headers=manager_headers)
-        hide_all = await client.put(
-            '/dashboard/metric-visibility',
-            json={'role': 'manager', 'visible_codes': []},
-            headers=owner_headers,
-        )
-        monkeypatch.setattr(reports_team, 'fetch_plan_fact', fake_plan_fact_all_hidden)
-        leaderboard_all_hidden = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-            headers=manager_headers,
-        )
+    manager_default = await get_summary(client, params=summary_params, headers=manager_headers)
+    manager_plan_fact = await client.get(
+        '/dashboard/widget/plan_fact', params=summary_params, headers=manager_headers
+    )
+    config = await client.get('/dashboard/metric-visibility', headers=owner_headers)
+    manager_put_forbidden = await client.put(
+        '/dashboard/metric-visibility',
+        json={'role': 'manager', 'visible_codes': ['revenue']},
+        headers=manager_headers,
+    )
+    bad_code = await client.put(
+        '/dashboard/metric-visibility',
+        json={'role': 'manager', 'visible_codes': ['nonsense']},
+        headers=owner_headers,
+    )
+    bad_role = await client.put(
+        '/dashboard/metric-visibility',
+        json={'role': 'owner', 'visible_codes': ['revenue']},
+        headers=owner_headers,
+    )
+    granted = await client.put(
+        '/dashboard/metric-visibility',
+        json={'role': 'manager', 'visible_codes': ['avg_check']},
+        headers=owner_headers,
+    )
+    manager_after = await get_summary(client, params=summary_params, headers=manager_headers)
+    hide_all = await client.put(
+        '/dashboard/metric-visibility',
+        json={'role': 'manager', 'visible_codes': []},
+        headers=owner_headers,
+    )
+    monkeypatch.setattr(reports_team, 'fetch_plan_fact', fake_plan_fact_all_hidden)
+    leaderboard_all_hidden = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+        headers=manager_headers,
+    )
 
-    app.dependency_overrides.clear()
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
 
     # Default: a manager sees the average check but not the branch revenue.
@@ -5630,7 +5435,7 @@ async def test_metric_visibility_config_controls_money_metrics(async_session, mo
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_matches_financial_transactions_by_external_record_id(async_session):
+async def test_dashboard_summary_matches_financial_transactions_by_external_record_id(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
         Company(id=1, title='Salon 1', group_id=1),
@@ -5670,24 +5475,17 @@ async def test_dashboard_summary_matches_financial_transactions_by_external_reco
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    response = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert response.status_code == 200
     assert response.json()['data']['revenue']['total'] == 1000.0
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_revenue_and_change(async_session):
+async def test_dashboard_summary_revenue_and_change(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -5764,17 +5562,10 @@ async def test_dashboard_summary_revenue_and_change(async_session):
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -5788,7 +5579,7 @@ async def test_dashboard_summary_revenue_and_change(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_split_revenue_and_average_checks(async_session):
+async def test_dashboard_summary_split_revenue_and_average_checks(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(portal_account_id=1, id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -5945,17 +5736,10 @@ async def test_dashboard_summary_split_revenue_and_average_checks(async_session)
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -5988,7 +5772,7 @@ async def test_dashboard_summary_split_revenue_and_average_checks(async_session)
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_counts_new_and_repeat_clients(async_session):
+async def test_dashboard_summary_counts_new_and_repeat_clients(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -6006,17 +5790,10 @@ async def test_dashboard_summary_counts_new_and_repeat_clients(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    response = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert response.status_code == 200
     visit_metrics = response.json()['data']['visit_metrics']
@@ -6028,7 +5805,7 @@ async def test_dashboard_summary_counts_new_and_repeat_clients(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_staff_filter_counts_new_clients_by_business_scope(async_session):
+async def test_dashboard_summary_staff_filter_counts_new_clients_by_business_scope(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add_all([
@@ -6047,21 +5824,14 @@ async def test_dashboard_summary_staff_filter_counts_new_clients_by_business_sco
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await get_summary(
-            client,
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'staff_id': '1',
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await get_summary(
+        client,
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'staff_id': '1',
+        },
+    )
 
     assert response.status_code == 200
     visit_metrics = response.json()['data']['visit_metrics']
@@ -6071,7 +5841,7 @@ async def test_dashboard_summary_staff_filter_counts_new_clients_by_business_sco
 
 
 @pytest.mark.asyncio
-async def test_dashboard_summary_client_visit_frequency_respects_branch_and_date_filters(async_session):
+async def test_dashboard_summary_client_visit_frequency_respects_branch_and_date_filters(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
         Company(id=1, title='Salon 1', group_id=1),
@@ -6103,29 +5873,22 @@ async def test_dashboard_summary_client_visit_frequency_respects_branch_and_date
     async_session.add_all(appointments)
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        company_1_response = await get_summary(
-            client,
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 1,
-            },
-        )
-        company_2_response = await get_summary(
-            client,
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 2,
-            },
-        )
-    app.dependency_overrides.clear()
+    company_1_response = await get_summary(
+        client,
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 1,
+        },
+    )
+    company_2_response = await get_summary(
+        client,
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 2,
+        },
+    )
 
     assert company_1_response.status_code == 200
     company_1_frequency = company_1_response.json()['data']['visit_metrics']['client_visit_frequency']
@@ -6247,7 +6010,7 @@ async def test_dashboard_summary_compares_month_to_date_with_the_same_dates_a_mo
 
 
 @pytest.mark.asyncio
-async def test_new_vs_returning_report_uses_the_same_baseline_as_the_overview_card(async_session):
+async def test_new_vs_returning_report_uses_the_same_baseline_as_the_overview_card(async_session, client):
     """The Overview's new/repeat cards link here, so both must measure the same way."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -6266,19 +6029,12 @@ async def test_new_vs_returning_report_uses_the_same_baseline_as_the_overview_ca
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     period = {'start_date': '2026-08-31', 'end_date': '2026-09-05', 'period_preset': 'week'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        overview = await get_summary(client, params=period)
-        report = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'new_vs_returning_cross', 'granularity': 'month', **period},
-        )
-    app.dependency_overrides.clear()
+    overview = await get_summary(client, params=period)
+    report = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'new_vs_returning_cross', 'granularity': 'month', **period},
+    )
 
     assert overview.status_code == 200
     assert report.status_code == 200
@@ -6292,7 +6048,7 @@ async def test_new_vs_returning_report_uses_the_same_baseline_as_the_overview_ca
 
 
 @pytest.mark.asyncio
-async def test_overview_and_clients_report_bucket_visits_the_same_way(async_session):
+async def test_overview_and_clients_report_bucket_visits_the_same_way(async_session, client):
     """AGENTS.md makes this a both-paths rule: two implementations, one answer."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -6321,19 +6077,12 @@ async def test_overview_and_clients_report_bucket_visits_the_same_way(async_sess
     async_session.add_all(appointments)
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     window = {'start_date': '2026-03-01', 'end_date': '2026-03-31'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        overview = await get_summary(client, params=window)
-        report = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'top_clients_pareto', 'granularity': 'month', **window},
-        )
-    app.dependency_overrides.clear()
+    overview = await get_summary(client, params=window)
+    report = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'top_clients_pareto', 'granularity': 'month', **window},
+    )
 
     assert overview.status_code == 200
     assert report.status_code == 200
@@ -6347,29 +6096,22 @@ async def test_overview_and_clients_report_bucket_visits_the_same_way(async_sess
 
 
 @pytest.mark.asyncio
-async def test_bundle_and_summary_read_the_period_preset_the_same_way(async_session):
+async def test_bundle_and_summary_read_the_period_preset_the_same_way(async_session, client):
     """The bundle is what the Overview actually calls, and an empty preset means absent."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     await async_session.flush()
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     window = {'start_date': '2026-09-01', 'end_date': '2026-09-05'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bundle = await client.get('/dashboard/bundle', params={**window, 'period_preset': 'month'})
-        summary = await get_summary(
-            client, params={**window, 'period_preset': 'month'}
-        )
-        # Query() must stay inside the Annotated, or a bare `period_preset=` 422s the view
-        blank = await get_summary(client, params={**window, 'period_preset': ''})
-        absent = await get_summary(client, params=window)
-        typo = await get_summary(client, params={**window, 'period_preset': 'MONTH'})
-    app.dependency_overrides.clear()
+    bundle = await client.get('/dashboard/bundle', params={**window, 'period_preset': 'month'})
+    summary = await get_summary(
+        client, params={**window, 'period_preset': 'month'}
+    )
+    # Query() must stay inside the Annotated, or a bare `period_preset=` 422s the view
+    blank = await get_summary(client, params={**window, 'period_preset': ''})
+    absent = await get_summary(client, params=window)
+    typo = await get_summary(client, params={**window, 'period_preset': 'MONTH'})
 
     assert bundle.status_code == 200
     assert summary.status_code == 200
@@ -6385,7 +6127,7 @@ async def test_bundle_and_summary_read_the_period_preset_the_same_way(async_sess
 
 
 @pytest.mark.asyncio
-async def test_explicit_compare_window_overrides_the_preset_in_reports(async_session):
+async def test_explicit_compare_window_overrides_the_preset_in_reports(async_session, client):
     """One screen, one metric: the table's delta and the comparison block must agree."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -6403,11 +6145,6 @@ async def test_explicit_compare_window_overrides_the_preset_in_reports(async_ses
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
     params = {
         'report_id': 'new_vs_returning_cross',
         'granularity': 'month',
@@ -6416,14 +6153,12 @@ async def test_explicit_compare_window_overrides_the_preset_in_reports(async_ses
         'period_preset': 'week',
     }
     compare = {'compare_start_date': '2026-08-27', 'compare_end_date': '2026-08-30'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        without_compare = await client.get('/dashboard/reports/data', params=params)
-        with_compare = await client.get('/dashboard/reports/data', params={**params, **compare})
-        plain = await client.get(
-            '/dashboard/reports/data',
-            params={**{k: v for k, v in params.items() if k != 'period_preset'}, **compare},
-        )
-    app.dependency_overrides.clear()
+    without_compare = await client.get('/dashboard/reports/data', params=params)
+    with_compare = await client.get('/dashboard/reports/data', params={**params, **compare})
+    plain = await client.get(
+        '/dashboard/reports/data',
+        params={**{k: v for k, v in params.items() if k != 'period_preset'}, **compare},
+    )
 
     assert without_compare.status_code == 200
     assert with_compare.status_code == 200
@@ -6486,7 +6221,7 @@ async def test_dashboard_summary_client_visit_frequency_counts_branch_history(as
 
 
 @pytest.mark.asyncio
-async def test_average_check_uses_cash_income_and_business_denominator(async_session):
+async def test_average_check_uses_cash_income_and_business_denominator(async_session, client):
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -6564,30 +6299,23 @@ async def test_average_check_uses_cash_income_and_business_denominator(async_ses
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        partial = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    partial = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    async_session.add(
+        SyncSourceState(
+            company_id=1,
+            source='financial_transactions_detail',
+            period_start=date(2025, 1, 1),
+            period_end=date(2025, 1, 31),
         )
-        async_session.add(
-            SyncSourceState(
-                company_id=1,
-                source='financial_transactions_detail',
-                period_start=date(2025, 1, 1),
-                period_end=date(2025, 1, 31),
-            )
-        )
-        await async_session.commit()
-        ready = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    )
+    await async_session.commit()
+    ready = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert partial.status_code == 200
     partial_avg = partial.json()['data']['average_check']
@@ -6607,7 +6335,7 @@ async def test_average_check_uses_cash_income_and_business_denominator(async_ses
 
 
 @pytest.mark.asyncio
-async def test_summary_excludes_placeholder_admin_appointments_from_revenue_and_avg_check(async_session):
+async def test_summary_excludes_placeholder_admin_appointments_from_revenue_and_avg_check(async_session, client):
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -6634,17 +6362,10 @@ async def test_summary_excludes_placeholder_admin_appointments_from_revenue_and_
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bundle_response = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    bundle_response = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert bundle_response.status_code == 200
     summary = bundle_response.json()['data']['summary']
@@ -6715,7 +6436,7 @@ async def test_plan_fact_network_avg_check_uses_completed_appointments_across_br
 
 
 @pytest.mark.asyncio
-async def test_dashboard_top_services_merges_same_service_name_across_branches(async_session):
+async def test_dashboard_top_services_merges_same_service_name_across_branches(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(portal_account_id=1, id=1, title='Salon 1', group_id=1))
     async_session.add(Company(portal_account_id=1, id=2, title='Salon 2', group_id=1))
@@ -6864,17 +6585,10 @@ async def test_dashboard_top_services_merges_same_service_name_across_branches(a
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     rows = r.json()['data']['top_services']
@@ -6902,7 +6616,7 @@ async def test_dashboard_top_services_merges_same_service_name_across_branches(a
 
 
 @pytest.mark.asyncio
-async def test_dashboard_bundle_returns_all_extra_services_without_default_limit(async_session):
+async def test_dashboard_bundle_returns_all_extra_services_without_default_limit(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(portal_account_id=1, id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -6951,24 +6665,17 @@ async def test_dashboard_bundle_returns_all_extra_services_without_default_limit
         )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bundle = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    bundle = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert bundle.status_code == 200
     assert len(bundle.json()['data']['extra_services']) == 55
 
 
 @pytest.mark.asyncio
-async def test_extra_service_labels_are_scoped_to_branch_in_calculations(async_session):
+async def test_extra_service_labels_are_scoped_to_branch_in_calculations(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(portal_account_id=1, id=1, title='Salon 1', group_id=1))
     async_session.add(Company(portal_account_id=1, id=2, title='Salon 2', group_id=1))
@@ -7051,29 +6758,22 @@ async def test_extra_service_labels_are_scoped_to_branch_in_calculations(async_s
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        all_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        branch_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        other_branch_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 2},
-        )
-        extra_services = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    all_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    branch_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    other_branch_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 2},
+    )
+    extra_services = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     all_data = all_summary.json()['data']
     branch_data = branch_summary.json()['data']
@@ -7099,7 +6799,7 @@ async def test_extra_service_labels_are_scoped_to_branch_in_calculations(async_s
 
 
 @pytest.mark.asyncio
-async def test_dashboard_branches_respects_portal_allowlist(async_session):
+async def test_dashboard_branches_respects_portal_allowlist(async_session, client):
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='A', group_id=1))
     async_session.add(Company(id=2, title='B', group_id=1))
@@ -7107,14 +6807,7 @@ async def test_dashboard_branches_respects_portal_allowlist(async_session):
     async_session.add(PortalBranch(portal_account_id=1, company_id=2))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get('/dashboard/branches')
-    app.dependency_overrides.clear()
+    r = await client.get('/dashboard/branches')
 
     assert r.status_code == 200
     rows = r.json()['data']
@@ -7123,7 +6816,7 @@ async def test_dashboard_branches_respects_portal_allowlist(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_branch_scope_applies_to_plan_settings_write(async_session, monkeypatch):
+async def test_dashboard_branch_scope_applies_to_plan_settings_write(async_session, monkeypatch, client):
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     now = datetime(2025, 1, 1, 0, 0, 0)
     async_session.add(Group(id=1, title='G'))
@@ -7146,40 +6839,33 @@ async def test_dashboard_branch_scope_applies_to_plan_settings_write(async_sessi
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     token = await issue_access_token(async_session, 700, 'owner')
     headers = {'Authorization': f'Bearer {token}'}
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        branches = await client.get('/dashboard/branches', headers=headers)
-        allowed_save = await client.post(
-            '/dashboard/plan/settings',
-            headers=headers,
-            json={'month': '2025-05', 'branches': [{'company_id': 1, 'cosmo_pct': 10}], 'staff': []},
-        )
-        forbidden_save = await client.post(
-            '/dashboard/plan/settings',
-            headers=headers,
-            json={'month': '2025-05', 'branches': [{'company_id': 2, 'cosmo_pct': 10}], 'staff': []},
-        )
-        forbidden_staff_save = await client.post(
-            '/dashboard/plan/settings',
-            headers=headers,
-            json={
-                'month': '2025-05',
-                'branches': [{'company_id': 1, 'cosmo_pct': 10}],
-                'staff': [{
-                    'company_id': 2,
-                    'staff_id': 200,
-                    'staff_category': 'administrator',
-                    'extra_services_qty': 5,
-                }],
-            },
-        )
-    app.dependency_overrides.clear()
+    branches = await client.get('/dashboard/branches', headers=headers)
+    allowed_save = await client.post(
+        '/dashboard/plan/settings',
+        headers=headers,
+        json={'month': '2025-05', 'branches': [{'company_id': 1, 'cosmo_pct': 10}], 'staff': []},
+    )
+    forbidden_save = await client.post(
+        '/dashboard/plan/settings',
+        headers=headers,
+        json={'month': '2025-05', 'branches': [{'company_id': 2, 'cosmo_pct': 10}], 'staff': []},
+    )
+    forbidden_staff_save = await client.post(
+        '/dashboard/plan/settings',
+        headers=headers,
+        json={
+            'month': '2025-05',
+            'branches': [{'company_id': 1, 'cosmo_pct': 10}],
+            'staff': [{
+                'company_id': 2,
+                'staff_id': 200,
+                'staff_category': 'administrator',
+                'extra_services_qty': 5,
+            }],
+        },
+    )
 
     assert branches.status_code == 200
     assert [row['id'] for row in branches.json()['data']] == [1]
@@ -7225,7 +6911,6 @@ async def test_plan_settings_save_rejects_foreign_company_when_branch_company_id
             '/dashboard/plan/settings',
             json={'month': '2025-05', 'branches': [{'company_id': 1, 'cosmo_pct': 10}], 'staff': []},
         )
-    app.dependency_overrides.clear()
 
     assert response.status_code == 500
     written = await async_session.scalar(
@@ -7261,7 +6946,6 @@ async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids
                 'items': [{'company_id': 1, 'staff_id': 2, 'value': 7}],
             },
         )
-    app.dependency_overrides.clear()
 
     assert response.status_code == 500
     written = await async_session.scalar(
@@ -7271,7 +6955,7 @@ async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids
 
 
 @pytest.mark.asyncio
-async def test_dashboard_staff_filter_excludes_waitlist_and_fired_staff(async_session):
+async def test_dashboard_staff_filter_excludes_waitlist_and_fired_staff(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon 1', group_id=1))
     async_session.add(Company(id=2, title='Salon 2', group_id=1))
@@ -7282,15 +6966,8 @@ async def test_dashboard_staff_filter_excludes_waitlist_and_fired_staff(async_se
     async_session.add(Staff(id=50, name='Администратор Branch A', position='Администратор', company_id=2, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        all_staff = await client.get('/dashboard/staff')
-        branch_staff = await client.get('/dashboard/staff', params={'company_id': 1})
-    app.dependency_overrides.clear()
+    all_staff = await client.get('/dashboard/staff')
+    branch_staff = await client.get('/dashboard/staff', params={'company_id': 1})
 
     assert all_staff.status_code == 200
     assert [row['name'] for row in all_staff.json()['data']] == ['Active', 'Admin']
@@ -7299,7 +6976,7 @@ async def test_dashboard_staff_filter_excludes_waitlist_and_fired_staff(async_se
 
 
 @pytest.mark.asyncio
-async def test_dashboard_staff_selector_hides_portal_owner_and_manager_mirror_rows(async_session):
+async def test_dashboard_staff_selector_hides_portal_owner_and_manager_mirror_rows(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon 1', group_id=1))
     async_session.add_all([
@@ -7314,14 +6991,7 @@ async def test_dashboard_staff_selector_hides_portal_owner_and_manager_mirror_ro
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get('/dashboard/staff')
-    app.dependency_overrides.clear()
+    response = await client.get('/dashboard/staff')
 
     assert response.status_code == 200
     assert sorted(row['id'] for row in response.json()['data']) == [10, 15, 16, 17]
@@ -7330,7 +7000,7 @@ async def test_dashboard_staff_selector_hides_portal_owner_and_manager_mirror_ro
 
 
 @pytest.mark.asyncio
-async def test_dashboard_bundle_filters_by_staff(async_session):
+async def test_dashboard_bundle_filters_by_staff(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master 1', position='Барбер', company_id=1))
@@ -7464,37 +7134,30 @@ async def test_dashboard_bundle_filters_by_staff(async_session):
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'staff_id': 1,
-            },
-        )
-        branch_response = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 1,
-            },
-        )
-        second_staff_response = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'staff_id': 2,
-            },
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'staff_id': 1,
+        },
+    )
+    branch_response = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 1,
+        },
+    )
+    second_staff_response = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'staff_id': 2,
+        },
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -7622,7 +7285,7 @@ async def test_goods_revenue_uses_stock_operation_seller_not_appointment_master(
 
 
 @pytest.mark.asyncio
-async def test_dashboard_plan_fact_uses_plan_and_fact_formulas(async_session):
+async def test_dashboard_plan_fact_uses_plan_and_fact_formulas(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -7793,37 +7456,30 @@ async def test_dashboard_plan_fact_uses_plan_and_fact_formulas(async_session):
         )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        r_staff = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        r_selected_staff = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 1},
-        )
-        r_selected_staff_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 1},
-        )
-        r_partial = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-15', 'end_date': '2025-01-20'},
-        )
-        r_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    r_staff = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    r_selected_staff = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 1},
+    )
+    r_selected_staff_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 1},
+    )
+    r_partial = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-15', 'end_date': '2025-01-20'},
+    )
+    r_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -7963,7 +7619,7 @@ async def test_plan_fact_counts_the_groups_of_the_pairs_whatever_the_titles_say(
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_returns_staff_leaderboards_and_goods_kpis_by_scope(async_session):
+async def test_plan_fact_returns_staff_leaderboards_and_goods_kpis_by_scope(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon 1', group_id=1, portal_account_id=1))
     async_session.add(Company(id=2, title='Salon 2', group_id=1, portal_account_id=1))
@@ -8115,25 +7771,18 @@ async def test_plan_fact_returns_staff_leaderboards_and_goods_kpis_by_scope(asyn
             )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        network_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        branch_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        report_response = await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    network_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    branch_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    report_response = await client.get(
+        '/dashboard/reports/data',
+        params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert network_response.status_code == 200
     network_data = network_response.json()['data']
@@ -8201,7 +7850,7 @@ async def test_plan_fact_returns_staff_leaderboards_and_goods_kpis_by_scope(asyn
 
 
 @pytest.mark.asyncio
-async def test_dashboard_plan_fact_lists_staff_plans_for_each_branch(async_session):
+async def test_dashboard_plan_fact_lists_staff_plans_for_each_branch(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon 1', group_id=1))
     async_session.add(Company(id=2, title='Salon 2', group_id=1))
@@ -8233,25 +7882,18 @@ async def test_dashboard_plan_fact_lists_staff_plans_for_each_branch(async_sessi
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        r_company1 = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        r_company2 = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 2},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    r_company1 = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    r_company2 = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 2},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -8271,7 +7913,7 @@ async def test_dashboard_plan_fact_lists_staff_plans_for_each_branch(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_feed_plan_fact_for_administrators(async_session):
+async def test_manual_review_facts_feed_plan_fact_for_administrators(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1, fired=0))
@@ -8299,41 +7941,34 @@ async def test_manual_review_facts_feed_plan_fact_for_administrators(async_sessi
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        save_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-10',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 7}],
-            },
-        )
-        editor_response = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-01-10', 'company_id': 1},
-        )
-        plan_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        network_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        mid_month_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-10', 'end_date': '2025-01-10', 'company_id': 1},
-        )
-        other_days_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-11', 'end_date': '2025-01-11', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    save_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-10',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 7}],
+        },
+    )
+    editor_response = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-01-10', 'company_id': 1},
+    )
+    plan_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    network_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    mid_month_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-10', 'end_date': '2025-01-10', 'company_id': 1},
+    )
+    other_days_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-11', 'end_date': '2025-01-11', 'company_id': 1},
+    )
 
     assert save_response.status_code == 200
     assert editor_response.status_code == 200
@@ -8386,7 +8021,7 @@ async def test_manual_review_facts_feed_plan_fact_for_administrators(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_facts_add_to_calculated_opz(async_session):
+async def test_manual_opz_facts_add_to_calculated_opz(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add_all([
@@ -8440,53 +8075,46 @@ async def test_manual_opz_facts_add_to_calculated_opz(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        baseline_plan = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        baseline_editor = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-10', 'company_id': 1},
-        )
-        save_response = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-10',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 3}],
-            },
-        )
-        editor_response = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-10', 'company_id': 1},
-        )
-        plan_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        network_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        summary_response = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        after_day_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-11', 'end_date': '2025-01-13', 'company_id': 1},
-        )
-        after_day_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-11', 'end_date': '2025-01-13', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    baseline_plan = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    baseline_editor = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-10', 'company_id': 1},
+    )
+    save_response = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-10',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 3}],
+        },
+    )
+    editor_response = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-10', 'company_id': 1},
+    )
+    plan_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    network_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    summary_response = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    after_day_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-11', 'end_date': '2025-01-13', 'company_id': 1},
+    )
+    after_day_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-11', 'end_date': '2025-01-13', 'company_id': 1},
+    )
 
     # Without a manual value the editor and Plan/fact show the calculated OPZ alone. The manual
     # cell comes back empty, not zero — nothing entered is not a value.
@@ -8564,7 +8192,7 @@ async def test_manual_opz_facts_add_to_calculated_opz(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_facts_cleared_value_restores_calculated_fact(async_session):
+async def test_manual_opz_facts_cleared_value_restores_calculated_fact(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add_all([
@@ -8605,44 +8233,37 @@ async def test_manual_opz_facts_cleared_value_restores_calculated_fact(async_ses
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        negative_response = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-10',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}],
-            },
-        )
-        invalid_day_response = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01', 'company_id': 1},
-        )
-        # A non-finite number passes `value < 0`, so it needs its own guard to stay a 400.
-        not_a_number_response = await client.post(
-            '/dashboard/plan/opz_fact',
-            content='{"day": "2025-01-10", "company_id": 1, "items": '
-                    '[{"company_id": 1, "staff_id": 2, "value": NaN}]}',
-            headers={'Content-Type': 'application/json'},
-        )
-        cleared_response = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-10',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': None, 'previous_value': 5}],
-            },
-        )
-        summary_response = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    negative_response = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-10',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}],
+        },
+    )
+    invalid_day_response = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01', 'company_id': 1},
+    )
+    # A non-finite number passes `value < 0`, so it needs its own guard to stay a 400.
+    not_a_number_response = await client.post(
+        '/dashboard/plan/opz_fact',
+        content='{"day": "2025-01-10", "company_id": 1, "items": '
+                '[{"company_id": 1, "staff_id": 2, "value": NaN}]}',
+        headers={'Content-Type': 'application/json'},
+    )
+    cleared_response = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-10',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': None, 'previous_value': 5}],
+        },
+    )
+    summary_response = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert negative_response.status_code == 400
     assert invalid_day_response.status_code == 400
@@ -8699,7 +8320,7 @@ async def test_manual_opz_facts_reach_year_facts(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_editor_column_matches_plan_fact_admin_row(async_session):
+async def test_manual_opz_editor_column_matches_plan_fact_admin_row(async_session, client):
     """The baseline the editor offers must be the number it will be added to.
 
     A fired barber still belongs to the months he worked in, so his events reach the
@@ -8758,24 +8379,17 @@ async def test_manual_opz_editor_column_matches_plan_fact_admin_row(async_sessio
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        editor_by_day = {}
-        plan_by_day = {}
-        for day in ('2025-01-10', '2025-01-11'):
-            editor_by_day[day] = await client.get(
-                '/dashboard/plan/opz_fact',
-                params={'day': day, 'company_id': 1},
-            )
-            plan_by_day[day] = await client.get(
-                '/dashboard/widget/plan_fact',
-                params={'start_date': day, 'end_date': day, 'company_id': 1},
-            )
-    app.dependency_overrides.clear()
+    editor_by_day = {}
+    plan_by_day = {}
+    for day in ('2025-01-10', '2025-01-11'):
+        editor_by_day[day] = await client.get(
+            '/dashboard/plan/opz_fact',
+            params={'day': day, 'company_id': 1},
+        )
+        plan_by_day[day] = await client.get(
+            '/dashboard/widget/plan_fact',
+            params={'start_date': day, 'end_date': day, 'company_id': 1},
+        )
 
     # Day by day: the fired barber's event on the 10th reaches the administrator row like the active
     # barber's on the 11th — and the editor says exactly what Plan/fact says.
@@ -8792,7 +8406,7 @@ async def test_manual_opz_editor_column_matches_plan_fact_admin_row(async_sessio
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_facts_can_filter_by_staff(async_session):
+async def test_manual_opz_facts_can_filter_by_staff(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add_all([
@@ -8810,30 +8424,23 @@ async def test_manual_opz_facts_can_filter_by_staff(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        all_staff = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-10', 'company_id': 1},
-        )
-        single_staff = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-10', 'company_id': 1, 'staff_id': 3},
-        )
-        foreign_staff_save = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-10',
-                'company_id': 1,
-                'staff_id': 3,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
-            },
-        )
-    app.dependency_overrides.clear()
+    all_staff = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-10', 'company_id': 1},
+    )
+    single_staff = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-10', 'company_id': 1, 'staff_id': 3},
+    )
+    foreign_staff_save = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-10',
+            'company_id': 1,
+            'staff_id': 3,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
+        },
+    )
 
     assert {row['staff_id'] for row in all_staff.json()['data']['rows']} == {2, 3}
     filtered = single_staff.json()['data']
@@ -8844,7 +8451,7 @@ async def test_manual_opz_facts_can_filter_by_staff(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_overview_sums_values_across_branches(async_session):
+async def test_manual_opz_overview_sums_values_across_branches(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
         Company(id=1, title='Salon one', group_id=1),
@@ -8871,18 +8478,11 @@ async def test_manual_opz_overview_sums_values_across_branches(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        network = await get_summary(client, params={'start_date': '2025-01-01', 'end_date': '2025-01-31'})
-        one_branch = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    network = await get_summary(client, params={'start_date': '2025-01-01', 'end_date': '2025-01-31'})
+    one_branch = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     # Branch three holds no value and adds nothing; the network is the sum of the branches that do.
     assert network.json()['data']['visit_metrics']['opz_qty'] == 6.0
@@ -8890,7 +8490,7 @@ async def test_manual_opz_overview_sums_values_across_branches(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_ignores_months_when_the_staff_was_not_an_administrator(async_session):
+async def test_manual_opz_ignores_months_when_the_staff_was_not_an_administrator(async_session, client):
     """A stored value only counts for the months the person actually was an administrator."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -8907,17 +8507,10 @@ async def test_manual_opz_ignores_months_when_the_staff_was_not_an_administrator
     ))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        summary_response = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    summary_response = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert summary_response.json()['data']['visit_metrics']['opz_qty'] == 0.0
 
@@ -8981,7 +8574,6 @@ async def test_manual_opz_counts_only_whole_or_running_months(async_session, mon
                 '/dashboard/widget/plan_fact',
                 params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
             )
-        app.dependency_overrides.clear()
         plan_cells = {
             cell['code']: cell
             for cell in plan.json()['data']['parent_group']['metrics']
@@ -9020,7 +8612,7 @@ async def test_manual_opz_counts_only_whole_or_running_months(async_session, mon
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_daily_series_stays_calculated(async_session):
+async def test_manual_opz_daily_series_stays_calculated(async_session, client):
     """The chart under the tile cannot carry a monthly value, so it must not try."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -9062,17 +8654,10 @@ async def test_manual_opz_daily_series_stays_calculated(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bundle_response = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    bundle_response = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     bundle = bundle_response.json()['data']
     assert sum(row['opz_qty'] for row in bundle['revenue_daily']) == 1.0
@@ -9080,7 +8665,7 @@ async def test_manual_opz_daily_series_stays_calculated(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_fact_write_is_scoped_to_the_user_branches(async_session):
+async def test_manual_opz_fact_write_is_scoped_to_the_user_branches(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
         Company(id=1, title='Salon', group_id=1),
@@ -9091,9 +8676,6 @@ async def test_manual_opz_fact_write_is_scoped_to_the_user_branches(async_sessio
         Staff(id=3, name='Other admin', position='Администратор', company_id=2, fired=0),
     ])
     await async_session.commit()
-
-    async def override_db():
-        yield async_session
 
     contexts = {
         'branch_admin': AccessContext.from_user(
@@ -9114,40 +8696,36 @@ async def test_manual_opz_fact_write_is_scoped_to_the_user_branches(async_sessio
     async def override_access():
         return contexts[active['role']]
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        foreign_branch = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 2,
-                'items': [{'company_id': 2, 'staff_id': 3, 'value': 1}],
-            },
-        )
-        active['role'] = 'manager'
-        manager_read = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-15', 'company_id': 1},
-        )
-        manager_write = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
-            },
-        )
-        manager_foreign_branch = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 2,
-                'items': [{'company_id': 2, 'staff_id': 3, 'value': 1}],
-            },
-        )
-    app.dependency_overrides.clear()
+    foreign_branch = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 2,
+            'items': [{'company_id': 2, 'staff_id': 3, 'value': 1}],
+        },
+    )
+    active['role'] = 'manager'
+    manager_read = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-15', 'company_id': 1},
+    )
+    manager_write = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
+        },
+    )
+    manager_foreign_branch = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 2,
+            'items': [{'company_id': 2, 'staff_id': 3, 'value': 1}],
+        },
+    )
 
     # A branch outside the user scope must not be writable through the payload.
     assert foreign_branch.status_code == 403
@@ -9166,7 +8744,7 @@ async def test_manual_opz_fact_write_is_scoped_to_the_user_branches(async_sessio
 
 
 @pytest.mark.asyncio
-async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session):
+async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session, client):
     """A stale login must fail closed, not fall back to the whole branch.
 
     YClients can fire an employee while the portal account stays active; the staff row is then
@@ -9179,9 +8757,6 @@ async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session):
     async_session.add(Staff(id=2, name='Colleague', position='Барбер', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=500,
@@ -9192,15 +8767,11 @@ async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session):
             staff_keys=(),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
     params = {'start_date': '2025-01-01', 'end_date': '2025-01-31'}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        branch_wide = await get_summary(client, params=params)
-        colleague = await get_summary(client, params={**params, 'staff_id': 2})
-        editor = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
-    app.dependency_overrides.clear()
+    branch_wide = await get_summary(client, params=params)
+    colleague = await get_summary(client, params={**params, 'staff_id': 2})
+    editor = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
 
     assert branch_wide.status_code == 403
     assert colleague.status_code == 403
@@ -9209,7 +8780,7 @@ async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_facts_are_self_scoped_for_a_staff_member(async_session):
+async def test_manual_facts_are_self_scoped_for_a_staff_member(async_session, client):
     """A staff member reports for themselves and sees nobody else."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -9218,9 +8789,6 @@ async def test_manual_facts_are_self_scoped_for_a_staff_member(async_session):
         Staff(id=3, name='Colleague', position='Администратор', company_id=1, fired=0),
     ])
     await async_session.commit()
-
-    async def override_db():
-        yield async_session
 
     async def override_access():
         return AccessContext.from_user(
@@ -9232,60 +8800,56 @@ async def test_manual_facts_are_self_scoped_for_a_staff_member(async_session):
             staff_keys=((1, 2),),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        own_rows = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
-        colleague_rows = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-01-15', 'staff_id': 3},
-        )
-        own_write = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 4}],
-            },
-        )
-        colleague_write = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 3, 'value': 9}],
-            },
-        )
-        # The staff filter of the payload is checked too, not only the rows it carries.
-        colleague_filter_write = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'staff_id': 3,
-                'items': [{'company_id': 1, 'staff_id': 3, 'value': 9}],
-            },
-        )
-        # The additional-OPZ editor runs its own enrichment over the same filtered rows.
-        own_opz_rows = await client.get('/dashboard/plan/opz_fact', params={'day': '2025-01-15'})
-        own_opz_write = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 2}],
-            },
-        )
-        colleague_opz_write = await client.post(
-            '/dashboard/plan/opz_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 3, 'value': 2}],
-            },
-        )
-    app.dependency_overrides.clear()
+    own_rows = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
+    colleague_rows = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-01-15', 'staff_id': 3},
+    )
+    own_write = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 4}],
+        },
+    )
+    colleague_write = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 3, 'value': 9}],
+        },
+    )
+    # The staff filter of the payload is checked too, not only the rows it carries.
+    colleague_filter_write = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'staff_id': 3,
+            'items': [{'company_id': 1, 'staff_id': 3, 'value': 9}],
+        },
+    )
+    # The additional-OPZ editor runs its own enrichment over the same filtered rows.
+    own_opz_rows = await client.get('/dashboard/plan/opz_fact', params={'day': '2025-01-15'})
+    own_opz_write = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 2}],
+        },
+    )
+    colleague_opz_write = await client.post(
+        '/dashboard/plan/opz_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 3, 'value': 2}],
+        },
+    )
 
     assert own_rows.status_code == 200
     assert [row['staff_id'] for row in own_rows.json()['data']['rows']] == [2]
@@ -9307,7 +8871,7 @@ async def test_manual_facts_are_self_scoped_for_a_staff_member(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_facts_cover_every_branch_a_staff_member_works_in(async_session):
+async def test_manual_facts_cover_every_branch_a_staff_member_works_in(async_session, client):
     """One staff row per branch, so someone working in two points owns two rows."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
@@ -9320,9 +8884,6 @@ async def test_manual_facts_cover_every_branch_a_staff_member_works_in(async_ses
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=2,
@@ -9333,12 +8894,8 @@ async def test_manual_facts_cover_every_branch_a_staff_member_works_in(async_ses
             staff_keys=((1, 2), (2, 5)),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        rows = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
-    app.dependency_overrides.clear()
+    rows = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
 
     assert rows.status_code == 200
     assert sorted(
@@ -9347,7 +8904,7 @@ async def test_manual_facts_cover_every_branch_a_staff_member_works_in(async_ses
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_write_records_the_author(async_session):
+async def test_manual_fact_write_records_the_author(async_session, client):
     """Who entered the value is the whole point of letting two people edit one row."""
     async_session.add(PortalAccount(id=1, label='tenant', created_at=datetime(2025, 1, 1)))
     async_session.add(Group(id=1, title='G1'))
@@ -9368,9 +8925,6 @@ async def test_manual_fact_write_records_the_author(async_session):
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=10,
@@ -9379,19 +8933,15 @@ async def test_manual_fact_write_records_the_author(async_session):
             company_ids=[1],
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        saved = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 6}],
-            },
-        )
-    app.dependency_overrides.clear()
+    saved = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 6}],
+        },
+    )
 
     assert saved.status_code == 200
     row = saved.json()['data']['rows'][0]
@@ -9451,7 +9001,7 @@ async def _manual_fact_audit_rows(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_stale_editor_does_not_undo_a_concurrent_save(async_session):
+async def test_manual_fact_stale_editor_does_not_undo_a_concurrent_save(async_session, client):
     """A saves an unrelated row after B changed Anna's value: B's value must survive.
 
     Before the fix A's payload still carried the 5 it had loaded, which differed from B's 7,
@@ -9466,61 +9016,54 @@ async def test_manual_fact_stale_editor_does_not_undo_a_concurrent_save(async_se
     }
     active = {'user': 300}
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return contexts[active['user']]
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        loaded_by_a = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15', 'company_id': 1})
-        rows_a = loaded_by_a.json()['data']['rows']
+    loaded_by_a = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15', 'company_id': 1})
+    rows_a = loaded_by_a.json()['data']['rows']
 
-        active['user'] = 400
-        b_save = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 7, 'previous_value': 5}],
-            },
-        )
+    active['user'] = 400
+    b_save = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 7, 'previous_value': 5}],
+        },
+    )
 
-        active['user'] = 300
-        # Exactly what the SPA builds: every rendered row, previous_value from A's own GET.
-        typed = {2: rows_a[0]['value'], 3: 9}
-        a_unrelated = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {
-                        'company_id': row['company_id'],
-                        'staff_id': row['staff_id'],
-                        'value': typed[row['staff_id']],
-                        'previous_value': row['value'],
-                    }
-                    for row in rows_a
-                ],
-            },
-        )
-        # Now A does edit Anna's row from the stale 5: the whole batch is refused.
-        a_stale_edit = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 2, 'value': 6, 'previous_value': 5},
-                    {'company_id': 1, 'staff_id': 3, 'value': 1, 'previous_value': 9},
-                ],
-            },
-        )
-    app.dependency_overrides.clear()
+    active['user'] = 300
+    # Exactly what the SPA builds: every rendered row, previous_value from A's own GET.
+    typed = {2: rows_a[0]['value'], 3: 9}
+    a_unrelated = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {
+                    'company_id': row['company_id'],
+                    'staff_id': row['staff_id'],
+                    'value': typed[row['staff_id']],
+                    'previous_value': row['value'],
+                }
+                for row in rows_a
+            ],
+        },
+    )
+    # Now A does edit Anna's row from the stale 5: the whole batch is refused.
+    a_stale_edit = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 2, 'value': 6, 'previous_value': 5},
+                {'company_id': 1, 'staff_id': 3, 'value': 1, 'previous_value': 9},
+            ],
+        },
+    )
 
     assert [row['staff_id'] for row in rows_a] == [2, 3]
     assert b_save.status_code == 200
@@ -9538,7 +9081,7 @@ async def test_manual_fact_stale_editor_does_not_undo_a_concurrent_save(async_se
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_batch_writes_rows_in_key_order(async_session):
+async def test_manual_fact_batch_writes_rows_in_key_order(async_session, client):
     """Two saves over the same rows must lock them in the same order, or PostgreSQL deadlocks.
 
     The unique index makes the second inserter of a key wait for the first; payload order
@@ -9548,25 +9091,18 @@ async def test_manual_fact_batch_writes_rows_in_key_order(async_session):
     async_session.add(Staff(id=4, name='Clara', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 4, 'value': 1, 'previous_value': None},
-                    {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None},
-                    {'company_id': 1, 'staff_id': 2, 'value': 6, 'previous_value': 5},
-                ],
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 4, 'value': 1, 'previous_value': None},
+                {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None},
+                {'company_id': 1, 'staff_id': 2, 'value': 6, 'previous_value': 5},
+            ],
+        },
+    )
 
     assert response.status_code == 200
     written = (await async_session.execute(select(ManualFactMetric).order_by(ManualFactMetric.id))).scalars().all()
@@ -9575,7 +9111,7 @@ async def test_manual_fact_batch_writes_rows_in_key_order(async_session):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('race', ['first_insert', 'changed_after_read', 'cleared_after_read'])
-async def test_manual_fact_save_racing_a_concurrent_write_is_a_conflict(async_session, monkeypatch, race):
+async def test_manual_fact_save_racing_a_concurrent_write_is_a_conflict(async_session, monkeypatch, race, client):
     """The race the stale-value check cannot see: another save lands between our read and write.
 
     `first_insert`: both editors start from an empty cell and the other insert wins the unique
@@ -9613,17 +9149,10 @@ async def test_manual_fact_save_racing_a_concurrent_write_is_a_conflict(async_se
         else {'company_id': 1, 'staff_id': 2, 'value': 6 if race == 'changed_after_read' else None, 'previous_value': 5}
     )
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={'day': '2025-01-15', 'company_id': 1, 'items': [item]},
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={'day': '2025-01-15', 'company_id': 1, 'items': [item]},
+    )
     monkeypatch.undo()
 
     assert response.status_code == 409
@@ -9638,7 +9167,7 @@ async def test_manual_fact_save_racing_a_concurrent_write_is_a_conflict(async_se
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batch(async_session, monkeypatch):
+async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batch(async_session, monkeypatch, client):
     """Anna's guarded DELETE has already run when Bella's insert loses the unique index.
 
     The refusal must take Anna's row back with it: nothing of a refused batch survives.
@@ -9663,24 +9192,17 @@ async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batc
 
     monkeypatch.setattr(dashboard_service, '_stored_manual_facts', stored_then_concurrent_insert)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 2, 'value': 6, 'previous_value': 5},
-                    {'company_id': 1, 'staff_id': 3, 'value': 9, 'previous_value': None},
-                ],
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 2, 'value': 6, 'previous_value': 5},
+                {'company_id': 1, 'staff_id': 3, 'value': 9, 'previous_value': None},
+            ],
+        },
+    )
     monkeypatch.undo()
 
     assert response.status_code == 409
@@ -9693,28 +9215,21 @@ async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batc
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_save_without_previous_value_reads_as_an_empty_cell(async_session):
+async def test_manual_fact_save_without_previous_value_reads_as_an_empty_cell(async_session, client):
     """An older SPA that does not send previous_value may still fill an empty cell.
 
     It may not overwrite a stored value, though: that would be the lost update again.
     """
     await _seed_two_admins_with_a_value(async_session)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        overwrite = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}]},
-        )
-        fill = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 3, 'value': 2}]},
-        )
-    app.dependency_overrides.clear()
+    overwrite = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}]},
+    )
+    fill = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 3, 'value': 2}]},
+    )
 
     assert overwrite.status_code == 409
     assert fill.status_code == 200
@@ -9722,7 +9237,7 @@ async def test_manual_fact_save_without_previous_value_reads_as_an_empty_cell(as
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_save_without_previous_value_ignores_untouched_stored_rows(async_session):
+async def test_manual_fact_save_without_previous_value_ignores_untouched_stored_rows(async_session, client):
     """An older SPA posts every rendered row, stored ones included, and sends no `previous_value`.
 
     A row that merely repeats the stored value is not an edit; refusing it would make every save
@@ -9730,24 +9245,17 @@ async def test_manual_fact_save_without_previous_value_ignores_untouched_stored_
     """
     await _seed_two_admins_with_a_value(async_session)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 2, 'value': 5},
-                    {'company_id': 1, 'staff_id': 3, 'value': 2},
-                ],
-            },
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 2, 'value': 5},
+                {'company_id': 1, 'staff_id': 3, 'value': 2},
+            ],
+        },
+    )
 
     assert response.status_code == 200, response.text
     assert {row['staff_id']: row['value'] for row in response.json()['data']['rows']} == {2: 5.0, 3: 2.0}
@@ -9757,7 +9265,7 @@ async def test_manual_fact_save_without_previous_value_ignores_untouched_stored_
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_save_without_previous_value_cannot_silently_drop_a_clear(async_session):
+async def test_manual_fact_save_without_previous_value_cannot_silently_drop_a_clear(async_session, client):
     """An older SPA clearing a stored cell sends `value: null` and no `previous_value`.
 
     Null equals the missing previous value, so it used to read as "untouched": the save came
@@ -9765,17 +9273,10 @@ async def test_manual_fact_save_without_previous_value_cannot_silently_drop_a_cl
     """
     await _seed_two_admins_with_a_value(async_session)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 2, 'value': None}]},
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 2, 'value': None}]},
+    )
 
     assert response.status_code == 409
     stored = (await async_session.execute(select(ManualFactMetric))).scalars().all()
@@ -9783,7 +9284,7 @@ async def test_manual_fact_save_without_previous_value_cannot_silently_drop_a_cl
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_save_of_a_row_cleared_meanwhile_is_a_conflict_not_a_closed_row(async_session):
+async def test_manual_fact_save_of_a_row_cleared_meanwhile_is_a_conflict_not_a_closed_row(async_session, client):
     """A row the editor showed with a value, cleared by someone else, is a stale editor.
 
     It used to read as "not open for entry" (400, no reload), so a save of an unrelated row
@@ -9805,39 +9306,32 @@ async def test_manual_fact_save_of_a_row_cleared_meanwhile_is_a_conflict_not_a_c
     ))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        loaded = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15', 'company_id': 1})
-        rows = loaded.json()['data']['rows']
-        cleared = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 4, 'value': None, 'previous_value': 3}],
-            },
-        )
-        stale = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {
-                        'company_id': row['company_id'],
-                        'staff_id': row['staff_id'],
-                        'value': 9 if row['staff_id'] == 3 else row['value'],
-                        'previous_value': row['value'],
-                    }
-                    for row in rows
-                ],
-            },
-        )
-    app.dependency_overrides.clear()
+    loaded = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15', 'company_id': 1})
+    rows = loaded.json()['data']['rows']
+    cleared = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 4, 'value': None, 'previous_value': 3}],
+        },
+    )
+    stale = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {
+                    'company_id': row['company_id'],
+                    'staff_id': row['staff_id'],
+                    'value': 9 if row['staff_id'] == 3 else row['value'],
+                    'previous_value': row['value'],
+                }
+                for row in rows
+            ],
+        },
+    )
 
     assert sorted(row['staff_id'] for row in rows) == [2, 3, 4]
     assert cleared.status_code == 200
@@ -9847,7 +9341,7 @@ async def test_manual_fact_save_of_a_row_cleared_meanwhile_is_a_conflict_not_a_c
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_untouched_empty_row_that_closed_meanwhile_does_not_fail_the_save(async_session):
+async def test_manual_fact_untouched_empty_row_that_closed_meanwhile_does_not_fail_the_save(async_session, client):
     """An empty row the editor still shows, closed since (the sync fired the staff member), is untouched.
 
     Nothing is written for it, so refusing the whole batch as "not open" would leave the user
@@ -9857,32 +9351,25 @@ async def test_manual_fact_untouched_empty_row_that_closed_meanwhile_does_not_fa
     async_session.add(Staff(id=4, name='Closed', position='Барбер', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        untouched = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None},
-                    {'company_id': 1, 'staff_id': 4, 'value': None, 'previous_value': None},
-                ],
-            },
-        )
-        entered = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 4, 'value': 1, 'previous_value': None}],
-            },
-        )
-    app.dependency_overrides.clear()
+    untouched = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None},
+                {'company_id': 1, 'staff_id': 4, 'value': None, 'previous_value': None},
+            ],
+        },
+    )
+    entered = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 4, 'value': 1, 'previous_value': None}],
+        },
+    )
 
     assert untouched.status_code == 200
     assert entered.status_code == 400
@@ -9893,23 +9380,16 @@ async def test_manual_fact_untouched_empty_row_that_closed_meanwhile_does_not_fa
 @pytest.mark.asyncio
 @pytest.mark.parametrize('field', ['value', 'previous_value'])
 @pytest.mark.parametrize('endpoint', ['reviews_fact', 'opz_fact'])
-async def test_manual_fact_save_refuses_a_boolean_as_a_number(async_session, field, endpoint):
+async def test_manual_fact_save_refuses_a_boolean_as_a_number(async_session, field, endpoint, client):
     """`true` is not one review: lax float parsing would store it as 1, as the Yandex Pay editor already forbids."""
     await _seed_two_admins_with_a_value(async_session)
 
-    async def override_db():
-        yield async_session
-
     item = {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None}
     item[field] = True
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            f'/dashboard/plan/{endpoint}',
-            json={'month': '2025-01', 'company_id': 1, 'items': [item]},
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        f'/dashboard/plan/{endpoint}',
+        json={'month': '2025-01', 'company_id': 1, 'items': [item]},
+    )
 
     assert response.status_code == 422
     stored = (await async_session.execute(select(ManualFactMetric))).scalars().all()
@@ -9917,7 +9397,7 @@ async def test_manual_fact_save_refuses_a_boolean_as_a_number(async_session, fie
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_save_keeps_the_author_of_an_untouched_row(async_session):
+async def test_manual_fact_save_keeps_the_author_of_an_untouched_row(async_session, client):
     """The editor posts every row it renders, so an untouched one must not change hands.
 
     Otherwise the branch manager's first save relabels everybody's value as their own and the
@@ -9975,79 +9455,72 @@ async def test_manual_fact_save_keeps_the_author_of_an_untouched_row(async_sessi
     }
     active = {'who': 'anna'}
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return contexts[active['who']]
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        own = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 5}],
-            },
+    own = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 5}],
+        },
+    )
+    assert own.status_code == 200
+    stored_before = (
+        await async_session.execute(
+            select(ManualFactMetric).where(ManualFactMetric.staff_id == 2)
         )
-        assert own.status_code == 200
-        stored_before = (
-            await async_session.execute(
-                select(ManualFactMetric).where(ManualFactMetric.staff_id == 2)
-            )
-        ).scalars().one()
-        written_at = stored_before.updated_at
+    ).scalars().one()
+    written_at = stored_before.updated_at
 
-        active['who'] = 'boss'
-        # The whole branch editor comes back, Anna's row among it — she is not being edited.
-        branch_save = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 2, 'value': 5, 'previous_value': 5},
-                    {'company_id': 1, 'staff_id': 3, 'value': 9, 'previous_value': None},
-                ],
-            },
-        )
-        # Press Save again with exactly what the editor renders — the payload the SPA builds
-        # from every row it drew, untouched cells included. Nothing may reach the journal.
-        reloaded = await client.get(
-            '/dashboard/plan/reviews_fact', params={'day': '2025-01-15', 'company_id': 1}
-        )
-        noop_save = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {
-                        'company_id': row['company_id'],
-                        'staff_id': row['staff_id'],
-                        'value': row['value'],
-                        'previous_value': row['value'],
-                    }
-                    for row in reloaded.json()['data']['rows']
-                ],
-            },
-        )
-        # Clearing is a change, and the journal says which row lost its value.
-        clear_save = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [
-                    {'company_id': 1, 'staff_id': 2, 'value': 5, 'previous_value': 5},
-                    {'company_id': 1, 'staff_id': 3, 'value': None, 'previous_value': 9},
-                ],
-            },
-        )
-    app.dependency_overrides.clear()
+    active['who'] = 'boss'
+    # The whole branch editor comes back, Anna's row among it — she is not being edited.
+    branch_save = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 2, 'value': 5, 'previous_value': 5},
+                {'company_id': 1, 'staff_id': 3, 'value': 9, 'previous_value': None},
+            ],
+        },
+    )
+    # Press Save again with exactly what the editor renders — the payload the SPA builds
+    # from every row it drew, untouched cells included. Nothing may reach the journal.
+    reloaded = await client.get(
+        '/dashboard/plan/reviews_fact', params={'day': '2025-01-15', 'company_id': 1}
+    )
+    noop_save = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {
+                    'company_id': row['company_id'],
+                    'staff_id': row['staff_id'],
+                    'value': row['value'],
+                    'previous_value': row['value'],
+                }
+                for row in reloaded.json()['data']['rows']
+            ],
+        },
+    )
+    # Clearing is a change, and the journal says which row lost its value.
+    clear_save = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [
+                {'company_id': 1, 'staff_id': 2, 'value': 5, 'previous_value': 5},
+                {'company_id': 1, 'staff_id': 3, 'value': None, 'previous_value': 9},
+            ],
+        },
+    )
 
     assert branch_save.status_code == 200
     assert noop_save.status_code == 200
@@ -10091,15 +9564,12 @@ async def test_manual_fact_save_keeps_the_author_of_an_untouched_row(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_manual_facts_are_closed_to_a_user_without_a_staff_row(async_session):
+async def test_manual_facts_are_closed_to_a_user_without_a_staff_row(async_session, client):
     """The fail-closed side of the scope: no own row, no editors at all."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
-
-    async def override_db():
-        yield async_session
 
     async def override_access():
         return AccessContext.from_user(
@@ -10110,24 +9580,20 @@ async def test_manual_facts_are_closed_to_a_user_without_a_staff_row(async_sessi
             staff_keys=(),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
     responses = {}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        for metric in ('reviews_fact', 'opz_fact'):
-            responses[f'get {metric}'] = await client.get(
-                f'/dashboard/plan/{metric}', params={'day': '2025-01-15'}
-            )
-            responses[f'post {metric}'] = await client.post(
-                f'/dashboard/plan/{metric}',
-                json={
-                    'day': '2025-01-15',
-                    'company_id': 1,
-                    'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
-                },
-            )
-    app.dependency_overrides.clear()
+    for metric in ('reviews_fact', 'opz_fact'):
+        responses[f'get {metric}'] = await client.get(
+            f'/dashboard/plan/{metric}', params={'day': '2025-01-15'}
+        )
+        responses[f'post {metric}'] = await client.post(
+            f'/dashboard/plan/{metric}',
+            json={
+                'day': '2025-01-15',
+                'company_id': 1,
+                'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
+            },
+        )
 
     assert {name: response.status_code for name, response in responses.items()} == {
         'get reviews_fact': 403,
@@ -10139,7 +9605,7 @@ async def test_manual_facts_are_closed_to_a_user_without_a_staff_row(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_write_matches_the_branch_of_the_owned_row(async_session):
+async def test_manual_fact_write_matches_the_branch_of_the_owned_row(async_session, client):
     """Own rows are pairs: an owned staff id under another branch is still not own."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
@@ -10152,9 +9618,6 @@ async def test_manual_fact_write_matches_the_branch_of_the_owned_row(async_sessi
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=2,
@@ -10165,27 +9628,23 @@ async def test_manual_fact_write_matches_the_branch_of_the_owned_row(async_sessi
             staff_keys=((1, 2), (2, 5)),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        crossed = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 5, 'value': 3}],
-            },
-        )
-        own = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 2,
-                'items': [{'company_id': 2, 'staff_id': 5, 'value': 3}],
-            },
-        )
-    app.dependency_overrides.clear()
+    crossed = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 5, 'value': 3}],
+        },
+    )
+    own = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 2,
+            'items': [{'company_id': 2, 'staff_id': 5, 'value': 3}],
+        },
+    )
 
     assert crossed.status_code == 403
     assert own.status_code == 200
@@ -10194,32 +9653,25 @@ async def test_manual_fact_write_matches_the_branch_of_the_owned_row(async_sessi
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_write_without_a_portal_user_keeps_the_branch_scope(async_session):
+async def test_manual_fact_write_without_a_portal_user_keeps_the_branch_scope(async_session, client):
     """The API-key principal owns no staff row, so it writes the whole branch and signs nothing."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.api_key()
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        saved = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 3}],
-            },
-        )
-    app.dependency_overrides.clear()
+    saved = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 3}],
+        },
+    )
 
     assert saved.status_code == 200
     row = saved.json()['data']['rows'][0]
@@ -10315,7 +9767,7 @@ async def test_manual_fact_author_of_another_tenant_stays_anonymous(async_sessio
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_author_resolves_for_a_platform_admin(async_session):
+async def test_manual_fact_author_resolves_for_a_platform_admin(async_session, client):
     """A platform admin holds no tenant of their own, so the tenant filter must still find them."""
     async_session.add(PortalAccount(id=1, label='tenant', created_at=datetime(2025, 1, 1)))
     async_session.add(Group(id=1, title='G1'))
@@ -10336,9 +9788,6 @@ async def test_manual_fact_author_resolves_for_a_platform_admin(async_session):
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=7,
@@ -10347,19 +9796,15 @@ async def test_manual_fact_author_resolves_for_a_platform_admin(async_session):
             company_ids=[1],
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        saved = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 4}],
-            },
-        )
-    app.dependency_overrides.clear()
+    saved = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 4}],
+        },
+    )
 
     assert saved.status_code == 200
     row = saved.json()['data']['rows'][0]
@@ -10367,7 +9812,7 @@ async def test_manual_fact_author_resolves_for_a_platform_admin(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_fact_route_hides_the_reason_a_row_is_closed(async_session):
+async def test_manual_fact_route_hides_the_reason_a_row_is_closed(async_session, client):
     """`ManualFactRowNotOpen` subclasses ValueError, so the handler order is load-bearing.
 
     Reorder the two `except` clauses and a barber pressing Save gets the internal sentence
@@ -10377,9 +9822,6 @@ async def test_manual_fact_route_hides_the_reason_a_row_is_closed(async_session)
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=4, name='Barber', position='Барбер', company_id=1, fired=0, portal_user_id=4))
     await async_session.commit()
-
-    async def override_db():
-        yield async_session
 
     async def override_access():
         return AccessContext.from_user(
@@ -10391,21 +9833,17 @@ async def test_manual_fact_route_hides_the_reason_a_row_is_closed(async_session)
             staff_keys=((1, 4),),
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
     responses = {}
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        for metric in ('reviews_fact', 'opz_fact'):
-            responses[metric] = await client.post(
-                f'/dashboard/plan/{metric}',
-                json={
-                    'day': '2025-01-15',
-                    'company_id': 1,
-                    'items': [{'company_id': 1, 'staff_id': 4, 'value': 1}],
-                },
-            )
-    app.dependency_overrides.clear()
+    for metric in ('reviews_fact', 'opz_fact'):
+        responses[metric] = await client.post(
+            f'/dashboard/plan/{metric}',
+            json={
+                'day': '2025-01-15',
+                'company_id': 1,
+                'items': [{'company_id': 1, 'staff_id': 4, 'value': 1}],
+            },
+        )
 
     for metric, response in responses.items():
         assert response.status_code == 400, metric
@@ -10491,7 +9929,7 @@ async def test_manual_fact_entry_keys_skip_a_barber(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_editor_totals_count_only_what_reports_count(async_session):
+async def test_manual_opz_editor_totals_count_only_what_reports_count(async_session, client):
     """A value stored for a month the person was not an administrator stays editable.
 
     It must not be promised in the header total either — nothing else counts it.
@@ -10535,21 +9973,14 @@ async def test_manual_opz_editor_totals_count_only_what_reports_count(async_sess
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        editor_response = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-15', 'company_id': 1},
-        )
-        summary_response = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    editor_response = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-15', 'company_id': 1},
+    )
+    summary_response = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     editor = editor_response.json()['data']
     rows = {row['staff_id']: row for row in editor['rows']}
@@ -10568,7 +9999,7 @@ async def test_manual_opz_editor_totals_count_only_what_reports_count(async_sess
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_session):
+async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_session, client):
     """The top-up reaches an overview filtered to the administrator it belongs to, as in their Plan/fact row.
 
     The year facts of the reports still leave it out under a staff filter.
@@ -10588,26 +10019,19 @@ async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_s
     ))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        branch_summary = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        staff_summary = await get_summary(
-            client,
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 1,
-                'staff_id': 2,
-            },
-        )
-    app.dependency_overrides.clear()
+    branch_summary = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    staff_summary = await get_summary(
+        client,
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 1,
+            'staff_id': 2,
+        },
+    )
 
     assert branch_summary.json()['data']['visit_metrics']['opz_qty'] == 5.0
     staff_data = staff_summary.json()['data']
@@ -10661,7 +10085,6 @@ async def test_manual_opz_delta_compares_like_periods(async_session, monkeypatch
             params['period_preset'] = preset
         async with AsyncClient(transport=transport, base_url='http://test') as client:
             response = await get_summary(client, params=params)
-        app.dependency_overrides.clear()
         return response.json()['data']['visit_metrics']
 
     # The baseline is the previous window itself, so a month row counts there only when that
@@ -10711,7 +10134,6 @@ async def test_manual_opz_delta_uses_the_matching_previous_months(async_session)
                 client,
                 params={'start_date': start_date, 'end_date': end_date, 'company_id': 1},
             )
-        app.dependency_overrides.clear()
         return response.json()['data']['visit_metrics']
 
     # The quarter that holds every top-up is compared with the empty quarter before it: no base, no percent.
@@ -10727,7 +10149,7 @@ async def test_manual_opz_delta_uses_the_matching_previous_months(async_session)
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_respects_the_branch_reporting_start(async_session):
+async def test_manual_opz_respects_the_branch_reporting_start(async_session, client):
     """A month before the branch opened counts nowhere, and the editor says so up front."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 6, 1)))
@@ -10755,33 +10177,26 @@ async def test_manual_opz_respects_the_branch_reporting_start(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        before_opening = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        after_opening = await get_summary(
-            client,
-            params={'start_date': '2025-07-01', 'end_date': '2025-07-31', 'company_id': 1},
-        )
-        editor_before = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-01-15', 'company_id': 1},
-        )
-        editor_after = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-07-15', 'company_id': 1},
-        )
-        plan_before = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    before_opening = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    after_opening = await get_summary(
+        client,
+        params={'start_date': '2025-07-01', 'end_date': '2025-07-31', 'company_id': 1},
+    )
+    editor_before = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-01-15', 'company_id': 1},
+    )
+    editor_after = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-07-15', 'company_id': 1},
+    )
+    plan_before = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert before_opening.json()['data']['visit_metrics']['opz_qty'] == 0.0
     assert after_opening.json()['data']['visit_metrics']['opz_qty'] == 4.0
@@ -10799,7 +10214,7 @@ async def test_manual_opz_respects_the_branch_reporting_start(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_facts_respect_the_branch_reporting_end(async_session):
+async def test_manual_facts_respect_the_branch_reporting_end(async_session, client):
     """A month after the branch left counts nowhere, and the editor says so up front.
 
     The stored value stays visible and editable: the branch was still ours when somebody
@@ -10836,29 +10251,22 @@ async def test_manual_facts_respect_the_branch_reporting_end(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        before_handover = await get_summary(
-            client,
-            params={'start_date': '2025-07-01', 'end_date': '2025-07-31', 'company_id': 1},
-        )
-        after_handover = await get_summary(
-            client,
-            params={'start_date': '2025-09-01', 'end_date': '2025-09-30', 'company_id': 1},
-        )
-        editor_before = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-07-15', 'company_id': 1},
-        )
-        editor_after = await client.get(
-            '/dashboard/plan/opz_fact',
-            params={'day': '2025-09-15', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    before_handover = await get_summary(
+        client,
+        params={'start_date': '2025-07-01', 'end_date': '2025-07-31', 'company_id': 1},
+    )
+    after_handover = await get_summary(
+        client,
+        params={'start_date': '2025-09-01', 'end_date': '2025-09-30', 'company_id': 1},
+    )
+    editor_before = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-07-15', 'company_id': 1},
+    )
+    editor_after = await client.get(
+        '/dashboard/plan/opz_fact',
+        params={'day': '2025-09-15', 'company_id': 1},
+    )
 
     assert before_handover.json()['data']['visit_metrics']['opz_qty'] == 4.0
     assert after_handover.json()['data']['visit_metrics']['opz_qty'] == 0.0
@@ -10872,7 +10280,7 @@ async def test_manual_facts_respect_the_branch_reporting_end(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_can_filter_by_staff(async_session):
+async def test_manual_review_facts_can_filter_by_staff(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin 1', position='Администратор', company_id=1, fired=0))
@@ -10889,30 +10297,23 @@ async def test_manual_review_facts_can_filter_by_staff(async_session):
     ))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        filtered_response = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'staff_id': 2,
-            },
-        )
-        save_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'staff_id': 3,
-                'items': [{'company_id': 1, 'staff_id': 3, 'value': 9}],
-            },
-        )
-    app.dependency_overrides.clear()
+    filtered_response = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'staff_id': 2,
+        },
+    )
+    save_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-01-15',
+            'company_id': 1,
+            'staff_id': 3,
+            'items': [{'company_id': 1, 'staff_id': 3, 'value': 9}],
+        },
+    )
 
     assert filtered_response.status_code == 200
     filtered_rows = filtered_response.json()['data']['rows']
@@ -10924,7 +10325,7 @@ async def test_manual_review_facts_can_filter_by_staff(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_month_value_sums_the_daily_rows(async_session):
+async def test_manual_review_facts_month_value_sums_the_daily_rows(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
@@ -10950,32 +10351,25 @@ async def test_manual_review_facts_month_value_sums_the_daily_rows(async_session
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        before = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-06-03', 'company_id': 1})
-        save_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-06-03',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 7, 'previous_value': 3}],
-            },
+    before = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-06-03', 'company_id': 1})
+    save_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-06-03',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 7, 'previous_value': 3}],
+        },
+    )
+    empty_day = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-06-10', 'company_id': 1})
+    plan_by_window = {}
+    for window in (('2025-06-03', '2025-06-03'), ('2025-06-04', '2025-06-04'), ('2025-06-01', '2025-06-30')):
+        response = await client.get(
+            '/dashboard/widget/plan_fact',
+            params={'start_date': window[0], 'end_date': window[1], 'company_id': 1},
         )
-        empty_day = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-06-10', 'company_id': 1})
-        plan_by_window = {}
-        for window in (('2025-06-03', '2025-06-03'), ('2025-06-04', '2025-06-04'), ('2025-06-01', '2025-06-30')):
-            response = await client.get(
-                '/dashboard/widget/plan_fact',
-                params={'start_date': window[0], 'end_date': window[1], 'company_id': 1},
-            )
-            plan_by_window[window] = {
-                cell['code']: cell['fact'] for cell in response.json()['data']['parent_group']['metrics']
-            }
-    app.dependency_overrides.clear()
+        plan_by_window[window] = {
+            cell['code']: cell['fact'] for cell in response.json()['data']['parent_group']['metrics']
+        }
 
     before_data = before.json()['data']
     assert (before_data['day'], before_data['month'], before_data['period']) == (
@@ -11011,39 +10405,32 @@ async def test_manual_review_facts_month_value_sums_the_daily_rows(async_session
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_period_validation(async_session):
+async def test_manual_review_facts_period_validation(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        invalid_day_response = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-06', 'company_id': 1},
-        )
-        negative_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-06-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}],
-            },
-        )
-        zero_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-06-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 0}],
-            },
-        )
-    app.dependency_overrides.clear()
+    invalid_day_response = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-06', 'company_id': 1},
+    )
+    negative_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-06-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}],
+        },
+    )
+    zero_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-06-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 2, 'value': 0}],
+        },
+    )
 
     assert invalid_day_response.status_code == 400
     assert negative_response.status_code == 400
@@ -11054,7 +10441,7 @@ async def test_manual_review_facts_period_validation(async_session):
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_follow_the_plan_staff_category(async_session):
+async def test_manual_review_facts_follow_the_plan_staff_category(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     # Position says barber, the plan says administrator — Plan/fact goes by the plan, so the
@@ -11072,29 +10459,22 @@ async def test_manual_review_facts_follow_the_plan_staff_category(async_session)
     ))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        editor_response = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-03-15', 'company_id': 1},
-        )
-        save_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-03-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 5, 'value': 6}],
-            },
-        )
-        plan_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-03-01', 'end_date': '2025-03-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    editor_response = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-03-15', 'company_id': 1},
+    )
+    save_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-03-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 5, 'value': 6}],
+        },
+    )
+    plan_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-03-01', 'end_date': '2025-03-31', 'company_id': 1},
+    )
 
     assert editor_response.status_code == 200
     editor_rows = editor_response.json()['data']['rows']
@@ -11111,7 +10491,7 @@ async def test_manual_review_facts_follow_the_plan_staff_category(async_session)
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_keep_branch_total_equal_to_staff_rows(async_session):
+async def test_manual_review_facts_keep_branch_total_equal_to_staff_rows(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
@@ -11131,29 +10511,22 @@ async def test_manual_review_facts_keep_branch_total_equal_to_staff_rows(async_s
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        editor_response = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-04-15', 'company_id': 1},
-        )
-        plan_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-04-01', 'end_date': '2025-04-30', 'company_id': 1},
-        )
-        clear_response = await client.post(
-            '/dashboard/plan/reviews_fact',
-            json={
-                'day': '2025-04-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 3, 'value': None, 'previous_value': 4}],
-            },
-        )
-    app.dependency_overrides.clear()
+    editor_response = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-04-15', 'company_id': 1},
+    )
+    plan_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-04-01', 'end_date': '2025-04-30', 'company_id': 1},
+    )
+    clear_response = await client.post(
+        '/dashboard/plan/reviews_fact',
+        json={
+            'day': '2025-04-15',
+            'company_id': 1,
+            'items': [{'company_id': 1, 'staff_id': 3, 'value': None, 'previous_value': 4}],
+        },
+    )
 
     # A value left behind by someone who is no longer an administrator stays visible and
     # editable, but does not inflate the branch total the staff rows have to add up to.
@@ -11178,7 +10551,7 @@ async def test_manual_review_facts_keep_branch_total_equal_to_staff_rows(async_s
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_respect_reporting_start_date(async_session):
+async def test_manual_review_facts_respect_reporting_start_date(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(
         id=1,
@@ -11202,25 +10575,18 @@ async def test_manual_review_facts_respect_reporting_start_date(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        before_start_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-04-01', 'end_date': '2025-04-30', 'company_id': 1},
-        )
-        after_start_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-05-01', 'end_date': '2025-05-31', 'company_id': 1},
-        )
-        editor_response = await client.get(
-            '/dashboard/plan/reviews_fact',
-            params={'day': '2025-04-15', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    before_start_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-04-01', 'end_date': '2025-04-30', 'company_id': 1},
+    )
+    after_start_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-05-01', 'end_date': '2025-05-31', 'company_id': 1},
+    )
+    editor_response = await client.get(
+        '/dashboard/plan/reviews_fact',
+        params={'day': '2025-04-15', 'company_id': 1},
+    )
 
     before_cells = {
         cell['code']: cell
@@ -11237,7 +10603,7 @@ async def test_manual_review_facts_respect_reporting_start_date(async_session):
 
 
 @pytest.mark.asyncio
-async def test_plan_settings_empty_month_lists_branches_and_staff(async_session):
+async def test_plan_settings_empty_month_lists_branches_and_staff(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add_all(four_groups())
@@ -11245,14 +10611,7 @@ async def test_plan_settings_empty_month_lists_branches_and_staff(async_session)
     async_session.add(Staff(id=20, name='Admin', position='Администратор', company_id=1, fired=0, user_id=200))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get('/dashboard/plan/settings', params={'month': '2025-05'})
-    app.dependency_overrides.clear()
+    response = await client.get('/dashboard/plan/settings', params={'month': '2025-05'})
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -11319,38 +10678,31 @@ async def test_plan_settings_last_saved_at_is_scoped_to_allowed_branches(async_s
 
 
 @pytest.mark.asyncio
-async def test_plan_settings_copy_from_month_does_not_write(async_session):
+async def test_plan_settings_copy_from_month_does_not_write(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add_all(four_groups())
     async_session.add(Staff(id=10, name='Barber', position='Барбер', company_id=1, fired=0, user_id=100))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        save_response = await client.post(
-            '/dashboard/plan/settings',
-            json={
-                'month': '2025-05',
-                'branches': [{'company_id': 1, 'group_pcts': {'1': '20'}, 'cosmo_price': 2000}],
-                'staff': [{
-                    'company_id': 1,
-                    'staff_id': 10,
-                    'staff_category': 'barber',
-                    'clients': 100,
-                    'avg_check_total': 3000,
-                }],
-            },
-        )
-        copy_response = await client.get(
-            '/dashboard/plan/settings',
-            params={'month': '2025-06', 'copy_from': '2025-05'},
-        )
-    app.dependency_overrides.clear()
+    save_response = await client.post(
+        '/dashboard/plan/settings',
+        json={
+            'month': '2025-05',
+            'branches': [{'company_id': 1, 'group_pcts': {'1': '20'}, 'cosmo_price': 2000}],
+            'staff': [{
+                'company_id': 1,
+                'staff_id': 10,
+                'staff_category': 'barber',
+                'clients': 100,
+                'avg_check_total': 3000,
+            }],
+        },
+    )
+    copy_response = await client.get(
+        '/dashboard/plan/settings',
+        params={'month': '2025-06', 'copy_from': '2025-05'},
+    )
 
     assert save_response.status_code == 200
     assert copy_response.status_code == 200
@@ -11381,7 +10733,7 @@ async def test_plan_settings_copy_from_month_does_not_write(async_session):
 
 
 @pytest.mark.asyncio
-async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_session):
+async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_session, client):
     august_start = date(2025, 8, 1)
     august_end = date(2025, 8, 31)
     async_session.add_all([
@@ -11471,27 +10823,20 @@ async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_se
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        copy_response = await client.get(
-            '/dashboard/plan/settings',
-            params={'month': '2025-09', 'copy_from': '2025-08'},
-        )
-        copied = copy_response.json()['data']
-        save_response = await client.post(
-            '/dashboard/plan/settings',
-            json={
-                'month': copied['month'],
-                'copy_from': copied['copy_from'],
-                'branches': copied['branches'],
-                'staff': copied['staff'],
-            },
-        )
-    app.dependency_overrides.clear()
+    copy_response = await client.get(
+        '/dashboard/plan/settings',
+        params={'month': '2025-09', 'copy_from': '2025-08'},
+    )
+    copied = copy_response.json()['data']
+    save_response = await client.post(
+        '/dashboard/plan/settings',
+        json={
+            'month': copied['month'],
+            'copy_from': copied['copy_from'],
+            'branches': copied['branches'],
+            'staff': copied['staff'],
+        },
+    )
 
     assert copy_response.status_code == 200
     assert [row['staff_id'] for row in copied['staff']] == [10]
@@ -11530,7 +10875,7 @@ async def test_plan_settings_copy_excludes_fired_staff_and_recalculates(async_se
 
 
 @pytest.mark.asyncio
-async def test_plan_settings_save_generates_historical_plan_metrics(async_session):
+async def test_plan_settings_save_generates_historical_plan_metrics(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add_all(four_groups())
@@ -11569,32 +10914,25 @@ async def test_plan_settings_save_generates_historical_plan_metrics(async_sessio
             ],
         }
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        may_save = await client.post('/dashboard/plan/settings', json=settings_payload('2025-05', '20', 12))
-        june_save = await client.post('/dashboard/plan/settings', json=settings_payload('2025-06', 30, 20))
-        may_plan = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-05-10', 'end_date': '2025-05-20', 'company_id': 1},
-        )
-        june_plan = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-06-01', 'end_date': '2025-06-15', 'company_id': 1},
-        )
-        june_resave = await client.post('/dashboard/plan/settings', json=settings_payload('2025-06', 40, 25))
-        june_plan_after_resave = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-06-01', 'end_date': '2025-06-15', 'company_id': 1},
-        )
-        may_plan_after_resave = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-05-10', 'end_date': '2025-05-20', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    may_save = await client.post('/dashboard/plan/settings', json=settings_payload('2025-05', '20', 12))
+    june_save = await client.post('/dashboard/plan/settings', json=settings_payload('2025-06', 30, 20))
+    may_plan = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-05-10', 'end_date': '2025-05-20', 'company_id': 1},
+    )
+    june_plan = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-06-01', 'end_date': '2025-06-15', 'company_id': 1},
+    )
+    june_resave = await client.post('/dashboard/plan/settings', json=settings_payload('2025-06', 40, 25))
+    june_plan_after_resave = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-06-01', 'end_date': '2025-06-15', 'company_id': 1},
+    )
+    may_plan_after_resave = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-05-10', 'end_date': '2025-05-20', 'company_id': 1},
+    )
 
     assert may_save.status_code == 200
     assert june_save.status_code == 200
@@ -11749,14 +11087,11 @@ async def test_plan_settings_preserve_period_plan_for_fired_administrator(async_
 
 
 @pytest.mark.asyncio
-async def test_plan_settings_percent_api_uses_one_to_hundred(async_session):
+async def test_plan_settings_percent_api_uses_one_to_hundred(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=1))
     async_session.add_all(four_groups())
     await async_session.commit()
-
-    async def override_db():
-        yield async_session
 
     def payload(value):
         return {
@@ -11765,13 +11100,9 @@ async def test_plan_settings_percent_api_uses_one_to_hundred(async_session):
             'staff': [],
         }
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        zero = await client.post('/dashboard/plan/settings', json=payload(0))
-        too_large = await client.post('/dashboard/plan/settings', json=payload(101))
-        saved = await client.post('/dashboard/plan/settings', json=payload(7.5))
-    app.dependency_overrides.clear()
+    zero = await client.post('/dashboard/plan/settings', json=payload(0))
+    too_large = await client.post('/dashboard/plan/settings', json=payload(101))
+    saved = await client.post('/dashboard/plan/settings', json=payload(7.5))
 
     assert zero.status_code == 400
     assert too_large.status_code == 400
@@ -11789,16 +11120,13 @@ async def test_plan_settings_percent_api_uses_one_to_hundred(async_session):
 
 
 @pytest.mark.asyncio
-async def test_admin_extra_service_plans_are_independent_and_allow_zero_percent(async_session):
+async def test_admin_extra_service_plans_are_independent_and_allow_zero_percent(async_session, client):
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
         Staff(id=20, name='Admin', position='Администратор', company_id=1, fired=0),
     ])
     await async_session.commit()
-
-    async def override_db():
-        yield async_session
 
     def payload(percent):
         return {
@@ -11813,12 +11141,8 @@ async def test_admin_extra_service_plans_are_independent_and_allow_zero_percent(
             }],
         }
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        saved = await client.post('/dashboard/plan/settings', json=payload(0))
-        rejected = await client.post('/dashboard/plan/settings', json=payload(101))
-    app.dependency_overrides.clear()
+    saved = await client.post('/dashboard/plan/settings', json=payload(0))
+    rejected = await client.post('/dashboard/plan/settings', json=payload(101))
 
     assert saved.status_code == 200
     assert rejected.status_code == 400
@@ -11944,7 +11268,7 @@ async def test_plan_settings_edit_replaces_derived_legacy_metrics(async_session)
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_does_not_fallback_to_previous_plan_period(async_session):
+async def test_plan_fact_does_not_fallback_to_previous_plan_period(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(
@@ -11961,17 +11285,10 @@ async def test_plan_fact_does_not_fallback_to_previous_plan_period(async_session
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-06-10', 'end_date': '2025-06-20', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-06-10', 'end_date': '2025-06-20', 'company_id': 1},
+    )
 
     assert response.status_code == 200
     data = response.json()['data']
@@ -11983,7 +11300,7 @@ async def test_plan_fact_does_not_fallback_to_previous_plan_period(async_session
 
 
 @pytest.mark.asyncio
-async def test_admin_opz_attributes_to_creator(async_session):
+async def test_admin_opz_attributes_to_creator(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -12030,17 +11347,10 @@ async def test_admin_opz_attributes_to_creator(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     groups = r.json()['data']['groups']
@@ -12053,7 +11363,7 @@ async def test_admin_opz_attributes_to_creator(async_session):
 
 
 @pytest.mark.asyncio
-async def test_admin_opz_distributes_unknown_creator_by_schedule(async_session):
+async def test_admin_opz_distributes_unknown_creator_by_schedule(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -12094,25 +11404,18 @@ async def test_admin_opz_distributes_unknown_creator_by_schedule(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        admin_a_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 2},
-        )
-        admin_b_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 3},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    admin_a_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 2},
+    )
+    admin_b_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'staff_id': 3},
+    )
 
     assert r.status_code == 200
     groups = r.json()['data']['groups']
@@ -12356,6 +11659,7 @@ async def test_admin_extra_services_include_early_moscow_visit_before_utc_day_ro
 async def test_administrator_service_scope_is_explicitly_separated_from_personal_reports(
     async_session,
     monkeypatch,
+    client,
 ):
     factual_at = datetime(2025, 2, 1, 12)
     monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
@@ -12479,22 +11783,15 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
         staff_id=2,
     )
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bundle_response = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2025-01-10',
-                'end_date': '2025-01-10',
-                'company_id': 1,
-                'staff_id': 2,
-            },
-        )
-    app.dependency_overrides.clear()
+    bundle_response = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2025-01-10',
+            'end_date': '2025-01-10',
+            'company_id': 1,
+            'staff_id': 2,
+        },
+    )
 
     assert summary['source_status'] == 'ready'
     assert summary['service_attribution']['mode'] == 'administrator_schedule'
@@ -12524,10 +11821,7 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
 
 
 @pytest.mark.asyncio
-async def test_administrator_service_scope_fails_closed_without_schedule_coverage(
-    async_session,
-    monkeypatch,
-):
+async def test_administrator_service_scope_fails_closed_without_schedule_coverage(async_session, monkeypatch, client):
     factual_at = datetime(2025, 2, 1, 12)
     monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
     async_session.add_all([
@@ -12580,22 +11874,15 @@ async def test_administrator_service_scope_fails_closed_without_schedule_coverag
         staff_id=2,
     )
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        bundle_response = await client.get(
-            '/dashboard/bundle',
-            params={
-                'start_date': '2025-01-01',
-                'end_date': '2025-01-31',
-                'company_id': 1,
-                'staff_id': 2,
-            },
-        )
-    app.dependency_overrides.clear()
+    bundle_response = await client.get(
+        '/dashboard/bundle',
+        params={
+            'start_date': '2025-01-01',
+            'end_date': '2025-01-31',
+            'company_id': 1,
+            'staff_id': 2,
+        },
+    )
 
     assert summary['source_status'] == 'partial'
     assert summary['missing_sources'] == [dashboard_service.STAFF_SCHEDULE_SOURCE]
@@ -13090,28 +12377,21 @@ async def _seed_plan_fact_normalization_case(async_session):
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_network_opz_matches_overview_even_with_hidden_staff(async_session):
+async def test_plan_fact_network_opz_matches_overview_even_with_hidden_staff(async_session, client):
     await _seed_plan_fact_normalization_case(async_session)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        branch_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-        network_response = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        overview = await get_summary(
-            client,
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    branch_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
+    network_response = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    overview = await get_summary(
+        client,
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert branch_response.status_code == 200
     assert network_response.status_code == 200
@@ -13313,7 +12593,7 @@ async def test_staff_scoped_plan_fact_omits_branch_average_check_leaderboard(asy
 
 
 @pytest.mark.asyncio
-async def test_admin_fact_keeps_personal_revenue_separate_from_responsibility_metrics(async_session):
+async def test_admin_fact_keeps_personal_revenue_separate_from_responsibility_metrics(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -13389,17 +12669,10 @@ async def test_admin_fact_keeps_personal_revenue_separate_from_responsibility_me
         )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     summary = await dashboard_service.fetch_summary(
@@ -13422,7 +12695,7 @@ async def test_admin_fact_keeps_personal_revenue_separate_from_responsibility_me
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_admin_barber_clients_check_passes_when_creators_match(async_session):
+async def test_plan_fact_admin_barber_clients_check_passes_when_creators_match(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -13488,17 +12761,10 @@ async def test_plan_fact_admin_barber_clients_check_passes_when_creators_match(a
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -13512,7 +12778,7 @@ async def test_plan_fact_admin_barber_clients_check_passes_when_creators_match(a
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_admin_clients_include_visits_booked_by_an_unknown_creator(async_session):
+async def test_plan_fact_admin_clients_include_visits_booked_by_an_unknown_creator(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -13584,17 +12850,10 @@ async def test_plan_fact_admin_clients_include_visits_booked_by_an_unknown_creat
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -13607,7 +12866,7 @@ async def test_plan_fact_admin_clients_include_visits_booked_by_an_unknown_creat
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_admin_clients_do_not_duplicate_overlapping_shifts(async_session):
+async def test_plan_fact_admin_clients_do_not_duplicate_overlapping_shifts(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -13696,17 +12955,10 @@ async def test_plan_fact_admin_clients_do_not_duplicate_overlapping_shifts(async
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     data = r.json()['data']
@@ -13729,7 +12981,7 @@ async def test_plan_fact_admin_clients_do_not_duplicate_overlapping_shifts(async
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_excludes_fired_staff(async_session):
+async def test_plan_fact_excludes_fired_staff(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Active', position='Барбер', company_id=1, fired=0))
@@ -13783,17 +13035,10 @@ async def test_plan_fact_excludes_fired_staff(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     groups = r.json()['data']['groups']
@@ -13946,7 +13191,7 @@ async def test_plan_fact_uses_standalone_input_category_for_former_admin(async_s
 
 
 @pytest.mark.asyncio
-async def test_plan_fact_lists_staff_with_facts_when_staff_plans_are_missing(async_session):
+async def test_plan_fact_lists_staff_with_facts_when_staff_plans_are_missing(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Worked', position='Барбер', company_id=1, fired=0))
@@ -13969,17 +13214,10 @@ async def test_plan_fact_lists_staff_with_facts_when_staff_plans_are_missing(asy
     )
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        r = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
-        )
-    app.dependency_overrides.clear()
+    r = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
+    )
 
     assert r.status_code == 200
     groups = r.json()['data']['groups']
@@ -13990,7 +13228,7 @@ async def test_plan_fact_lists_staff_with_facts_when_staff_plans_are_missing(asy
 
 
 @pytest.mark.asyncio
-async def test_opz_period_uses_future_appointment_create_date(async_session):
+async def test_opz_period_uses_future_appointment_create_date(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Barber', position='Барбер', company_id=1))
@@ -14071,25 +13309,18 @@ async def test_opz_period_uses_future_appointment_create_date(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        jan = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-        feb = await client.get(
-            '/dashboard/widget/plan_fact',
-            params={'start_date': '2025-02-01', 'end_date': '2025-02-28'},
-        )
-        jan_bundle = await client.get(
-            '/dashboard/bundle',
-            params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-        )
-    app.dependency_overrides.clear()
+    jan = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
+    feb = await client.get(
+        '/dashboard/widget/plan_fact',
+        params={'start_date': '2025-02-01', 'end_date': '2025-02-28'},
+    )
+    jan_bundle = await client.get(
+        '/dashboard/bundle',
+        params={'start_date': '2025-01-01', 'end_date': '2025-01-31'},
+    )
 
     assert jan.status_code == 200
     assert feb.status_code == 200
@@ -14160,8 +13391,6 @@ async def test_dashboard_services_api_assigns_a_kpi_group(async_session):
         # Reviewed without a group is not the same as never looked at.
         assert (again['rows'][0]['kpi_group_id'], again['rows'][0]['reviewed']) == (None, True)
 
-    app.dependency_overrides.clear()
-
 
 async def _seed_one_tenant_with_two_services(async_session):
     async_session.add_all([
@@ -14180,30 +13409,23 @@ async def _seed_one_tenant_with_two_services(async_session):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_session):
+async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_session, client):
     await _seed_one_tenant_with_two_services(async_session)
 
-    async def override_db():
-        yield async_session
+    updated = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 1}],
+    })
+    ungrouped = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
+    })
+    no_op = await client.patch('/dashboard/services', json={'row_changes': []})
+    rolled_back = await client.patch('/dashboard/services', json={
+        'row_changes': [
+            {'company_id': 1, 'service_id': 20, 'kpi_group_id': 1},
+            {'company_id': 1, 'service_id': 999, 'kpi_group_id': 1},
+        ],
+    })
 
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        updated = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 1}],
-        })
-        ungrouped = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
-        })
-        no_op = await client.patch('/dashboard/services', json={'row_changes': []})
-        rolled_back = await client.patch('/dashboard/services', json={
-            'row_changes': [
-                {'company_id': 1, 'service_id': 20, 'kpi_group_id': 1},
-                {'company_id': 1, 'service_id': 999, 'kpi_group_id': 1},
-            ],
-        })
-
-    app.dependency_overrides.clear()
 
     assert updated.status_code == 200, updated.text
     normalized_row = updated.json()['data']['rows'][0]
@@ -14235,7 +13457,11 @@ async def test_dashboard_service_batch_update_is_atomic_and_normalized(async_ses
 
 
 @pytest.mark.asyncio
-async def test_dashboard_service_batch_reports_a_lost_first_membership_race_as_conflict(async_session, monkeypatch):
+async def test_dashboard_service_batch_reports_a_lost_first_membership_race_as_conflict(
+    async_session,
+    monkeypatch,
+    client,
+):
     await _seed_one_tenant_with_two_services(async_session)
     real_flush = async_session.flush
 
@@ -14247,18 +13473,10 @@ async def test_dashboard_service_batch_reports_a_lost_first_membership_race_as_c
         ))
         await real_flush(*args, **kwargs)
 
-    async def override_db():
-        yield async_session
-
     monkeypatch.setattr(async_session, 'flush', flush_after_rival_insert)
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
-            response = await client.patch('/dashboard/services', json={
-                'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
-            })
-    finally:
-        app.dependency_overrides.clear()
+    response = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': None}],
+    })
 
     assert response.status_code == 409
     assert (await async_session.execute(select(PortalAuditEvent))).scalars().all() == []
@@ -14290,7 +13508,7 @@ async def test_dashboard_service_batch_rolls_back_after_partial_apply(async_sess
 
 
 @pytest.mark.asyncio
-async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_session):
+async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_session, client):
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
         Company(id=1, title='Allowed', group_id=1, portal_account_id=1),
@@ -14303,9 +13521,6 @@ async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     async def override_access():
         return AccessContext.from_user(
             user_id=10,
@@ -14314,30 +13529,26 @@ async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_
             company_ids=[1],
         )
 
-    app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        foreign = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 2, 'service_id': 20, 'kpi_group_id': None}],
-        })
-        empty_row = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10}],
-        })
-        legacy_flag = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
-        })
-        duplicate_rows = await client.patch('/dashboard/services', json={
-            'row_changes': [
-                {'company_id': 1, 'service_id': 10, 'kpi_group_id': None},
-                {'company_id': 1, 'service_id': 10, 'kpi_group_id': None},
-            ],
-        })
-        text_group = await client.patch('/dashboard/services', json={
-            'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 'wax'}],
-        })
+    foreign = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 2, 'service_id': 20, 'kpi_group_id': None}],
+    })
+    empty_row = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 1, 'service_id': 10}],
+    })
+    legacy_flag = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 1, 'service_id': 10, 'is_extra': True}],
+    })
+    duplicate_rows = await client.patch('/dashboard/services', json={
+        'row_changes': [
+            {'company_id': 1, 'service_id': 10, 'kpi_group_id': None},
+            {'company_id': 1, 'service_id': 10, 'kpi_group_id': None},
+        ],
+    })
+    text_group = await client.patch('/dashboard/services', json={
+        'row_changes': [{'company_id': 1, 'service_id': 10, 'kpi_group_id': 'wax'}],
+    })
 
-    app.dependency_overrides.clear()
 
     assert foreign.status_code == 400
     assert foreign.json()['detail'] == 'company is not allowed'
@@ -15254,7 +14465,6 @@ async def test_plan_fact_builds_staff_leaderboards_only_when_asked(async_session
         assert asked['staff_leaderboards']
 
 
-
 def test_staff_leaderboard_average_check_is_empty_without_quantity_or_revenue():
     groups = [{
         'staff_id': 1,
@@ -15441,7 +14651,7 @@ async def test_plan_fact_plan_rules_are_none_for_an_unknown_branch_and_absent_fr
 
 
 @pytest.mark.asyncio
-async def test_plan_rules_reach_roles_without_money_and_personal_roles(async_session, monkeypatch):
+async def test_plan_rules_reach_roles_without_money_and_personal_roles(async_session, monkeypatch, client):
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     await _seed_plan_rules_branch(async_session, settings=FULL_PLAN_RULES)
     async_session.add_all([
@@ -15467,18 +14677,11 @@ async def test_plan_rules_reach_roles_without_money_and_personal_roles(async_ses
     staff.portal_user_id = 301
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
-
     manager_headers = {'Authorization': f'Bearer {await issue_access_token(async_session, 300, "manager")}'}
     barber_headers = {'Authorization': f'Bearer {await issue_access_token(async_session, 301, "barber")}'}
     params = {'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1}
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        manager = await client.get('/dashboard/widget/plan_fact', params=params, headers=manager_headers)
-        barber = await client.get('/dashboard/widget/plan_fact', params=params, headers=barber_headers)
-    app.dependency_overrides.clear()
+    manager = await client.get('/dashboard/widget/plan_fact', params=params, headers=manager_headers)
+    barber = await client.get('/dashboard/widget/plan_fact', params=params, headers=barber_headers)
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', False)
 
     expected = {

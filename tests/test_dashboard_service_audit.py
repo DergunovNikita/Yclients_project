@@ -4,13 +4,10 @@ plan save conflicts and audit, tenant-required filters, local rollbacks)."""
 from datetime import date, datetime
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
-import api
 import dashboard_service
-from api import app
 from models import (
     Company,
     Group,
@@ -145,7 +142,7 @@ async def test_plan_settings_insert_collision_is_a_conflict_and_leaves_no_audit(
 
 
 @pytest.mark.asyncio
-async def test_plan_settings_route_maps_a_conflict_to_409(async_session, monkeypatch):
+async def test_plan_settings_route_maps_a_conflict_to_409(async_session, monkeypatch, client):
     await _seed_plan_branch(async_session)
 
     async def conflict(*args, **kwargs):
@@ -153,17 +150,10 @@ async def test_plan_settings_route_maps_a_conflict_to_409(async_session, monkeyp
 
     monkeypatch.setattr('dashboard_routes.save_plan_settings', conflict)
 
-    async def override_db():
-        yield async_session
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        response = await client.post(
-            '/dashboard/plan/settings',
-            json={'month': '2025-05', 'branches': [{'company_id': 1}], 'staff': []},
-        )
-    app.dependency_overrides.clear()
+    response = await client.post(
+        '/dashboard/plan/settings',
+        json={'month': '2025-05', 'branches': [{'company_id': 1}], 'staff': []},
+    )
 
     assert response.status_code == 409
     assert response.json()['detail'] == dashboard_service.PLAN_SETTINGS_CONFLICT_DETAIL

@@ -1126,7 +1126,6 @@ async def test_one_batch_can_insert_update_and_clear_rows_together(client, seede
     ]
 
 
-
 # --- "data through": how far a typed total reaches -------------------------------------
 
 
