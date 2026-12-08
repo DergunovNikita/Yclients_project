@@ -289,7 +289,7 @@ async def _send_token_email(
 ) -> None:
     """Issue a single-use token, mail its link and commit; any failure rolls the whole thing back.
 
-    `body` gets the greeting name and the link. The caller stamps its own `*_sent_at` column.
+    `body` gets the greeting name and the link. A caller may stamp its own `*_sent_at` column.
     """
     token = await create_email_token(db, user.id, purpose, commit=False, ttl_hours=ttl_hours)
     link = _email_link(page, token)

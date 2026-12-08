@@ -56,5 +56,6 @@ def test_downgrade_returns_the_column_nullable_and_empty(migration, engine):
     (column,) = [c for c in sa.inspect(engine).get_columns('portal_users', schema='system')
                  if c['name'] == 'email_verification_sent_at']
     assert column['nullable'] is True
+    assert isinstance(column['type'], sa.DateTime)
     with engine.connect() as conn:
         assert conn.execute(sa.text('SELECT email_verification_sent_at FROM system.portal_users')).scalar_one() is None

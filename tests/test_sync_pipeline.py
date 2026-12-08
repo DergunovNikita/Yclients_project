@@ -191,6 +191,7 @@ def patch_execute_sync_dependencies(monkeypatch, db, credential, *, purge_result
 def test_full_sync_start_date_is_the_history_start_capped_at_the_end(monkeypatch):
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2000, 1, 1))
     assert full_sync_start_date(date(2026, 6, 28)) == date(2000, 1, 1)
+    assert full_sync_start_date(date(1999, 1, 1)) == date(1999, 1, 1)
 
 
 def test_full_window_starts_at_branch_reporting_start(monkeypatch):

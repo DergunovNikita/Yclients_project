@@ -154,6 +154,8 @@ async def test_a_category_is_shown_as_stored_and_a_missing_one_is_not_guessed_fr
     assert by_service[14] == 'Beard'
     assert by_service[15] == ''
     assert data['categories'] == sorted(set(data['categories'])) and '' not in data['categories']
+    # The filter compares the stored value after trimming, as the row shows it.
+    assert [row['service_id'] for row in (await _listed(client, company_id=1, q='и', category='Beard'))['rows']] == [14]
 
 
 @pytest.mark.asyncio
