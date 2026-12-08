@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from clock import utcnow
 import api
 import auth_deps
+import branches
 import dashboard_service
 from conftest import issue_access_token
 from helpers import cached_password_hash
@@ -272,3 +273,14 @@ async def test_dashboard_staff_selector_hides_portal_owner_and_manager_mirror_ro
     assert sorted(row['id'] for row in response.json()['data']) == [10, 15, 16, 17]
     # The service never lists them either: plan settings and the editors read the same staff.
     assert sorted(row['id'] for row in await dashboard_service.fetch_staff(async_session)) == [10, 15, 16, 17]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('allowed', [[], None])
+async def test_a_portal_principal_without_branches_sees_none(async_session, allowed):
+    """A principal with no branches (`force_allowed`) must get an empty scope, not the whole database."""
+    async_session.add_all([Company(id=1, title='A'), Company(id=2, title='B')])
+    await async_session.commit()
+
+    assert await branches.fetch_branches(async_session, allowed, force_allowed=True) == []
+    assert await branches.resolve_allowed_company_ids(async_session, allowed, True) == []

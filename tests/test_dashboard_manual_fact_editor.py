@@ -1631,3 +1631,28 @@ async def test_saving_no_manual_fact_rows_writes_nothing_and_returns_the_editor(
     assert (await async_session.execute(
         select(PortalAuditEvent).where(PortalAuditEvent.action == 'manual_fact.updated')
     )).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_audit_write_takes_the_manual_fact_with_it(async_session, monkeypatch):
+    """The audit row and the value share one transaction: no value may stay without its audit trail."""
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=20, name='Admin', position='Администратор', company_id=1, fired=0),
+    ])
+    await async_session.commit()
+
+    async def broken_audit(*args, **kwargs):
+        raise RuntimeError('audit is down')
+
+    monkeypatch.setattr(manual_fact_editor, 'log_portal_audit', broken_audit)
+    row = {'company_id': 1, 'staff_id': 20, 'value': 4, 'previous_value': None}
+    with pytest.raises(RuntimeError):
+        await manual_fact_editor.save_manual_facts(
+            async_session, '2025-08-31', dashboard_service.OPZ_QTY_CODE, 1, None, [row],
+            allowed_company_ids=[1], force_allowed=True, actor_user_id=None, portal_account_id=None,
+        )
+    await async_session.rollback()
+
+    assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []

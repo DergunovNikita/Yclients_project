@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import literal, select
+from sqlalchemy import event, literal, select
 from sqlalchemy.dialects import postgresql
 
 import dashboard_filters
@@ -162,3 +162,42 @@ async def test_title_contains_statements_do_not_share_a_cached_sql_string(async_
     ]
 
     assert answers == [True, False, True, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('survivor_limit, narrowed', [(20000, True), (1, False)])
+async def test_visits_read_is_narrowed_by_candidate_ids_only_up_to_the_limit(
+    async_session, monkeypatch, survivor_limit, narrowed
+):
+    """The events are the same either way, so only the query shows the narrowing: it must stop past the limit.
+
+    Past `OPZ_SURVIVOR_ID_LIMIT` one bind parameter per candidate would overflow the driver's parameter cap.
+    """
+    monkeypatch.setattr(opz_events, 'OPZ_SURVIVOR_ID_LIMIT', survivor_limit)
+    async_session.add(Company(id=1, title='Branch', timezone='UTC'))
+    async_session.add_all([
+        Appointment(id=1, company_id=1, client_id=7, staff_id=3, date=date(2025, 3, 5),
+                    datetime=datetime(2025, 3, 5, 12), attendance=1, create_date=datetime(2025, 3, 1, 9)),
+        Appointment(id=2, company_id=1, client_id=7, staff_id=3, date=date(2025, 3, 25),
+                    datetime=datetime(2025, 3, 25, 12), attendance=0, create_date=datetime(2025, 3, 5, 15)),
+        Appointment(id=3, company_id=1, client_id=8, staff_id=3, date=date(2025, 3, 6),
+                    datetime=datetime(2025, 3, 6, 12), attendance=1, create_date=datetime(2025, 3, 1, 9)),
+        Appointment(id=4, company_id=1, client_id=8, staff_id=3, date=date(2025, 3, 26),
+                    datetime=datetime(2025, 3, 26, 12), attendance=0, create_date=datetime(2025, 3, 6, 15)),
+    ])
+    await async_session.commit()
+    statements = []
+    engine = async_session.bind.sync_engine
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        await opz_events.fetch_opz_events(async_session, START, END, 1, factual_at=NOW)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+
+    visit_reads = [s for s in statements if 'appointments.staff_id' in s and 'appointments.datetime' in s]
+    assert len(visit_reads) == 1
+    assert ('appointments_1.id IN' in visit_reads[0]) is narrowed

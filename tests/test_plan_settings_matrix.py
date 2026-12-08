@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 
 import dashboard_service
 import manual_fact_editor
+import plan_settings
 import staff_roles
 from plan_settings import save_plan_settings
 from kpi_helpers import kpi_group
@@ -685,3 +686,24 @@ async def test_a_carried_over_row_the_period_rule_refuses_makes_the_month_unsava
             async_session, MONTH, [BRANCH_1, BRANCH_2], [BARBER_10, BARBER_11, ADMIN_20, BARBER_30],
             actor_user_id=None, portal_account_id=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_roles_a_save_reads_while_it_runs_are_dropped_too(async_session, freeze_now, monkeypatch):
+    """Roles resolved between the plan snapshot and the write are stale once the plan is written."""
+    sheet_says_barber = _metric(1, 20, 'barber', 'clients', 80, source=SHEET, at=SEEDED)
+    saved_month = _merge(_saved_settings_and_inputs([ADMIN_20], [BRANCH_1]), _tables(metrics=[sheet_says_barber]))
+    await _seed(async_session, saved_month)
+    freeze_now(NOW)
+    original = plan_settings._plan_settings_snapshot
+
+    async def snapshot_after_reading_roles(db, *args, **kwargs):
+        await staff_roles.administrator_role_periods_by_company(db, START, END, [1])
+        return await original(db, *args, **kwargs)
+
+    monkeypatch.setattr(plan_settings, '_plan_settings_snapshot', snapshot_after_reading_roles)
+    await save_plan_settings(async_session, MONTH, [BRANCH_1], [ADMIN_20], actor_user_id=None, portal_account_id=None)
+    monkeypatch.undo()
+
+    roles = await staff_roles.administrator_role_periods_by_company(async_session, START, END, [1])
+    assert roles[1][20] == [(START, END)]
