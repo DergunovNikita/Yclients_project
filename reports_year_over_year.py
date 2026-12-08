@@ -366,7 +366,10 @@ async def _yoy_dependencies(
 
 
 def _with_revenue_total(values: dict[str, float | int]) -> dict[str, float | int]:
-    values['revenue'] = sum(float(values[key]) for key in ('service_revenue', 'goods_revenue', 'topup_revenue'))
+    # Plain left-to-right addition, like the Overview: `sum()` of floats is compensated and lands one ulp away.
+    values['revenue'] = (
+        float(values['service_revenue']) + float(values['goods_revenue']) + float(values['topup_revenue'])
+    )
     return values
 
 

@@ -125,6 +125,15 @@ def test_extra_services_tied_on_units_and_revenue_go_by_title_ascending():
     assert titles(merge(count_rows, paid_rows, only_extra=True)) == ['А', 'Я']
 
 
+def test_extra_services_tied_on_title_too_go_by_service_id():
+    count_rows = [counted('b', 'Same', 2, service_id=7), counted('a', 'Same', 2, service_id=3)]
+    paid_rows = [paid('b', 'Same', 100.0), paid('a', 'Same', 100.0)]
+
+    rows = merge(count_rows, paid_rows, only_extra=True)
+
+    assert [row['service_id'] for row in rows] == [3, 7]
+
+
 def test_a_tie_on_the_primary_figure_is_broken_by_the_secondary_before_the_title():
     count_rows = [counted('a', 'А', 1), counted('z', 'Я', 5)]
     paid_rows = [paid('a', 'А', 100.0), paid('z', 'Я', 100.0)]

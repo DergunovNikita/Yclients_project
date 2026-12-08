@@ -306,3 +306,64 @@ async def test_the_opz_span_is_the_union_of_the_visits_its_events_rest_on_per_ye
     assert facts['appointment_dependencies'][2025] == {2: (date(2025, 1, 10), date(2025, 12, 20))}
     assert facts['monthly_appointment_dependencies'][2025][1] == {2: (date(2025, 1, 10), date(2025, 12, 20))}
     assert facts['monthly_appointment_dependencies'][2025][3] == {2: (date(2025, 3, 3), date(2025, 3, 20))}
+
+
+@pytest.mark.asyncio
+async def test_dependencies_of_another_branch_stay_out_of_a_branch_scope(async_session, branch):
+    """A payment and a visit of branch 2 must not stretch the span of branch 1 (the company scope of the read)."""
+    async_session.add_all([
+        Company(id=2, title='Other', group_id=1),
+        Appointment(id=20, company_id=2, staff_id=None, date=date(2025, 2, 3), datetime=datetime(2025, 2, 3, 12),
+                    attendance=1),
+        FinancialTransaction(id=20, company_id=2, record_id=20, date=datetime(2025, 2, 4, 15), amount=500.0,
+                             sold_item_type='service', master_id=None),
+        _visit(1, 15),
+        _payment(1, 1, 16),
+    ])
+    await async_session.commit()
+
+    facts = await reports_year_over_year.fetch_year_over_year_facts(
+        async_session, *WINDOW, 1, None, [1], factual_at=NOW
+    )
+
+    assert set(facts['appointment_dependencies']['annual'][2025]) == {1}
+    assert set(facts['appointment_dependencies']['monthly'][2025][FEBRUARY]) == {1}
+
+
+@pytest.mark.asyncio
+async def test_a_masterless_service_payment_of_another_barbers_visit_stays_out_of_a_staff_filtered_span(
+    async_session, branch,
+):
+    """Under a staff filter a payment counts through its master or its visit's barber, never because nobody owns it."""
+    async_session.add_all([
+        _visit(1, 15),
+        _visit(2, 5, staff_id=2),
+        _payment(1, 1, 16),
+        _payment(2, 2, 6, master_id=None),
+    ])
+    await async_session.commit()
+
+    facts = await reports_year_over_year.fetch_year_over_year_facts(async_session, *WINDOW, 1, 1, [1], factual_at=NOW)
+
+    assert facts['appointment_dependencies']['annual'][2025][1] == (date(2025, 2, 15), date(2025, 2, 15))
+
+
+@pytest.mark.asyncio
+async def test_the_opz_span_takes_the_latest_end_from_an_event_read_after_the_first(async_session):
+    """The widest end belongs to the second event read: keeping the first one's end would unmask OPZ too early."""
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=2, title='Salon', group_id=1, timezone='UTC'),
+        Staff(id=5, name='Barber', position='Барбер', company_id=2),
+    ])
+    await async_session.flush()
+    async_session.add_all([
+        *_rebooking(3, 4, 2, date(2025, 3, 3), date(2025, 3, 3), date(2025, 3, 5)),
+        *_rebooking(5, 6, 3, date(2025, 3, 15), date(2025, 3, 15), date(2025, 3, 20)),
+    ])
+    await async_session.commit()
+
+    facts = await reports_year_over_year.fetch_opz_year_facts(async_session, *WINDOW, 2, None, [2], factual_at=NOW)
+
+    assert facts['appointment_dependencies'][2025] == {2: (date(2025, 3, 3), date(2025, 3, 20))}
+    assert facts['monthly_appointment_dependencies'][2025][3] == {2: (date(2025, 3, 3), date(2025, 3, 20))}

@@ -126,3 +126,47 @@ async def test_a_staff_filter_narrows_services_and_goods_and_top_ups_to_that_per
 
     assert (annual['service_revenue'], annual['goods_revenue'], annual['topup_revenue']) == (500.0, 50.0, 0.0)
     assert annual['appointments'] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_month_and_a_year_with_payments_and_no_visits_still_report_their_revenue(async_session, branch):
+    """July and December have goods payments and no visit at all: their revenue is real, their visits are zero."""
+    async_session.add_all([
+        _payment(10, 7, 3, 40.0, item_type='goods_transaction'),
+        _payment(11, 12, 3, 60.0, item_type='goods_transaction'),
+        FinancialTransaction(
+            id=12, company_id=1, date=datetime(2024, 5, 3, 15), amount=25.0, sold_item_type='goods_transaction',
+            master_id=1, account_id=1,
+        ),
+    ])
+    await async_session.commit()
+
+    facts = await reports_year_over_year.fetch_year_over_year_facts(
+        async_session, date(2024, 1, 1), date(2025, 12, 31), 1, None, [1], factual_at=NOW
+    )
+
+    assert (facts['monthly'][2025][7]['goods_revenue'], facts['monthly'][2025][7]['appointments']) == (40.0, 0)
+    assert facts['annual'][2025]['goods_revenue'] == 150.0
+    assert (facts['annual'][2024]['goods_revenue'], facts['monthly'][2024][5]['goods_revenue']) == (25.0, 25.0)
+
+
+@pytest.mark.asyncio
+async def test_monthly_visits_count_only_completed_ones(async_session, branch):
+    async_session.add(Appointment(
+        id=50, company_id=1, staff_id=1, client_id=9, date=date(2025, 2, 11), datetime=datetime(2025, 2, 11, 12),
+        attendance=0,
+    ))
+    await async_session.commit()
+
+    facts = await _facts(async_session)
+
+    assert facts['monthly'][2025][FEBRUARY]['appointments'] == 1
+
+
+def test_the_year_revenue_is_added_left_to_right_like_the_overview_adds_it():
+    """`sum()` of floats is compensated: 501 + 33.33 + 33.33 differs from it in the last bit, and so would a year."""
+    total = reports_year_over_year._with_revenue_total(
+        {'service_revenue': 501.0, 'goods_revenue': 33.33, 'topup_revenue': 33.33},
+    )
+
+    assert total['revenue'] == 501.0 + 33.33 + 33.33

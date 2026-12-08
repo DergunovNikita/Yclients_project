@@ -68,7 +68,7 @@ def _summary(rows):
 
 
 @pytest.mark.asyncio
-async def test_rows_name_the_product_and_the_seller_in_date_order_without_bonus_account_payments(async_session, shop):
+async def test_rows_name_the_product_and_the_seller_without_bonus_account_payments(async_session, shop):
     """Titles come from the operation, then the catalog; an unmatched payment keeps its item id and its own master."""
     rows = await _rows(async_session)
 
@@ -85,3 +85,10 @@ async def test_a_staff_filter_keeps_the_payments_that_person_sold(async_session,
     rows = await _rows(async_session, staff_id=2)
 
     assert [row['id'] for row in rows] == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_goods_payment_after_the_data_was_current_is_not_a_row(async_session, shop):
+    rows = await _rows(async_session, factual_at=datetime(2025, 1, 11, 23))
+
+    assert [row['id'] for row in rows] == [2]
