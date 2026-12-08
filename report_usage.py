@@ -80,7 +80,7 @@ async def _write(fields: ReportUsage) -> None:
     try:
         await asyncio.wait_for(_insert(fields), WRITE_TIMEOUT_SECONDS)
     except Exception as exc:
-        # Class name only: driver errors embed the row's parameters.
+        # Analytics must never surface to the caller. Class name only: driver errors embed the row's parameters.
         logger.warning('report usage event not recorded: %s', type(exc).__name__)
 
 

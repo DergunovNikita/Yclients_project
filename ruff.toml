@@ -5,8 +5,21 @@ line-length = 120
 # timestamps are naive UTC from clock.utcnow(), a bare datetime.now() or date.today() would take the host's local time.
 # B (bugbear) and ASYNC catch real mistakes; RUF100 flags a `noqa` that no longer silences anything.
 extend-select = ["E501", "DTZ005", "DTZ011", "B", "ASYNC", "RUF100"]
-# FastAPI takes its dependencies as `Depends(...)` defaults. `zip` without `strict` is the project style.
-ignore = ["B008", "B905"]
+# `zip` without `strict` is the project style.
+ignore = ["B905"]
+
+[lint.flake8-bugbear]
+# FastAPI takes its dependencies as `Depends(...)`-style defaults; they are not mutable values, so B008 stays on for
+# everything else (a `def f(x=utcnow())` default is still caught).
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Header",
+    "fastapi.Body",
+    "fastapi.Path",
+    "fastapi.Cookie",
+    "auth_deps.require_roles",
+]
 
 [lint.per-file-ignores]
 # Names a log file after the local wall clock and stores nothing.

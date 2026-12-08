@@ -39,6 +39,8 @@ jobs:
       # No .env file exists in a fresh checkout, so config.py's fail-closed default would
       # otherwise treat this job as production and refuse to import.
       APP_ENV: test
+      # Not a secret: long enough that PyJWT does not warn about the key on every token the tests sign.
+      AUTH_JWT_SECRET: ci-tests-only-jwt-key-not-used-anywhere-else
       # The PostgreSQL tests drop schemas, so this is a throwaway service container (the name must end in `_test`).
       TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/yclients_ci_test
     services:
