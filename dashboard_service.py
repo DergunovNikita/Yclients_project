@@ -6778,6 +6778,7 @@ def _generated_plan_rows(
 
     A foreign row (not written by this editor) survives unless its branch or staff member was edited, or a row was
     generated for the same key, so the generated rows come first. `replace_existing_plan` keeps no foreign rows.
+    The generated-key guard is a guard only: today an edited key has no foreign row left to collide with.
     """
     # Plan values are generated for every group, archived ones too (their saved percents stay), so that restoring
     # a group finds its branch plan; reads only show the active groups.

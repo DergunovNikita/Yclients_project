@@ -292,23 +292,24 @@ SAVED_WITH_FIRED_STAFF = _merge(
 )
 
 
-def _fired_staff_carried_over(at):
-    barbers_c1 = [_barber_values(BARBER_10), _barber_values(BARBER_11), _barber_values(FIRED_12)]
+def _fired_staff_carried_over(at, fired=FIRED_12):
+    barbers_c1 = [_barber_values(BARBER_10), _barber_values(BARBER_11), _barber_values(fired)]
     return _tables(
         metrics=[
             *_metrics(1, 10, 'barber', _barber_values(BARBER_10), at=at),
             *_metrics(1, 11, 'barber', _barber_values(BARBER_11), at=at),
-            *_metrics(1, 12, 'barber', _barber_values(FIRED_12), at=at),
+            *_metrics(1, 12, 'barber', _barber_values(fired), at=at),
             *_metrics(1, 20, 'administrator', _admin_values(ADMIN_20), at=at),
             *_metrics(2, 30, 'barber', _barber_values(BARBER_30), at=at),
             *_metrics(1, None, None, _branch_values(barbers_c1, reviews=5), at=at),
             *_metrics(2, None, None, _branch_values([_barber_values(BARBER_30)]), at=at),
         ],
-        inputs=[_input(staff, at) for staff in (BARBER_10, BARBER_11, FIRED_12, ADMIN_20, BARBER_30)],
+        inputs=[_input(staff, at) for staff in (BARBER_10, BARBER_11, fired, ADMIN_20, BARBER_30)],
         settings=[_setting(BRANCH_1, at), _setting(BRANCH_2, at)],
     )
 
 
+FIRED_12_EDITED = {**FIRED_12, 'clients': 60}  # evenly divisible: the expected table has no rounding in it
 REPLACING_PAYLOAD = ([BRANCH_1, BRANCH_2], [BARBER_10, BARBER_11, ADMIN_20])
 
 
@@ -468,6 +469,22 @@ SCENARIOS = {
         seed=SAVED_WITH_FIRED_STAFF,
         steps=[Step(*FULL_PAYLOAD, _fired_staff_carried_over, [], [])],
     ),
+    # The editor lists the fired staff of the month, so the usual request carries them: they must not be carried
+    # over a second time on top of their own row (two rows of one key are a unique-index conflict).
+    'a fired staff member sent back in the request stays one row': Scenario(
+        seed=SAVED_WITH_FIRED_STAFF,
+        steps=[Step(
+            [BRANCH_1, BRANCH_2], [BARBER_10, BARBER_11, ADMIN_20, BARBER_30, FIRED_12], _fired_staff_carried_over,
+            [], [],
+        )],
+    ),
+    'a fired staff member edited in the request: his row is rewritten, still one row': Scenario(
+        seed=SAVED_WITH_FIRED_STAFF,
+        steps=[Step(
+            [BRANCH_1, BRANCH_2], [BARBER_10, BARBER_11, ADMIN_20, BARBER_30, FIRED_12_EDITED],
+            lambda at: _fired_staff_carried_over(at, FIRED_12_EDITED), [1], [[1, 12]],
+        )],
+    ),
     'group percent: the listed active group is replaced, archived and unlisted ones stay': Scenario(
         seed=SAVED_WITH_GROUPS,
         steps=[Step([_group_branch({'1': 12})], [BARBER_10], _wax_changed, [1], [])],
@@ -621,3 +638,20 @@ async def test_a_group_of_another_tenant_is_refused_even_when_that_tenant_is_in_
             actor_user_id=None, portal_account_id=None,
         )
     assert not (await _dump(async_session))['plan_branch_group_settings']
+
+
+@pytest.mark.asyncio
+async def test_a_carried_over_row_the_period_rule_refuses_makes_the_month_unsavable(async_session, freeze_now):
+    """Catches the staff check running before the carry-over: the carried rows are held to the same rule as typed
+    ones, so a fired employee the period no longer knows (here moved to another branch) stops the save."""
+    await _seed(async_session, SAVED_WITH_FIRED_STAFF)
+    moved = (await async_session.execute(select(Staff).where(Staff.id == 12))).scalar_one()
+    moved.company_id = 2
+    await async_session.commit()
+    freeze_now(NOW)
+
+    with pytest.raises(ValueError, match='staff does not exist or is unrelated to this period: 12'):
+        await save_plan_settings(
+            async_session, MONTH, [BRANCH_1, BRANCH_2], [BARBER_10, BARBER_11, ADMIN_20, BARBER_30],
+            actor_user_id=None, portal_account_id=None,
+        )
