@@ -7,9 +7,9 @@ import { enhanceSelect } from './customSelect.js';
 import {
   authFetch,
   getSelectedPortalAccountId,
+  guardUnsavedPage,
   hasSessionHint,
   logout,
-  registerUnsavedWork,
   requireAuthRedirect,
   setSelectedPortalAccountId,
   USER_ADMIN_ROLES,
@@ -39,7 +39,7 @@ import { buildCsv } from './adminSecurity.js';
 import { renderAlert } from './errorDetails.js';
 import { looksLikeEmail, passwordProblem, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
-import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
+import { getLocale, initAppPage, roleLabel, t } from './i18n.js';
 import { mountJumpNav } from './jumpNav.js';
 import { mountLoader } from './loader.js';
 import { branchToday, inputDateValue } from './period.js';
@@ -48,9 +48,7 @@ import { mountSortHeaders } from './tableSort.js';
 import { formatBranchDateTime, parseServerInstant } from './timestamps.js';
 import { askUnsavedLeave, createUnsavedChangesGuard, editorSaveDockState } from './unsavedChanges.js';
 
-document.documentElement.lang = getLocale();
-applyTranslations();
-mountLanguageSwitcher(document.getElementById('lang-switcher'))?.addEventListener('change', () => location.reload());
+initAppPage();
 
 const errorEl = document.getElementById('error');
 const successEl = document.getElementById('success');
@@ -1268,12 +1266,7 @@ async function confirmPendingDelete() {
   if (!pendingDelete) return;
   const { id } = pendingDelete;
   closeDeleteConfirm();
-  confirmDeleteBtn.disabled = true;
-  try {
-    await deleteUser(id);
-  } finally {
-    confirmDeleteBtn.disabled = false;
-  }
+  await withBusyButton(confirmDeleteBtn, () => deleteUser(id));
 }
 
 tableBody.addEventListener('click', async (event) => {
@@ -1462,31 +1455,29 @@ yclientsCredentialsBody.addEventListener('click', async (event) => {
   }
   if (testBtn) {
     hideYclientsCredentialsError();
-    testBtn.disabled = true;
     try {
-      await authFetch(`/auth/admin/yclients-credentials/${testBtn.dataset.testYclientsCredential}/test`, {
-        method: 'POST',
+      await withBusyButton(testBtn, async () => {
+        await authFetch(`/auth/admin/yclients-credentials/${testBtn.dataset.testYclientsCredential}/test`, {
+          method: 'POST',
+        });
+        showSuccess(t('admin.credentialsValid'));
       });
-      showSuccess(t('admin.credentialsValid'));
     } catch (error) {
       showYclientsCredentialsError(error);
-    } finally {
-      testBtn.disabled = false;
     }
   }
   if (deleteBtn && confirm(t('settings.credDeleteConfirm'))) {
     hideYclientsCredentialsError();
-    deleteBtn.disabled = true;
     try {
-      await authFetch(`/auth/admin/yclients-credentials/${deleteBtn.dataset.deleteYclientsCredential}`, {
-        method: 'DELETE',
+      await withBusyButton(deleteBtn, async () => {
+        await authFetch(`/auth/admin/yclients-credentials/${deleteBtn.dataset.deleteYclientsCredential}`, {
+          method: 'DELETE',
+        });
+        showSuccess(t('admin.credentialsDeleted'));
+        await loadYclientsCredentials();
       });
-      showSuccess(t('admin.credentialsDeleted'));
-      await loadYclientsCredentials();
     } catch (error) {
       showYclientsCredentialsError(error);
-    } finally {
-      deleteBtn.disabled = false;
     }
   }
 });
@@ -1592,17 +1583,7 @@ const credentialFormGuard = createUnsavedChangesGuard({
   onDiscard: () => {},
 });
 
-registerUnsavedWork(hasUnsavedEdits);
-
-let sessionLeaving = false;
-window.addEventListener('portal:session-transition', () => {
-  sessionLeaving = true;
-});
-window.addEventListener('beforeunload', (event) => {
-  if (sessionLeaving || !hasUnsavedEdits()) return;
-  event.preventDefault();
-  event.returnValue = '';
-});
+guardUnsavedPage(hasUnsavedEdits);
 
 document.getElementById('back-settings').addEventListener('click', () => {
   leaveGuard.run(() => {

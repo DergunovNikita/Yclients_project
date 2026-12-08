@@ -6,18 +6,16 @@ import {
   logout,
   requireAuthRedirect,
   clearLocalSession,
-  registerUnsavedWork,
+  guardUnsavedPage,
   USER_ADMIN_ROLES,
 } from './auth.js';
 import { branchOrderChanged, moveBranch } from './branchOrder.js';
-import { clearAlert, showError } from './formHelpers.js';
+import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
-import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
+import { initAppPage, roleLabel, t } from './i18n.js';
 import { formatBranchDateTime } from './timestamps.js';
 
-document.documentElement.lang = getLocale();
-applyTranslations();
-mountLanguageSwitcher(document.getElementById('lang-switcher'))?.addEventListener('change', () => location.reload());
+initAppPage();
 
 const els = {
   tabs: [...document.querySelectorAll('.settings-tab[data-tab]')],
@@ -148,7 +146,7 @@ async function loadSessions() {
       )
       .join('');
     els.sessionsList.querySelectorAll('[data-revoke]').forEach((btn) => {
-      btn.addEventListener('click', () => revokeSession(Number(btn.dataset.revoke)));
+      btn.addEventListener('click', () => revokeSession(Number(btn.dataset.revoke), btn));
     });
   } catch (error) {
     showError(els.sessionsError, error.message);
@@ -164,10 +162,12 @@ function credentialStatus(item) {
   return t('settings.credActive');
 }
 
-async function revokeSession(id) {
+async function revokeSession(id, button) {
   try {
-    await authFetch(`/auth/sessions/${id}`, { method: 'DELETE' });
-    await loadSessions();
+    await withBusyButton(button, async () => {
+      await authFetch(`/auth/sessions/${id}`, { method: 'DELETE' });
+      await loadSessions();
+    });
   } catch (error) {
     showError(els.sessionsError, error.message);
   }
@@ -216,10 +216,10 @@ async function loadCredentials() {
       )
       .join('');
     els.credentialsList.querySelectorAll('[data-toggle]').forEach((btn) => {
-      btn.addEventListener('click', () => toggleCredential(Number(btn.dataset.toggle), btn.dataset.active !== '1'));
+      btn.addEventListener('click', () => toggleCredential(Number(btn.dataset.toggle), btn.dataset.active !== '1', btn));
     });
     els.credentialsList.querySelectorAll('[data-delete]').forEach((btn) => {
-      btn.addEventListener('click', () => deleteCredential(Number(btn.dataset.delete)));
+      btn.addEventListener('click', () => deleteCredential(Number(btn.dataset.delete), btn));
     });
   } catch (error) {
     showError(els.credentialsError, error.message);
@@ -227,23 +227,27 @@ async function loadCredentials() {
   }
 }
 
-async function toggleCredential(id, isActive) {
+async function toggleCredential(id, isActive, button) {
   try {
-    await authFetch(`/auth/admin/yclients-credentials/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ is_active: isActive }),
+    await withBusyButton(button, async () => {
+      await authFetch(`/auth/admin/yclients-credentials/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: isActive }),
+      });
+      await loadCredentials();
     });
-    await loadCredentials();
   } catch (error) {
     showError(els.credentialsError, error.message);
   }
 }
 
-async function deleteCredential(id) {
+async function deleteCredential(id, button) {
   if (!confirm(t('settings.credDeleteConfirm'))) return;
   try {
-    await authFetch(`/auth/admin/yclients-credentials/${id}`, { method: 'DELETE' });
-    await loadCredentials();
+    await withBusyButton(button, async () => {
+      await authFetch(`/auth/admin/yclients-credentials/${id}`, { method: 'DELETE' });
+      await loadCredentials();
+    });
   } catch (error) {
     showError(els.credentialsError, error.message);
   }
@@ -280,18 +284,7 @@ let branchOrderSaved = [];
 let branchOrderWorking = [];
 
 const branchOrderUnsaved = () => branchOrderChanged(branchOrderSaved, branchOrderWorking);
-registerUnsavedWork(branchOrderUnsaved);
-
-// Closing the tab with a reordering that was not saved asks first; a session that ends is not the user leaving.
-let sessionLeaving = false;
-window.addEventListener('portal:session-transition', () => {
-  sessionLeaving = true;
-});
-window.addEventListener('beforeunload', (event) => {
-  if (sessionLeaving || !branchOrderUnsaved()) return;
-  event.preventDefault();
-  event.returnValue = '';
-});
+guardUnsavedPage(branchOrderUnsaved);
 
 function renderBranchOrder() {
   const last = branchOrderWorking.length - 1;

@@ -1,5 +1,6 @@
 import './auth.css';
 import { authFetch } from './auth.js';
+import { showError } from './formHelpers.js';
 import { initPage, t } from './i18n.js';
 
 initPage({ titleKey: 'verify.title' });
@@ -11,8 +12,7 @@ const successEl = document.getElementById('success');
 
 async function verify() {
   if (!token) {
-    errorEl.textContent = t('verify.missingToken');
-    errorEl.hidden = false;
+    showError(errorEl, t('verify.missingToken'));
     return;
   }
   try {
@@ -23,8 +23,7 @@ async function verify() {
     successEl.textContent = t('verify.success');
     successEl.hidden = false;
   } catch (error) {
-    errorEl.textContent = error.message;
-    errorEl.hidden = false;
+    showError(errorEl, error.message);
   }
 }
 

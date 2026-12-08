@@ -6,7 +6,7 @@ import {
   safeReturnTo,
   setSelectedPortalAccountId,
 } from './auth.js';
-import { togglePasswordVisibility, withBusyButton } from './formHelpers.js';
+import { clearAlert, showError, togglePasswordVisibility, withBusyButton } from './formHelpers.js';
 import { initPage } from './i18n.js';
 
 initPage({ titleKey: 'login.title' });
@@ -33,7 +33,7 @@ const DEMO_AUTOLOGIN = import.meta.env?.VITE_DEMO_AUTOLOGIN;
 const demoBtn = document.getElementById('demo-login');
 
 async function runDemoLogin() {
-  errorEl.hidden = true;
+  clearAlert(errorEl);
   try {
     await withBusyButton(demoBtn, async () => {
       setSelectedPortalAccountId('');
@@ -42,8 +42,7 @@ async function runDemoLogin() {
       window.location.href = loginDestination();
     });
   } catch (error) {
-    errorEl.textContent = error.message;
-    errorEl.hidden = false;
+    showError(errorEl, error.message);
   }
 }
 
@@ -65,7 +64,7 @@ if (DEMO_AUTOLOGIN && !DEMO_ORIGIN) {
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  errorEl.hidden = true;
+  clearAlert(errorEl);
   try {
     await withBusyButton(submitBtn, async () => {
       const email = document.getElementById('email').value.trim();
@@ -76,7 +75,6 @@ form.addEventListener('submit', async (event) => {
       window.location.href = loginDestination();
     });
   } catch (error) {
-    errorEl.textContent = error.message;
-    errorEl.hidden = false;
+    showError(errorEl, error.message);
   }
 });

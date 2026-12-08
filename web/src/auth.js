@@ -50,6 +50,34 @@ export function registerUnsavedWork(provider) {
   return () => unsavedWorkProviders.delete(provider);
 }
 
+/**
+ * Protects a page's unsaved input from both ways of losing it: a dead session (the session layer asks for the
+ * password instead of wiping the page, see `registerUnsavedWork`) and the tab closing (the browser asks first).
+ * A session that ends or changes hands is not the user leaving, so the browser prompt would only block that redirect.
+ *
+ * @param {() => boolean} hasUnsaved - true while the page has unsaved or in-flight edits
+ * @returns {() => void} removes the provider and both listeners
+ */
+export function guardUnsavedPage(hasUnsaved) {
+  const unregister = registerUnsavedWork(hasUnsaved);
+  let sessionLeaving = false;
+  const markSessionLeaving = () => {
+    sessionLeaving = true;
+  };
+  const askBeforeClosing = (event) => {
+    if (sessionLeaving || !hasUnsaved()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  };
+  window.addEventListener('portal:session-transition', markSessionLeaving);
+  window.addEventListener('beforeunload', askBeforeClosing);
+  return () => {
+    unregister();
+    window.removeEventListener('portal:session-transition', markSessionLeaving);
+    window.removeEventListener('beforeunload', askBeforeClosing);
+  };
+}
+
 function hasUnsavedWork() {
   return [...unsavedWorkProviders].some((provider) => {
     try {

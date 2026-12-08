@@ -1,6 +1,6 @@
 import './auth.css';
 import { authFetch } from './auth.js';
-import { withBusyButton } from './formHelpers.js';
+import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { initPage, t } from './i18n.js';
 
 initPage({ titleKey: 'register.title' });
@@ -12,7 +12,7 @@ const submitBtn = document.getElementById('submit');
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  errorEl.hidden = true;
+  clearAlert(errorEl);
   successEl.hidden = true;
   try {
     await withBusyButton(submitBtn, async () => {
@@ -30,7 +30,6 @@ form.addEventListener('submit', async (event) => {
       form.reset();
     });
   } catch (error) {
-    errorEl.textContent = error.message;
-    errorEl.hidden = false;
+    showError(errorEl, error.message);
   }
 });

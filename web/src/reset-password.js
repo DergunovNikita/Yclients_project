@@ -1,6 +1,6 @@
 import './auth.css';
 import { authFetch } from './auth.js';
-import { withBusyButton } from './formHelpers.js';
+import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { initPage, t } from './i18n.js';
 
 initPage({ titleKey: 'reset.title' });
@@ -13,14 +13,13 @@ const successEl = document.getElementById('success');
 const submitBtn = document.getElementById('submit');
 
 if (!token) {
-  errorEl.textContent = t('reset.missingToken');
-  errorEl.hidden = false;
+  showError(errorEl, t('reset.missingToken'));
   submitBtn.disabled = true;
 }
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  errorEl.hidden = true;
+  clearAlert(errorEl);
   successEl.hidden = true;
   try {
     await withBusyButton(submitBtn, async () => {
@@ -36,7 +35,6 @@ form.addEventListener('submit', async (event) => {
       }, 1500);
     });
   } catch (error) {
-    errorEl.textContent = error.message;
-    errorEl.hidden = false;
+    showError(errorEl, error.message);
   }
 });

@@ -143,16 +143,32 @@ export function mountLanguageSwitcher(container, { beforeChange, afterChange } =
   return select;
 }
 
-/**
- * Start of a public auth page: document language, translated markup, the page title and a language switcher
- * that keeps the title in step.
- */
-export function initPage({ titleKey }) {
+// The handler sits on the container, not on the <select>: the select's change event bubbles up to it, and the wiring
+// then does not depend on a switcher being mounted (with a single shipped locale there is none).
+function startPage(onLocaleChange) {
+  const container = document.getElementById('lang-switcher');
   document.documentElement.lang = getLocale();
   applyTranslations();
+  mountLanguageSwitcher(container);
+  container?.addEventListener('change', onLocaleChange);
+}
+
+/**
+ * Start of a public auth page: document language, translated markup, the page title and a language switcher
+ * that keeps the title in step. The markup is static, so translating it in place is enough.
+ */
+export function initPage({ titleKey }) {
   const syncTitle = () => {
     document.title = `${t(titleKey)} — ${t('brand.name')}`;
   };
   syncTitle();
-  mountLanguageSwitcher(document.getElementById('lang-switcher'))?.addEventListener('change', syncTitle);
+  startPage(syncTitle);
+}
+
+/**
+ * Start of a signed-in page: the same, but its content is drawn by script with `t()`, so a language change redraws
+ * it through `onLocaleChange` (a page reload unless the page can redraw itself).
+ */
+export function initAppPage({ onLocaleChange = () => location.reload() } = {}) {
+  startPage(onLocaleChange);
 }

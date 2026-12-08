@@ -932,6 +932,71 @@ test('a dead session without unsaved work still leaves the page at once', async 
   assert.match(window.location.href, /^\/login\.html\?return_to=/);
 });
 
+function closeTab() {
+  const event = {
+    type: 'beforeunload',
+    returnValue: undefined,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+  };
+  window.dispatchEvent(event);
+  return event;
+}
+
+test('closing a tab that holds unsaved input asks first, and stops asking once the input is gone', async () => {
+  const { auth } = await loadAuthModule();
+  let unsaved = true;
+  const dispose = auth.guardUnsavedPage(() => unsaved);
+
+  const closing = closeTab();
+  assert.equal(closing.defaultPrevented, true, 'the browser is told to ask before closing');
+  assert.equal(closing.returnValue, '', 'and so are the browsers that only look at returnValue');
+  unsaved = false;
+  assert.equal(closeTab().defaultPrevented, false, 'a page with nothing to lose closes without a prompt');
+  dispose();
+});
+
+test('a session that ends is not the user closing the tab, so it is never held back by the prompt', async () => {
+  const { auth } = await loadAuthModule();
+  const dispose = auth.guardUnsavedPage(() => true);
+
+  window.dispatchEvent({ type: 'portal:session-transition', detail: { reason: 'ended' } });
+
+  assert.equal(closeTab().defaultPrevented, false, 'the redirect for a dead session is not blocked');
+  dispose();
+});
+
+test('a guarded page that loses its session asks for the password instead of wiping its input', async () => {
+  const auth = await signedInAuth();
+  const { modal, parts } = installFakeReauthModal();
+  const dispose = auth.guardUnsavedPage(() => true);
+  globalThis.fetch = deadSessionFetch();
+
+  const probe = auth.revalidateSessionIdentity({ force: true });
+  await settle();
+  await settle();
+
+  assert.equal(modal.hidden, false, 'the session layer sees the guarded page as holding unsaved work');
+  assert.equal(document.body.cleared, false);
+
+  parts['#reauth-cancel'].dispatchEvent({ type: 'click' });
+  await probe;
+  dispose();
+});
+
+test('a disposed guard stops protecting the page: no prompt on closing, and a dead session leaves at once', async () => {
+  const auth = await signedInAuth();
+  const { modal } = installFakeReauthModal();
+  auth.guardUnsavedPage(() => true)();
+  globalThis.fetch = deadSessionFetch();
+
+  assert.equal(closeTab().defaultPrevented, false);
+  await auth.revalidateSessionIdentity({ force: true });
+
+  assert.equal(modal.hidden, true);
+  assert.equal(document.body.cleared, true);
+});
+
 test('signing the same user in again through the dialog keeps the page and its input', async () => {
   const auth = await signedInAuth();
   const { modal, parts } = installFakeReauthModal();

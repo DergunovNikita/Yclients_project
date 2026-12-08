@@ -25,9 +25,9 @@ import {
   authFetch,
   ensureOnboardingComplete,
   getSelectedPortalAccountId,
+  guardUnsavedPage,
   loadCurrentUserQuietly,
   redirectToLogin,
-  registerUnsavedWork,
   requiresLogin,
   setSelectedPortalAccountId,
 } from './auth.js';
@@ -646,16 +646,12 @@ function restoreHistoryPosition(delta) {
   });
 }
 
-// Whatever the editors hold that is not on the server yet. The session layer asks before it wipes the
-// page for a dead session, and the beforeunload guard asks before the tab closes.
-function hasUnsavedEditorWork() { return anyEditorUnsaved(editorsByView); }
-registerUnsavedWork(hasUnsavedEditorWork);
+// Whatever the editors hold that is not on the server yet: the session layer asks before it wipes the page for a dead
+// session, and the browser asks before the tab closes.
+guardUnsavedPage(() => anyEditorUnsaved(editorsByView));
 
-// The page is being torn down on purpose (logout, session ended, another user): the browser's
-// "leave this site?" prompt would only block the redirect, and the input is already preserved.
-let sessionLeaving = false;
+// The page is being torn down on purpose (logout, session ended, another user): nothing may keep working for it.
 window.addEventListener('portal:session-transition', () => {
-  sessionLeaving = true;
   Object.values(viewRequestScopes).forEach((scope) => scope.abort());
   kpiGroupsRequests.abort();
   Object.values(viewLoaders).forEach((loader) => loader.stop());
@@ -664,6 +660,7 @@ window.addEventListener('portal:session-transition', () => {
   hiddenPlanMetricCodes = new Set();
   setPlanColumnPickerOpen(false);
   renderPlanColumnPicker();
+  cancelPeriodReloads();
 });
 
 // Read on every call: the branch day moves under an open tab, and `today` picks the Yandex Pay editor.
@@ -3446,7 +3443,6 @@ const cancelPeriodReloads = () => {
   overviewReload.cancel();
   planReload.cancel();
 };
-window.addEventListener('portal:session-transition', cancelPeriodReloads);
 
 function stepOverviewPeriod(step) {
   const filter = filterEls.overview;
@@ -3824,10 +3820,5 @@ window.addEventListener('hashchange', async (event) => {
   } finally {
     handlingHistoryNavigation = false;
   }
-});
-window.addEventListener('beforeunload', (event) => {
-  if (sessionLeaving || !hasUnsavedEditorWork()) return;
-  event.preventDefault();
-  event.returnValue = '';
 });
 init();

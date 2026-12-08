@@ -1,13 +1,11 @@
 import './auth.css';
 import './onboarding.css';
 import { authFetch, loadCurrentUser, requireAuthRedirect } from './auth.js';
-import { clearAlert, showError } from './formHelpers.js';
+import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
-import { applyTranslations, getLocale, mountLanguageSwitcher, t } from './i18n.js';
+import { initAppPage, t } from './i18n.js';
 
-document.documentElement.lang = getLocale();
-applyTranslations();
-mountLanguageSwitcher(document.getElementById('lang-switcher'))?.addEventListener('change', () => refreshState());
+initAppPage({ onLocaleChange: refreshState });
 
 const els = {
   loading: document.getElementById('step-loading'),
@@ -103,27 +101,27 @@ async function refreshState() {
 els.credsForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   clearAlert(els.credsError);
-  els.credsSubmit.disabled = true;
   els.credsSubmit.textContent = t('onboarding.credsSubmitLoading');
   try {
-    const body = {
-      title: document.getElementById('title').value.trim() || 'YClients integration',
-      partner_token: document.getElementById('partner_token').value.trim(),
-      login: document.getElementById('login').value.trim(),
-      password: document.getElementById('password').value,
-    };
-    const response = await authFetch('/onboarding/credentials', {
-      method: 'POST',
-      body: JSON.stringify(body),
+    await withBusyButton(els.credsSubmit, async () => {
+      const body = {
+        title: document.getElementById('title').value.trim() || 'YClients integration',
+        partner_token: document.getElementById('partner_token').value.trim(),
+        login: document.getElementById('login').value.trim(),
+        password: document.getElementById('password').value,
+      };
+      const response = await authFetch('/onboarding/credentials', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      credentialId = response.data.credential_id;
+      availableCompanies = response.data.companies || [];
+      renderBranches(availableCompanies);
+      showStep('pending_branches');
     });
-    credentialId = response.data.credential_id;
-    availableCompanies = response.data.companies || [];
-    renderBranches(availableCompanies);
-    showStep('pending_branches');
   } catch (error) {
     showError(els.credsError, error.message);
   } finally {
-    els.credsSubmit.disabled = false;
     els.credsSubmit.textContent = t('onboarding.credsSubmit');
   }
 });
@@ -142,18 +140,18 @@ els.branchesForm.addEventListener('submit', async (event) => {
     showError(els.branchesError, t('onboarding.needCreds'));
     return;
   }
-  els.branchesSubmit.disabled = true;
   els.branchesSubmit.textContent = t('onboarding.branchesSubmitLoading');
   try {
-    await authFetch('/onboarding/branches', {
-      method: 'POST',
-      body: JSON.stringify({ credential_id: credentialId, company_ids }),
+    await withBusyButton(els.branchesSubmit, async () => {
+      await authFetch('/onboarding/branches', {
+        method: 'POST',
+        body: JSON.stringify({ credential_id: credentialId, company_ids }),
+      });
+      showStep('done');
     });
-    showStep('done');
   } catch (error) {
     showError(els.branchesError, error.message);
   } finally {
-    els.branchesSubmit.disabled = false;
     els.branchesSubmit.textContent = t('onboarding.branchesSubmit');
   }
 });
