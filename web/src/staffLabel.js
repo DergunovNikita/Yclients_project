@@ -30,6 +30,15 @@ export function staffOption(staff, { branchTitle = '', translate }) {
   return { name, text };
 }
 
+// Options of a staff selector: the branch is named in the label unless exactly one is chosen (the list then spans
+// several). Shared by the dashboard and the report viewer, which draw the options their own way.
+export function staffFilterOptions(staffItems, { singleBranch, translate }) {
+  return (staffItems || []).map((staff) => ({
+    value: staff.id,
+    ...staffOption(staff, { branchTitle: singleBranch ? '' : branchRowTitle(staff, translate), translate }),
+  }));
+}
+
 // The hand-entry editors are for administrators only: a person who is a barber all period has no row there.
 export function administratorsOnly(staffItems) {
   return (staffItems || []).filter((staff) => staff.category === 'administrator' || staff.category === 'mixed');

@@ -146,7 +146,7 @@ import { openTableSnapshot } from './tableSnapshot.js';
 import { mountLoader, stopLoaderWithRequest } from './loader.js';
 import { bindDraftFlush, createDraftController, fingerprint } from './editorDrafts.js';
 import { formatBranchDateTime } from './timestamps.js';
-import { administratorsOnly, branchRowTitle, staffOption } from './staffLabel.js';
+import { administratorsOnly, branchRowTitle, staffFilterOptions } from './staffLabel.js';
 import {
   canPickLevel,
   chosenLevels,
@@ -3309,13 +3309,9 @@ async function loadStaff(filter, { force = false } = {}) {
     filter.staff.innerHTML = '';
     // The branch is named in the label unless exactly one is chosen: the list then spans several.
     const singleBranch = selectedValues(filter.branch).length === 1;
-    staffOptions.forEach((staff) => {
+    staffFilterOptions(staffOptions, { singleBranch, translate: t }).forEach(({ value, text, name }) => {
       const option = document.createElement('option');
-      option.value = staff.id;
-      const { name, text } = staffOption(staff, {
-        branchTitle: singleBranch ? '' : branchRowTitle(staff, t),
-        translate: t,
-      });
+      option.value = value;
       option.textContent = text;
       option.dataset.name = name;
       filter.staff.appendChild(option);

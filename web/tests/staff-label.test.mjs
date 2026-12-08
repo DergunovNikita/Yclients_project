@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { administratorsOnly, branchRowTitle, staffOption, staffRoleLabel } from '../src/staffLabel.js';
+import {
+  administratorsOnly, branchRowTitle, staffFilterOptions, staffOption, staffRoleLabel,
+} from '../src/staffLabel.js';
 
 const translate = (key) => ({
   'dash.staffRoleAdministrator': 'администратор',
@@ -60,4 +62,41 @@ test('the entry editors list administrators, including those who also work as ba
   ];
   assert.deepEqual(administratorsOnly(people).map((person) => person.id), [1, 3]);
   assert.deepEqual(administratorsOnly(undefined), []);
+});
+
+test('the staff selector names the branch only when the list spans several', () => {
+  const tr = (key, params) => (params ? `${key}:${params.id}` : translate(key));
+  const people = [
+    { id: 4, name: 'Barber B', category: 'barber', company_id: 7, company_title: 'Branch A' },
+    { id: 5, name: 'Admin A', category: 'administrator', company_id: 8, company_title: '' },
+  ];
+
+  const several = staffFilterOptions(people, { singleBranch: false, translate: tr });
+  const single = staffFilterOptions(people, { singleBranch: true, translate: tr });
+
+  assert.deepEqual(several.map((option) => option.value), [4, 5]);
+  assert.equal(several[0].text, staffOption(people[0], { branchTitle: 'Branch A', translate: tr }).text);
+  assert.notEqual(single[0].text, several[0].text);
+  assert.equal(single[0].text, staffOption(people[0], { translate: tr }).text);
+  // The bare name is what the section titles read: with the branch only when the list spans several.
+  assert.equal(single[0].name, 'Barber B');
+  assert.equal(several[0].name, 'Barber B · Branch A');
+});
+
+test('a branch without a title is named the same way in every staff selector', () => {
+  const tr = (key, params) => (params ? `${key}:${params.id}` : translate(key));
+  const [option] = staffFilterOptions(
+    [{ id: 5, name: 'Admin A', category: 'administrator', company_id: 8, company_title: '' }],
+    { singleBranch: false, translate: tr },
+  );
+
+  assert.equal(option.text, staffOption(
+    { name: 'Admin A', category: 'administrator' },
+    { branchTitle: branchRowTitle({ company_title: '', company_id: 8 }, tr), translate: tr },
+  ).text);
+  assert.ok(!option.text.endsWith(' · 8'));
+});
+
+test('an empty staff list gives no options', () => {
+  assert.deepEqual(staffFilterOptions(undefined, { singleBranch: false, translate }), []);
 });

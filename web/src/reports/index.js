@@ -22,7 +22,7 @@ import { decodePathSegment, migrateFavorites, resolveReportRoute } from './routi
 import { renderReportData } from './renderers/generic.js';
 import { intlLocale, t } from '../i18n.js';
 import { branchesForPeriod } from '../reportingWindow.js';
-import { staffOption } from '../staffLabel.js';
+import { staffFilterOptions } from '../staffLabel.js';
 import { mountLoader } from '../loader.js';
 import { openTableSnapshot } from '../tableSnapshot.js';
 import { chosenLevels, levelIdsParam, levelSelection, selectableLevelOptions } from '../staffLevels.js';
@@ -555,13 +555,9 @@ export function initReports({
       const selected = keepListed(desiredStaffIds, staff.map((person) => person.id));
       // The branch is named in the label unless exactly one is chosen: the list then spans several.
       const singleBranch = selectedValues(els.branch).length === 1;
-      els.staff.innerHTML = staff.map((person) => {
-        const { name, text } = staffOption(person, {
-          branchTitle: singleBranch ? '' : person.company_title || String(person.company_id),
-          translate: t,
-        });
-        return optionHtml(person.id, text, selected, name);
-      }).join('');
+      els.staff.innerHTML = staffFilterOptions(staff, { singleBranch, translate: t })
+        .map(({ value, text, name }) => optionHtml(value, text, selected, name))
+        .join('');
       refreshSelect(els.staff);
       state.staffLoaded = true;
       state.staffIds = staff.map((person) => person.id);
