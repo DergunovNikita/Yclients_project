@@ -433,7 +433,7 @@ def test_run_sync_job_locks_on_a_connection_no_pooled_session_can_take(monkeypat
     Reproduced against real PostgreSQL. This test needs no database: it pins the structural
     invariant that the acquire and the release target one dedicated connection, which is
     what makes the reproduction impossible. tests/test_postgres_integration.py proves the
-    behaviour itself, but never runs in CI (it needs TEST_DATABASE_URL).
+    behaviour itself against a real PostgreSQL (CI starts one for it).
     """
     import sync_orchestrator
 

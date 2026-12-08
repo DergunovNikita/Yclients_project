@@ -13,6 +13,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from clock import utcnow
@@ -89,6 +90,27 @@ PUBLIC_TABLES = [
     ManualPaymentAmount.__table__,
     ManualPaymentDailyAmount.__table__,
 ]
+
+
+_LOCAL_DATABASE_HOSTS = {'127.0.0.1', 'localhost', '::1'}
+
+
+def assert_safe_test_database(url) -> None:
+    """Refuse a TEST_DATABASE_URL that is not a local throwaway database.
+
+    The PostgreSQL tests drop the `public` and `system` schemas, so every test that reads
+    TEST_DATABASE_URL must get its URL through here before it connects.
+    """
+    from config import DB_NAME
+
+    parsed = make_url(url) if isinstance(url, str) else url
+    if parsed.host not in _LOCAL_DATABASE_HOSTS:
+        raise RuntimeError(f'TEST_DATABASE_URL host {parsed.host!r} is not local; refusing to drop schemas')
+    database = parsed.database or ''
+    if not database.endswith('_test'):
+        raise RuntimeError(f'TEST_DATABASE_URL database {database!r} must end with "_test"; refusing to drop schemas')
+    if database == DB_NAME:
+        raise RuntimeError(f'TEST_DATABASE_URL points at the application database {database!r}')
 
 
 @pytest.fixture(autouse=True)

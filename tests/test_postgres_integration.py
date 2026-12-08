@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 import dashboard_service
+from conftest import assert_safe_test_database
 from clock import utcnow
 import sync_orchestrator
 import sync_worker
@@ -142,8 +143,15 @@ def test_advisory_lock_prevents_parallel_runs(pg_session_factory):
         session_two.close()
 
 
-def _bind_database_to_test_url() -> Database:
+def _test_database_url():
+    """The one way to get the URL: it never reaches a DROP or an engine without the safety check."""
     url = make_url(TEST_DATABASE_URL)
+    assert_safe_test_database(url)
+    return url
+
+
+def _bind_database_to_test_url() -> Database:
+    url = _test_database_url()
     return Database(url.host, url.port or 5432, url.database, url.username, url.password or '')
 
 
@@ -350,7 +358,7 @@ def test_worker_processes_queued_job(pg_session_factory, monkeypatch):
 async def test_postgres_administrator_attribution_uses_local_shifts_and_role_periods(
     pg_session_factory,
 ):
-    async_url = make_url(TEST_DATABASE_URL).set(drivername='postgresql+asyncpg')
+    async_url = _test_database_url().set(drivername='postgresql+asyncpg')
     engine = create_async_engine(async_url)
     try:
         async with AsyncSession(engine) as db:
@@ -615,7 +623,7 @@ def test_deleting_a_credential_referenced_by_sync_jobs_keeps_the_history(pg_sess
 @pytest.mark.asyncio
 async def test_postgres_opz_split_counts_first_visits_per_branch(pg_session_factory):
     """The tuple IN and the grouped first-day join only run on PostgreSQL in production."""
-    async_url = make_url(TEST_DATABASE_URL).set(drivername='postgresql+asyncpg')
+    async_url = _test_database_url().set(drivername='postgresql+asyncpg')
     engine = create_async_engine(async_url)
 
     def visit(id, company_id, client_id, day, created=None, attendance=1):
@@ -671,7 +679,7 @@ async def test_postgres_branch_order_puts_the_saved_order_first_and_unsaved_bran
     pg_session_factory,
 ):
     """NULLS LAST and the correlated sort_order subquery are PostgreSQL behaviour; the row lock is a no-op elsewhere."""
-    async_url = make_url(TEST_DATABASE_URL).set(drivername='postgresql+asyncpg')
+    async_url = _test_database_url().set(drivername='postgresql+asyncpg')
     engine = create_async_engine(async_url)
     try:
         async with AsyncSession(engine) as db:
@@ -728,7 +736,7 @@ async def test_postgres_racing_links_give_a_row_and_a_branch_to_one_winner(pg_se
 
     from portal_staff_link import StaffLinkConflict, link_staff
 
-    async_url = make_url(TEST_DATABASE_URL).set(drivername='postgresql+asyncpg')
+    async_url = _test_database_url().set(drivername='postgresql+asyncpg')
     engine = create_async_engine(async_url)
 
     def account(user_id, role='admin'):

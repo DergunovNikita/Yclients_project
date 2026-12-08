@@ -39,6 +39,18 @@ jobs:
       # No .env file exists in a fresh checkout, so config.py's fail-closed default would
       # otherwise treat this job as production and refuse to import.
       APP_ENV: test
+      # The PostgreSQL tests drop schemas, so this is a throwaway service container (the name must end in `_test`).
+      TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/yclients_ci_test
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: yclients_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v5

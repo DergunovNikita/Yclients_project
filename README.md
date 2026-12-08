@@ -245,7 +245,7 @@ python scripts/enqueue-sync.py --status                          # текущи�
 Postgres integration tests:
 
 ```bash
-TEST_DATABASE_URL=postgresql+psycopg2://postgres:changeme@127.0.0.1:5432/yclients_test \
+TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
 ./scripts/check.sh tests/test_postgres_integration.py
 ```
 

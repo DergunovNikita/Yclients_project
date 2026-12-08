@@ -1712,8 +1712,9 @@ pytest tests/                           # все тесты; `pytest.ini` зад
 pytest tests/test_sync_parsing.py       # unit без БД
 pytest tests/test_api.py                # app-уровень: auth-гейты, sync control, health-пробы, middleware (SQLite in-memory)
 
-# Интеграционные (нужен PostgreSQL)
-TEST_DATABASE_URL=postgresql+psycopg2://postgres:pass@localhost/test_db \
+# Интеграционные (нужен PostgreSQL; тесты дропают схемы `public` и `system`)
+# база обязана быть локальной и оканчиваться на `_test` — иначе тесты откажутся запускаться; в CI переменную задаёт сервис PostgreSQL
+TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
   pytest tests/test_postgres_integration.py
 ```
 
