@@ -20,6 +20,7 @@ WINDOW = (date(2026, 8, 1), date(2026, 8, 31))
 @pytest.fixture(autouse=True)
 def frozen_now(monkeypatch, freeze_now):
     monkeypatch.setattr(dashboard_reports, '_report_now', lambda: NOW)
+    # The rest of the dashboard path (branch day, reporting windows) reads the clock itself, not through the seam.
     freeze_now(NOW)
 
 

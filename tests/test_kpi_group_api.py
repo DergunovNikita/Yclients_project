@@ -234,7 +234,11 @@ async def test_a_service_is_assigned_and_the_audit_records_the_move(client, seed
 
 @pytest.mark.asyncio
 async def test_service_membership_stamp_uses_the_dashboard_clock(client, seeded, freeze_now):
-    """A new and a moved membership are both stamped with the dashboard's 'now', so a test can freeze that stamp."""
+    """A new and a moved membership are stamped with the dashboard's 'now'.
+
+    Catches `kpi_group_admin` binding its own clock: its stamps would then follow the real date while every test
+    that freezes the dashboard's 'now' (the month-to-date and midnight-boundary ones) depends on the calendar.
+    """
     moment = datetime(2026, 3, 1, 9, 0)
     freeze_now(moment)
 
@@ -580,6 +584,28 @@ async def test_tenants_do_not_see_or_touch_each_others_groups(client):
     assert [group['id'] for group in own.json()['data']['groups']] == [4]
     assert stolen.status_code == 404
     assert [group['id'] for group in spoofed.json()['data']['groups']] == [4]
+
+
+@pytest.mark.asyncio
+async def test_group_stamps_use_the_dashboard_clock(client, seeded, freeze_now):
+    """A created and an edited group carry the dashboard's 'now' in `created_at` / `updated_at`.
+
+    Catches `create_group` / `update_groups` reading their own clock, the same break as for membership stamps.
+    """
+    moment = datetime(2026, 3, 1, 9, 0)
+    freeze_now(moment)
+
+    created = await client.post(GROUPS, headers=_auth('owner'), json={'title': 'Frozen'})
+    assert created.status_code == 200, created.text
+    new_id = created.json()['data']['group']['id']
+    later = datetime(2026, 3, 2, 10, 30)
+    freeze_now(later)
+    edited = await client.patch(GROUPS, headers=_auth('owner'), json={'changes': [{'id': new_id, 'title': 'Edited'}]})
+    assert edited.status_code == 200, edited.text
+
+    seeded.expire_all()
+    group = (await seeded.execute(select(KpiGroup).where(KpiGroup.id == new_id))).scalar_one()
+    assert (group.created_at, group.updated_at) == (moment, later)
 
 
 @pytest.mark.asyncio

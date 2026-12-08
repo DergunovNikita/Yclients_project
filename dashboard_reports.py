@@ -40,7 +40,7 @@ REPORT_GRANULARITIES = {'day', 'week', 'month'}
 
 def _report_now() -> datetime:
     # Reports read the same clock as the rest of the dashboard, through the module so that
-    # freezing `dashboard_service.factual_now` reaches reports too.
+    # freezing the dashboard clock (`freeze_now`) reaches reports too.
     return dashboard_service.factual_now()
 
 
