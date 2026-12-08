@@ -21,7 +21,7 @@ from dashboard_service import factual_branch_date
 from database import init_database
 from models import Appointment, Company
 from sync_control import SyncControlService
-from sync_pipeline import _build_api_for_credential, sync_staff_schedules
+from sync_pipeline import build_api_for_credential, sync_staff_schedules
 from yclients_credentials import (
     YClientsCredentialValue,
     load_active_credentials_sync,
@@ -137,7 +137,7 @@ def main() -> int:
 
             cache_key = (credential.id, credential.partner_token, credential.login)
             if cache_key not in api_by_credential:
-                api = _build_api_for_credential(credential)
+                api = build_api_for_credential(credential)
                 if api is None:
                     print(f'[{company.id}] skipped: YClients authentication failed')
                     failed += 1

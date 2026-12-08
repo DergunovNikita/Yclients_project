@@ -220,7 +220,7 @@ def test_backfill_uses_the_requested_stored_credential_for_every_branch(monkeypa
     built = []
     monkeypatch.setattr(
         backfill_staff_schedules,
-        '_build_api_for_credential',
+        'build_api_for_credential',
         lambda credential: built.append(credential.id) or object(),
     )
     synced = []

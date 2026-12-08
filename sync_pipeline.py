@@ -609,7 +609,7 @@ def get_target_companies(db, company_ids: Iterable[int] | None = None):
     return query.order_by(Company.title.asc(), Company.id.asc()).all()
 
 
-def _build_api_for_credential(credential: YClientsCredentialValue) -> YClientsAPI | None:
+def build_api_for_credential(credential: YClientsCredentialValue) -> YClientsAPI | None:
     adapter = adapter_from_payload(
         SOURCE_YCLIENTS,
         partner_token=credential.partner_token,
@@ -2033,7 +2033,7 @@ def execute_sync(
 
             auth_error: str | None = None
             try:
-                company_api = _build_api_for_credential(credential)
+                company_api = build_api_for_credential(credential)
             except Exception as exc:
                 # One tenant's bad auth reply must not stop the tenants after it in this run.
                 company_api = None

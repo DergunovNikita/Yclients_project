@@ -171,7 +171,7 @@ def patch_execute_sync_credentials(monkeypatch, db, credentials, api_factory=lam
     monkeypatch.setattr(sync_pipeline, 'init_database', lambda *_args, **_kwargs: FakeSyncDatabase(db))
     monkeypatch.setattr(sync_pipeline, 'load_active_credentials_sync', lambda *_args, **_kwargs: credentials)
     monkeypatch.setattr(sync_pipeline, '_undecryptable_credentials', lambda *_a, **_k: [])
-    monkeypatch.setattr(sync_pipeline, '_build_api_for_credential', api_factory)
+    monkeypatch.setattr(sync_pipeline, 'build_api_for_credential', api_factory)
     monkeypatch.setattr(sync_pipeline, 'mark_credential_success_sync', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(sync_pipeline, 'mark_credential_failure_sync', lambda *_args, **_kwargs: None)
 
@@ -994,7 +994,7 @@ def test_execute_sync_skips_credentials_without_assigned_companies(monkeypatch):
         monkeypatch.setattr(sync_pipeline, 'init_database', lambda *_args, **_kwargs: FakeSyncDatabase(db))
         monkeypatch.setattr(sync_pipeline, 'load_active_credentials_sync', lambda *_args, **_kwargs: [credential])
         monkeypatch.setattr(sync_pipeline, '_undecryptable_credentials', lambda *_a, **_k: [])
-        monkeypatch.setattr(sync_pipeline, '_build_api_for_credential', lambda _credential: FakeSyncAPI())
+        monkeypatch.setattr(sync_pipeline, 'build_api_for_credential', lambda _credential: FakeSyncAPI())
         monkeypatch.setattr(sync_pipeline, 'mark_credential_success_sync', lambda *_args, **_kwargs: None)
         monkeypatch.setattr(sync_pipeline, 'mark_credential_failure_sync', lambda *_args, **_kwargs: None)
 
@@ -2054,7 +2054,7 @@ def test_evening_utc_sync_ignores_the_day_yclients_adds_before_the_schedule_wind
         )
         patch_execute_sync_dependencies(monkeypatch, db, credential)
         monkeypatch.setattr(sync_pipeline, 'sync_staff_schedules', real_sync_staff_schedules)
-        monkeypatch.setattr(sync_pipeline, '_build_api_for_credential', lambda _credential: EveningUTCScheduleAPI())
+        monkeypatch.setattr(sync_pipeline, 'build_api_for_credential', lambda _credential: EveningUTCScheduleAPI())
 
         # date.today() of the UTC sync container at 2026-09-29 20:00 UTC (23:00 in Moscow).
         result = execute_sync(mode='incremental', end_date=date(2026, 9, 29), portal_account_id=7)
