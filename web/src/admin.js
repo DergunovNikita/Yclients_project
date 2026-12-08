@@ -376,22 +376,12 @@ function applyAdminMeta() {
   renderRoleOptions(createRoleSelect, createRoleDropdown, roles.filter((role) => !STAFF_ACCOUNT_ROLES.includes(role)));
   renderBranchOptions(createBranchSelect, createBranchDropdown);
 
-  if (adminRoleLabel) {
-    adminRoleLabel.textContent = roleLabel(adminMeta?.role) || 'admin';
-  }
-  if (openCreateUserBtn) {
-    openCreateUserBtn.hidden = !canManage;
-  }
+  adminRoleLabel.textContent = roleLabel(adminMeta?.role) || 'admin';
+  openCreateUserBtn.hidden = !canManage;
   // Bulk creation sends an invite to each address; with mail that never leaves it would only create accounts nobody can open.
-  if (provisionAccountsBtn) {
-    provisionAccountsBtn.hidden = !canManage || !invitesDeliverable();
-  }
-  if (yclientsCredentialsSection) {
-    yclientsCredentialsSection.hidden = !canManageYclientsCredentials();
-  }
-  if (metricVisibilitySection) {
-    metricVisibilitySection.hidden = !canManageMetricVisibility();
-  }
+  provisionAccountsBtn.hidden = !canManage || !invitesDeliverable();
+  yclientsCredentialsSection.hidden = !canManageYclientsCredentials();
+  metricVisibilitySection.hidden = !canManageMetricVisibility();
   renderBranchOptions(yclientsCredentialBranchSelect, yclientsCredentialBranchDropdown);
   if (users.length) {
     renderUsers();
@@ -1203,16 +1193,10 @@ const isYclientsCredentialDirty = () => fieldsSnapshot(yclientsCredentialFields)
 function resetYclientsCredentialForm() {
   editingYclientsCredentialId = null;
   yclientsCredentialsForm.reset();
-  if (yclientsCredentialActive) {
-    yclientsCredentialActive.checked = true;
-  }
+  yclientsCredentialActive.checked = true;
   renderBranchOptions(yclientsCredentialBranchSelect, yclientsCredentialBranchDropdown);
-  if (cancelYclientsCredentialEditBtn) {
-    cancelYclientsCredentialEditBtn.hidden = true;
-  }
-  if (saveYclientsCredentialBtn) {
-    saveYclientsCredentialBtn.textContent = t('admin.save');
-  }
+  cancelYclientsCredentialEditBtn.hidden = true;
+  saveYclientsCredentialBtn.textContent = t('admin.save');
   yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
 }
 
@@ -1227,9 +1211,7 @@ function editYclientsCredential(credentialId) {
   yclientsCredentialPassword.value = '';
   yclientsCredentialActive.checked = Boolean(credential.is_active);
   renderBranchOptions(yclientsCredentialBranchSelect, yclientsCredentialBranchDropdown, credential.company_ids || []);
-  if (cancelYclientsCredentialEditBtn) {
-    cancelYclientsCredentialEditBtn.hidden = false;
-  }
+  cancelYclientsCredentialEditBtn.hidden = false;
   saveYclientsCredentialBtn.textContent = t('admin.update');
   yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
   yclientsCredentialTitle.focus();

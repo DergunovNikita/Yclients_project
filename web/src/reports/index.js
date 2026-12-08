@@ -553,7 +553,6 @@ export function initReports({
       if (!request.isCurrent()) return 'superseded';
       const staff = payload.data || [];
       const selected = keepListed(desiredStaffIds, staff.map((person) => person.id));
-      // The branch is named in the label unless exactly one is chosen: the list then spans several.
       const singleBranch = selectedValues(els.branch).length === 1;
       els.staff.innerHTML = staffFilterOptions(staff, { singleBranch, translate: t })
         .map(({ value, text, name }) => optionHtml(value, text, selected, name))

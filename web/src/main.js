@@ -647,6 +647,7 @@ let sessionLeaving = false;
 window.addEventListener('portal:session-transition', () => {
   sessionLeaving = true;
   Object.values(viewRequestScopes).forEach((scope) => scope.abort());
+  kpiGroupsRequests.abort();
   Object.values(viewLoaders).forEach((loader) => loader.stop());
   reportsController?.clear();
   currentPlanFactPayload = null;
@@ -3310,7 +3311,6 @@ async function loadStaff(filter, { force = false } = {}) {
       ? administratorsOnly(payload.data)
       : payload.data || [];
     filter.staff.innerHTML = '';
-    // The branch is named in the label unless exactly one is chosen: the list then spans several.
     const singleBranch = selectedValues(filter.branch).length === 1;
     staffFilterOptions(staffOptions, { singleBranch, translate: t }).forEach(({ value, text, name }) => {
       const option = document.createElement('option');
