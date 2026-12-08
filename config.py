@@ -146,7 +146,6 @@ DB_PASSWORD = os.getenv('DB_PASSWORD', '')
 # ============================================================================
 # Параметры синхронизации
 # ============================================================================
-SYNC_DAYS = _get_int('SYNC_DAYS', 0)
 SYNC_HISTORY_START_DATE = _get_date('SYNC_HISTORY_START_DATE', date(2000, 1, 1))
 SCHEDULE_DAYS = _get_int('SCHEDULE_DAYS', 60)
 DB_BATCH_SIZE = _get_int('DB_BATCH_SIZE', 1000)

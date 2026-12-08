@@ -188,8 +188,7 @@ def patch_execute_sync_dependencies(monkeypatch, db, credential, *, purge_result
         monkeypatch.setattr(sync_pipeline, name, lambda *_args, **_kwargs: True)
 
 
-def test_full_sync_start_date_uses_history_start_when_sync_days_is_unlimited(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
+def test_full_sync_start_date_is_the_history_start_capped_at_the_end(monkeypatch):
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2000, 1, 1))
     assert full_sync_start_date(date(2026, 6, 28)) == date(2000, 1, 1)
 
@@ -224,7 +223,6 @@ TRANSACTIONAL_WINDOW_TABLES = [
 
 
 def test_company_window_uses_scoped_checkpoint_not_a_stale_global_one(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
     monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
@@ -258,7 +256,6 @@ def test_company_with_coverage_but_no_scoped_checkpoint_runs_full(monkeypatch, m
     The branch has rows and certified history, yet nothing says which day it is synced
     through, so the whole history is read again instead of guessing a resume point.
     """
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
     monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
@@ -285,7 +282,6 @@ def test_company_with_coverage_but_no_scoped_checkpoint_runs_full(monkeypatch, m
 
 
 def test_company_window_ignores_global_for_new_company_without_transactional_rows(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
     monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
@@ -303,7 +299,6 @@ def test_company_window_ignores_global_for_new_company_without_transactional_row
 
 
 def test_limited_window_marker_cannot_certify_complete_history(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 30)
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2000, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
 
@@ -470,7 +465,6 @@ def test_refresh_window_falls_back_to_full_when_incremental_is_disabled(monkeypa
     """SYNC_INCREMENTAL=false is the kill switch for windowed reads; refresh obeys it too."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', False)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
 
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
@@ -487,7 +481,6 @@ def test_disabled_incremental_reads_from_the_branch_reporting_start(monkeypatch,
     """The kill switch gives every windowed mode the same full-history floor, the branch's own start."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2000, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', False)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
 
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         _certified_company(db, reporting_start=date(2024, 3, 1))
@@ -501,7 +494,6 @@ def test_resolve_sync_window_reports_the_refresh_window_for_the_run(monkeypatch)
     """execute_sync falls back to this window and mode when no company is resolved."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
 
     assert sync_pipeline.resolve_sync_window(date(2026, 7, 1), 'refresh') == (date(2026, 4, 2), 'refresh')
@@ -511,7 +503,6 @@ def test_resolve_sync_window_has_no_checkpoint_to_resume_from(monkeypatch):
     """A run that resolved no branch reports the full history for an incremental request."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
 
     assert sync_pipeline.resolve_sync_window(date(2026, 7, 1), 'incremental') == (date(2022, 1, 1), 'full')
     assert sync_pipeline.resolve_sync_window(date(2026, 7, 1), 'full') == (date(2022, 1, 1), 'full')
@@ -751,7 +742,6 @@ def test_execute_sync_does_not_certify_incomplete_historical_coverage(monkeypatc
 
 def test_execute_sync_runs_full_for_coverage_without_scoped_checkpoint(monkeypatch):
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
@@ -782,7 +772,6 @@ def test_execute_sync_runs_full_for_coverage_without_scoped_checkpoint(monkeypat
 def test_execute_sync_takes_today_from_the_utc_clock_not_the_host(monkeypatch):
     """Late evening UTC is already tomorrow in Moscow: the sync day must follow clock.utcnow()."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     monkeypatch.setattr(sync_pipeline, 'utcnow', lambda: datetime(2026, 6, 30, 21, 30))
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         db.add(Group(id=1, title='G1'))
@@ -802,7 +791,6 @@ def test_execute_sync_takes_today_from_the_utc_clock_not_the_host(monkeypatch):
 
 def test_execute_sync_forces_one_time_history_backfill_without_coverage_marker(monkeypatch):
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
@@ -874,7 +862,6 @@ def test_execute_sync_does_not_checkpoint_when_full_cleanup_fails(monkeypatch):
 
 def test_execute_sync_full_refreshes_a_new_company_and_leaves_the_retired_global_checkpoint_alone(monkeypatch):
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_DAYS', 0)
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
