@@ -7203,11 +7203,8 @@ async def test_dashboard_branch_scope_applies_to_plan_settings_write(async_sessi
 async def test_plan_settings_save_rejects_foreign_company_when_branch_company_ids_raises(async_session):
     """A full-access caller (no auth headers here) with no explicit scope falls back to
     `branch_company_ids(db)` to learn which companies are configured portal branches. Drop
-    that table to force the one exception `branch_company_ids` still swallows on Postgres
-    (`ProgrammingError`, 'relation does not exist') on this SQLite engine instead, where a
-    missing table raises `OperationalError` — the exact class the old, wider catch used to
-    swallow too. It must now propagate instead of being read as "no restriction", or a
-    company with no portal branch at all would silently accept this write.
+    that table to make the lookup fail. The failure must propagate instead of being read as
+    "no restriction", or a company with no portal branch at all would silently accept this write.
     """
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='Foreign', group_id=1))
@@ -7271,46 +7268,6 @@ async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids
         select(ManualFactMetric).where(ManualFactMetric.company_id == 1)
     )
     assert written is None
-
-
-@pytest.mark.asyncio
-async def test_branch_company_ids_reraises_programming_error_other_than_undefined_table(
-    async_session, monkeypatch
-):
-    """`ProgrammingError` is Postgres's whole 42xxx class, not just undefined_table — it also
-    covers a syntax error and a revoked grant (`insufficient_privilege`, SQLSTATE 42501). Only
-    the exact SQLSTATE the migration-0004 carve-out needs may be read as "no restriction"; a
-    real Postgres/asyncpg exception's `.orig.sqlstate` for undefined_table is 42P01 (verified
-    against a live Postgres in review), so anything else must propagate instead of silently
-    turning off a write-path authorization check.
-    """
-    from sqlalchemy.exc import ProgrammingError
-
-    class FakeOrig:
-        sqlstate = '42501'  # insufficient_privilege — a revoked grant, not a missing table
-
-    async def fake_execute(*args, **kwargs):
-        raise ProgrammingError('SELECT 1', {}, FakeOrig())
-
-    monkeypatch.setattr(async_session, 'execute', fake_execute)
-    with pytest.raises(ProgrammingError):
-        await dashboard_service.branch_company_ids(async_session)
-
-
-@pytest.mark.asyncio
-async def test_branch_company_ids_swallows_undefined_table_only(async_session, monkeypatch):
-    """The intended carve-out: a database stamped before migration 0004 has no portal_branches
-    table, and only that specific error (SQLSTATE 42P01) may still mean "no restriction"."""
-    from sqlalchemy.exc import ProgrammingError
-
-    class FakeOrig:
-        sqlstate = '42P01'  # undefined_table
-
-    async def fake_execute(*args, **kwargs):
-        raise ProgrammingError('SELECT 1', {}, FakeOrig())
-
-    monkeypatch.setattr(async_session, 'execute', fake_execute)
-    assert await dashboard_service.branch_company_ids(async_session) is None
 
 
 @pytest.mark.asyncio

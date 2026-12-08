@@ -35,7 +35,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
-from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased
@@ -9161,9 +9161,6 @@ async def fetch_plan_fact(
     return payload
 
 
-UNDEFINED_TABLE_SQLSTATE = '42P01'
-
-
 def branch_order_by() -> tuple:
     """ORDER BY keys of the one branch order every list uses.
 
@@ -9184,22 +9181,11 @@ def branch_order_by() -> tuple:
 async def branch_company_ids(db: AsyncSession) -> Optional[list[int]]:
     """If portal_branches has rows, return allowed company ids; else None (all companies).
 
-    The catch is narrowed to a missing table (only a database stamped before migration 0004
-    lacks one) on purpose: two of this function's callers are POST paths that treat `None` as
-    "no restriction" and skip their own allow-check entirely, so swallowing a wider DBAPIError
-    (a dropped connection, a lock timeout) would silently turn a write-path authorization check
-    off instead of failing loudly. `ProgrammingError` alone is still Postgres's whole 42xxx
-    class — syntax errors and a revoked grant (`insufficient_privilege`) included, not just
-    undefined_table — so match the SQLSTATE and re-raise anything else in that class instead of
-    reading it as "no restriction" too.
+    A failing lookup must propagate: two of this function's callers are POST paths that treat `None` as
+    "no restriction" and skip their own allow-check entirely, so swallowing an error would silently turn a
+    write-path authorization check off.
     """
-    try:
-        rows = await db.execute(select(PortalBranch.company_id).order_by(PortalBranch.id.asc()))
-    except ProgrammingError as exc:
-        if getattr(exc.orig, 'sqlstate', None) != UNDEFINED_TABLE_SQLSTATE:
-            raise
-        await db.rollback()
-        return None
+    rows = await db.execute(select(PortalBranch.company_id).order_by(PortalBranch.id.asc()))
     company_ids = [row[0] for row in rows.all()]
     return company_ids or None
 
