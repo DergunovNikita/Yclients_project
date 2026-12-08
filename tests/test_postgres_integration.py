@@ -931,6 +931,40 @@ async def test_postgres_plan_save_waits_for_the_month_lock(pg_session_factory):
 
 
 @pytest.mark.asyncio
+async def test_postgres_plan_save_asks_for_the_month_lock_before_reading_the_snapshot(pg_session_factory):
+    """With the month lock and the settings table both held, the save must stall on the lock, not on the snapshot.
+
+    A lock taken after the snapshot lets the second save plan on the month as it was before the first one wrote."""
+    from dashboard_service import PLAN_SETTINGS_LOCK_NAMESPACE, save_plan_settings
+
+    engine = _pg_async_engine()
+    holder = None
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [Group(id=1, title='G'), Company(id=1, title='Salon', group_id=1)])
+            await db.commit()
+        holder = await _hold_advisory_lock(engine, PLAN_SETTINGS_LOCK_NAMESPACE, 2025 * 12 + 1)
+        await holder.execute(text('LOCK TABLE plan_branch_settings IN ACCESS EXCLUSIVE MODE'))
+
+        async with AsyncSession(engine) as db:
+            await db.execute(text(LOCK_WAIT))
+            with pytest.raises(DBAPIError) as waiting:
+                try:
+                    await save_plan_settings(
+                        db, '2025-01', [{'company_id': 1, 'group_pcts': {}}], [],
+                        actor_user_id=None, portal_account_id=None,
+                    )
+                finally:
+                    await db.rollback()
+        _assert_lock_timeout(waiting)
+        assert 'pg_advisory_xact_lock' in waiting.value.statement
+    finally:
+        if holder is not None:
+            await holder.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_postgres_kpi_group_writes_of_a_tenant_wait_for_the_tenant_lock(pg_session_factory):
     """Without it two first creates both pass the duplicate-title check: a tenant with no groups has no row to lock."""
     from kpi_group_admin import KPI_GROUPS_LOCK_NAMESPACE, create_group

@@ -6656,31 +6656,197 @@ class PlanSettingsConflict(Exception):
     """A concurrent save of the same month wrote rows this one was about to insert."""
 
 
-async def save_plan_settings(
-    db: AsyncSession,
-    month: str,
-    branches: list[dict[str, Any]],
-    staff: list[dict[str, Any]],
-    allowed_company_ids: Optional[list[int]] = None,
-    force_allowed: bool = False,
-    replace_existing_plan: bool = False,
-    *,
-    actor_user_id: Optional[int],
-    portal_account_id: Optional[int],
-) -> dict[str, Any]:
-    period_start, period_end, normalized_branches, normalized_staff = _normalize_plan_settings_payload(
-        month, branches, staff
-    )
-    # Staff categories come from the plan, so anything cached from before this write is stale.
-    _drop_role_period_caches(db)
-    branch_ids = sorted({int(row['company_id']) for row in normalized_branches})
-    if not branch_ids:
-        raise ValueError('at least one branch setting is required')
-    staff_company_ids = sorted({int(row['company_id']) for row in normalized_staff})
-    unlisted_staff_company_ids = sorted(set(staff_company_ids) - set(branch_ids))
-    if unlisted_staff_company_ids:
-        raise ValueError(f'staff company is not included in branches: {unlisted_staff_company_ids[0]}')
+def _staff_keys(rows: list[dict[str, Any]]) -> set[tuple[int, int]]:
+    return {(int(row['company_id']), int(row['staff_id'])) for row in rows}
 
+
+def _submitted_group_pcts(row: dict[str, Any]) -> dict[int, float]:
+    return {group_id: pct for group_id, pct in row['group_pcts'].items() if pct is not None}
+
+
+def _saved_active_group_pcts(
+    row: dict[str, Any],
+    saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
+) -> dict[int, float]:
+    # Only the groups the editor listed: a group it never showed (created in another tab) is not an edit.
+    return {
+        group_id: pct
+        for group_id, (_, is_active, pct) in saved_group_settings.get(int(row['company_id']), {}).items()
+        if is_active and group_id in row['group_pcts']
+    }
+
+
+def _branch_row_has_values(row: dict[str, Any]) -> bool:
+    return _setting_has_values(row, BRANCH_SETTING_FIELDS) or bool(_submitted_group_pcts(row))
+
+
+def _detect_plan_edits(
+    normalized_branches: list[dict[str, Any]],
+    normalized_staff: list[dict[str, Any]],
+    *,
+    saved_branch_settings: dict[int, PlanBranchSetting],
+    saved_staff_inputs: dict[int, PlanStaffInput],
+    saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
+    replace_existing_plan: bool,
+    branch_ids: list[int],
+) -> tuple[set[int], set[tuple[int, int]]]:
+    """Branches and staff rows whose typed values differ from the stored month: their foreign plan rows are replaced.
+
+    A new row with nothing typed is not an edit. An edited staff row makes its branch edited too, and
+    `replace_existing_plan` makes everything submitted edited.
+
+    Returns:
+        `(edited_branch_ids, edited_staff_keys)`, the keys being `(company_id, staff_id)`.
+    """
+    edited_staff_keys: set[tuple[int, int]] = set()
+    for row in normalized_staff:
+        saved = saved_staff_inputs.get(int(row['staff_id']))
+        if saved is None:
+            edited = _setting_has_values(row, STAFF_INPUT_FIELDS)
+        else:
+            edited = row['staff_category'] != saved.staff_category or any(
+                row.get(field) != getattr(saved, field, None) for field in STAFF_INPUT_FIELDS
+            )
+        if edited:
+            edited_staff_keys.add((int(row['company_id']), int(row['staff_id'])))
+    if replace_existing_plan:
+        edited_staff_keys.update(_staff_keys(normalized_staff))
+
+    edited_branch_ids: set[int] = set()
+    for row in normalized_branches:
+        company_id = int(row['company_id'])
+        saved = saved_branch_settings.get(company_id)
+        if saved is None:
+            edited = _branch_row_has_values(row)
+        else:
+            edited = any(row.get(field) != getattr(saved, field, None) for field in BRANCH_SETTING_FIELDS)
+        if edited or _submitted_group_pcts(row) != _saved_active_group_pcts(row, saved_group_settings):
+            edited_branch_ids.add(company_id)
+    edited_branch_ids.update(company for company, _ in edited_staff_keys)
+    if replace_existing_plan:
+        edited_branch_ids.update(branch_ids)
+    return edited_branch_ids, edited_staff_keys
+
+
+def _fired_staff_carry_over(
+    saved_staff_inputs: dict[int, PlanStaffInput],
+    fired_by_staff: dict[int, bool],
+    submitted_keys: set[tuple[int, int]],
+) -> list[dict[str, Any]]:
+    """Stored inputs of fired staff the save was not given, in the shape of a submitted row.
+
+    A fired employee belongs to the months he worked in, so a save that no longer lists him must not drop his plan.
+    """
+    return [
+        {
+            'company_id': int(item.company_id),
+            'staff_id': int(item.staff_id),
+            'staff_category': item.staff_category,
+            **{field: getattr(item, field) for field in STAFF_INPUT_FIELDS},
+        }
+        for item in saved_staff_inputs.values()
+        if fired_by_staff.get(int(item.staff_id), False)
+        and (int(item.company_id), int(item.staff_id)) not in submitted_keys
+    ]
+
+
+def _plan_row_edited(
+    company_id: int,
+    staff_id: Optional[int],
+    edited_branch_ids: set[int],
+    edited_staff_keys: set[tuple[int, int]],
+) -> bool:
+    if staff_id is None:
+        return company_id in edited_branch_ids
+    return (company_id, staff_id) in edited_staff_keys
+
+
+def _generated_plan_rows(
+    *,
+    normalized_branches: list[dict[str, Any]],
+    normalized_staff: list[dict[str, Any]],
+    all_groups: list[TenantGroup],
+    group_by_id: dict[int, TenantGroup],
+    saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
+    legacy_plan_values: list[dict[str, Any]],
+    edited_branch_ids: set[int],
+    edited_staff_keys: set[tuple[int, int]],
+    replace_existing_plan: bool,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """`PlanMetric` fields (the period aside) a save writes: branch rows, staff rows, then the foreign rows it keeps.
+
+    A foreign row (not written by this editor) survives unless its branch or staff member was edited, or a row was
+    generated for the same key, so the generated rows come first. `replace_existing_plan` keeps no foreign rows.
+    """
+    # Plan values are generated for every group, archived ones too (their saved percents stay), so that restoring
+    # a group finds its branch plan; reads only show the active groups.
+    generation_catalog = MetricCatalog(
+        list({group.code: (group.code, group.title, group.counts_as_extra) for group in reversed(all_groups)}.values())
+    )
+    calculation_branches = []
+    for row in normalized_branches:
+        company_id = int(row['company_id'])
+        pcts_by_code = {
+            group_by_id[group_id].code: pct for group_id, pct in _submitted_group_pcts(row).items()
+        }
+        for group_id, (code, is_active, pct) in saved_group_settings.get(company_id, {}).items():
+            if not is_active or group_id not in row['group_pcts']:
+                pcts_by_code[code] = pct
+        calculation_branches.append({**row, 'group_pcts': pcts_by_code})
+    branch_metric_values, staff_metric_values = _calculate_plan_settings_metrics(
+        calculation_branches, normalized_staff, generation_catalog
+    )
+    staff_rows = {int(row['staff_id']): row for row in normalized_staff}
+    entities = [(company_id, None, None, values) for company_id, values in branch_metric_values.items()]
+    entities += [
+        (int(staff_rows[staff_id]['company_id']), staff_id, staff_rows[staff_id]['staff_category'], values)
+        for staff_id, values in staff_metric_values.items()
+    ]
+
+    legacy_metric_keys = {(row['company_id'], row['staff_id'], row['metric_code']) for row in legacy_plan_values}
+    generated_metric_keys: set[tuple[int, int | None, str]] = set()
+    rows: list[dict[str, Any]] = []
+    for company_id, staff_id, staff_category, values in entities:
+        edited = _plan_row_edited(company_id, staff_id, edited_branch_ids, edited_staff_keys)
+        for metric_code, value in values.items():
+            key = (company_id, staff_id, metric_code)
+            if key in legacy_metric_keys and not edited:
+                continue
+            generated_metric_keys.add(key)
+            rows.append({
+                'company_id': company_id,
+                'staff_id': staff_id,
+                'staff_category': staff_category,
+                'metric_code': metric_code,
+                'value': value,
+                'source': PLAN_SETTINGS_SOURCE,
+                'updated_at': now,
+            })
+
+    if not replace_existing_plan:
+        for row in legacy_plan_values:
+            key = (row['company_id'], row['staff_id'], row['metric_code'])
+            if key not in generated_metric_keys and not _plan_row_edited(
+                row['company_id'], row['staff_id'], edited_branch_ids, edited_staff_keys
+            ):
+                rows.append(row)
+    return rows
+
+
+async def _validate_plan_branches(
+    db: AsyncSession,
+    period_start: date,
+    normalized_branches: list[dict[str, Any]],
+    branch_ids: list[int],
+    allowed_company_ids: Optional[list[int]],
+    force_allowed: bool,
+) -> tuple[list[TenantGroup], dict[int, TenantGroup]]:
+    """Refuse branches outside the scope, unknown ones, ones gone from the tenant, and a KPI group that is gone.
+
+    Returns:
+        Every group (archived too) of the branches' tenants, as a list and by id.
+    """
     allowed = await _resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
     if allowed is not None:
         invalid = sorted(set(branch_ids) - set(allowed))
@@ -6711,6 +6877,114 @@ async def save_plan_settings(
         window = windows.get(branch_id)
         if window is not None and window.left_before(period_start):
             raise ValueError(f'company {branch_id} left the tenant before {period_start:%Y-%m}')
+    return all_groups, group_by_id
+
+
+async def _validate_plan_staff(
+    db: AsyncSession,
+    normalized_staff: list[dict[str, Any]],
+    saved_staff_inputs: dict[int, PlanStaffInput],
+    period_start: date,
+    period_end: date,
+) -> None:
+    """Refuse a staff row that is unrelated to the period, to its branch, or has a category the plan does not allow.
+
+    Runs after the fired staff of the stored month are carried over: they are checked by the same rule, and a month
+    holding one the rule refuses could never be saved again.
+    """
+    staff_ids = sorted({int(row['staff_id']) for row in normalized_staff})
+    if not staff_ids:
+        return
+    existing_category_by_staff = {int(item.staff_id): item.staff_category for item in saved_staff_inputs.values()}
+    staff_rows = (
+        await db.execute(
+            select(Staff.id, Staff.company_id, Staff.name, Staff.position, Staff.fired)
+            .where(
+                Staff.id.in_(staff_ids),
+                _period_relevant_staff_clause(period_start, period_end, period_start, period_end),
+            )
+        )
+    ).all()
+    valid_staff: dict[int, Any] = {int(row.id): row for row in staff_rows}
+    for row in normalized_staff:
+        staff_row = valid_staff.get(int(row['staff_id']))
+        if staff_row is None:
+            raise ValueError(f'staff does not exist or is unrelated to this period: {row["staff_id"]}')
+        if int(staff_row.company_id) != int(row['company_id']):
+            raise ValueError(f'staff {row["staff_id"]} does not belong to company {row["company_id"]}')
+        expected_category = _plan_staff_category(
+            staff_row.position,
+            existing_category_by_staff.get(int(row['staff_id'])),
+        )
+        if row['staff_category'] != expected_category:
+            raise ValueError(f'staff {row["staff_id"]} category must be {expected_category}')
+
+
+async def _foreign_plan_metrics(
+    db: AsyncSession,
+    period_start: date,
+    period_end: date,
+    branch_ids: list[int],
+) -> list[dict[str, Any]]:
+    """Plan rows of the month written by anything but this editor (the imported sheet), as plain dicts.
+
+    Dicts, read before the month's rows are deleted: ORM objects would expire with the delete.
+    """
+    rows = (
+        await db.execute(
+            select(PlanMetric).where(
+                PlanMetric.period_start == period_start,
+                PlanMetric.period_end == period_end,
+                PlanMetric.company_id.in_(branch_ids),
+                or_(
+                    PlanMetric.source.is_(None),
+                    PlanMetric.source != PLAN_SETTINGS_SOURCE,
+                ),
+            )
+        )
+    ).scalars().all()
+    return [
+        {
+            'company_id': int(row.company_id),
+            'staff_id': int(row.staff_id) if row.staff_id is not None else None,
+            'staff_category': row.staff_category,
+            'metric_code': row.metric_code,
+            'value': float(row.value),
+            'source': row.source,
+            'updated_at': row.updated_at,
+        }
+        for row in rows
+    ]
+
+
+async def save_plan_settings(
+    db: AsyncSession,
+    month: str,
+    branches: list[dict[str, Any]],
+    staff: list[dict[str, Any]],
+    allowed_company_ids: Optional[list[int]] = None,
+    force_allowed: bool = False,
+    replace_existing_plan: bool = False,
+    *,
+    actor_user_id: Optional[int],
+    portal_account_id: Optional[int],
+) -> dict[str, Any]:
+    period_start, period_end, normalized_branches, normalized_staff = _normalize_plan_settings_payload(
+        month, branches, staff
+    )
+    # Staff categories come from the plan, so anything cached from before this write is stale.
+    _drop_role_period_caches(db)
+    branch_ids = sorted({int(row['company_id']) for row in normalized_branches})
+    if not branch_ids:
+        raise ValueError('at least one branch setting is required')
+    staff_company_ids = sorted({int(row['company_id']) for row in normalized_staff})
+    unlisted_staff_company_ids = sorted(set(staff_company_ids) - set(branch_ids))
+    if unlisted_staff_company_ids:
+        raise ValueError(f'staff company is not included in branches: {unlisted_staff_company_ids[0]}')
+
+    all_groups, group_by_id = await _validate_plan_branches(
+        db, period_start, normalized_branches, branch_ids, allowed_company_ids, force_allowed
+    )
 
     # Saving is delete-all + insert, so two saves of one month must queue up: the second would
     # otherwise delete nothing and collide with the first one's rows on the unique indexes.
@@ -6734,137 +7008,24 @@ async def save_plan_settings(
     fired_by_staff = {
         int(row.id): bool(row.fired) and row.position not in PORTAL_MIRROR_POSITIONS for row in saved_staff_rows
     }
-    existing_category_by_staff = {
-        int(item.staff_id): item.staff_category
-        for item in saved_staff_inputs.values()
-    }
-    submitted_keys = {
-        (int(row['company_id']), int(row['staff_id']))
-        for row in normalized_staff
-    }
-    edited_staff_keys = {
-        (int(row['company_id']), int(row['staff_id']))
-        for row in normalized_staff
-        if (
-            (saved := saved_staff_inputs.get(int(row['staff_id']))) is None
-            and _setting_has_values(row, STAFF_INPUT_FIELDS)
-        ) or (
-            saved is not None
-            and (
-                row['staff_category'] != saved.staff_category
-                or any(
-                    row.get(field) != getattr(saved, field, None)
-                    for field in STAFF_INPUT_FIELDS
-                )
-            )
+    edited_branch_ids, edited_staff_keys = _detect_plan_edits(
+        normalized_branches,
+        normalized_staff,
+        saved_branch_settings=saved_branch_settings,
+        saved_staff_inputs=saved_staff_inputs,
+        saved_group_settings=saved_group_settings,
+        replace_existing_plan=replace_existing_plan,
+        branch_ids=branch_ids,
+    )
+    if not replace_existing_plan:
+        # After the edits are detected: a carried-over row is not something the save was asked to change.
+        normalized_staff.extend(
+            _fired_staff_carry_over(saved_staff_inputs, fired_by_staff, _staff_keys(normalized_staff))
         )
-    }
-    if replace_existing_plan:
-        edited_staff_keys.update(submitted_keys)
-    def submitted_group_pcts(row: dict[str, Any]) -> dict[int, float]:
-        return {group_id: pct for group_id, pct in row['group_pcts'].items() if pct is not None}
 
-    def saved_active_group_pcts(row: dict[str, Any]) -> dict[int, float]:
-        # Only the groups the editor listed: a group it never showed (created in another tab) is not an edit.
-        return {
-            group_id: pct
-            for group_id, (_, is_active, pct) in saved_group_settings.get(int(row['company_id']), {}).items()
-            if is_active and group_id in row['group_pcts']
-        }
-
-    def branch_row_has_values(row: dict[str, Any]) -> bool:
-        return _setting_has_values(row, BRANCH_SETTING_FIELDS) or bool(submitted_group_pcts(row))
-
-    edited_branch_ids = {
-        int(row['company_id'])
-        for row in normalized_branches
-        if (
-            (saved := saved_branch_settings.get(int(row['company_id']))) is None
-            and branch_row_has_values(row)
-        ) or (
-            saved is not None
-            and any(
-                row.get(field) != getattr(saved, field, None)
-                for field in BRANCH_SETTING_FIELDS
-            )
-        ) or submitted_group_pcts(row) != saved_active_group_pcts(row)
-    }
-    edited_branch_ids.update(company for company, _ in edited_staff_keys)
-    if replace_existing_plan:
-        edited_branch_ids.update(branch_ids)
-    else:
-        for item in saved_staff_inputs.values():
-            key = (int(item.company_id), int(item.staff_id))
-            if not fired_by_staff.get(int(item.staff_id), False) or key in submitted_keys:
-                continue
-            normalized_staff.append({
-                'company_id': int(item.company_id),
-                'staff_id': int(item.staff_id),
-                'staff_category': item.staff_category,
-                **{
-                    field: getattr(item, field)
-                    for field in STAFF_INPUT_FIELDS
-                },
-            })
-
-    staff_ids = sorted({int(row['staff_id']) for row in normalized_staff})
-    if staff_ids:
-        staff_rows = (
-            await db.execute(
-                select(Staff.id, Staff.company_id, Staff.name, Staff.position, Staff.fired)
-                .where(
-                    Staff.id.in_(staff_ids),
-                    _period_relevant_staff_clause(
-                        period_start,
-                        period_end,
-                        period_start,
-                        period_end,
-                    ),
-                )
-            )
-        ).all()
-        valid_staff: dict[int, Any] = {int(row.id): row for row in staff_rows}
-        for row in normalized_staff:
-            staff_row = valid_staff.get(int(row['staff_id']))
-            if staff_row is None:
-                raise ValueError(f'staff does not exist or is unrelated to this period: {row["staff_id"]}')
-            if int(staff_row.company_id) != int(row['company_id']):
-                raise ValueError(f'staff {row["staff_id"]} does not belong to company {row["company_id"]}')
-            expected_category = _plan_staff_category(
-                staff_row.position,
-                existing_category_by_staff.get(int(row['staff_id'])),
-            )
-            if row['staff_category'] != expected_category:
-                raise ValueError(f'staff {row["staff_id"]} category must be {expected_category}')
-
-    legacy_plan_values = [
-        {
-            'company_id': int(row.company_id),
-            'staff_id': int(row.staff_id) if row.staff_id is not None else None,
-            'staff_category': row.staff_category,
-            'metric_code': row.metric_code,
-            'value': float(row.value),
-            'source': row.source,
-            'updated_at': row.updated_at,
-        }
-        for row in (
-            await db.execute(
-                select(PlanMetric).where(
-                    PlanMetric.period_start == period_start,
-                    PlanMetric.period_end == period_end,
-                    PlanMetric.company_id.in_(branch_ids),
-                    or_(
-                        PlanMetric.source.is_(None),
-                        PlanMetric.source != PLAN_SETTINGS_SOURCE,
-                    ),
-                )
-            )
-        ).scalars().all()
-    ]
-    legacy_metric_keys = {
-        (row['company_id'], row['staff_id'], row['metric_code'])
-        for row in legacy_plan_values
-    }
+    await _validate_plan_staff(db, normalized_staff, saved_staff_inputs, period_start, period_end)
+    # Before the deletes below: afterwards there is nothing left to read.
+    legacy_plan_values = await _foreign_plan_metrics(db, period_start, period_end, branch_ids)
     # factual_now(), not datetime.now(): updated_at feeds the newest-wins tie-break that
     # decides a staff member's category (admin vs barber), and must use the same clock
     # as the rest of the dashboard rather than the host's local time.
@@ -6905,9 +7066,9 @@ async def save_plan_settings(
     )
 
     for row in normalized_branches:
-        if not branch_row_has_values(row):
+        if not _branch_row_has_values(row):
             continue
-        for group_id, pct in submitted_group_pcts(row).items():
+        for group_id, pct in _submitted_group_pcts(row).items():
             db.add(
                 PlanBranchGroupSetting(
                     period_start=period_start,
@@ -6948,88 +7109,20 @@ async def save_plan_settings(
             )
         )
 
-    # Plan values are generated for every group, archived ones too (their saved percents stay), so that restoring
-    # a group finds its branch plan; reads only show the active groups.
-    generation_catalog = MetricCatalog(
-        list({group.code: (group.code, group.title, group.counts_as_extra) for group in reversed(all_groups)}.values())
+    plan_rows = _generated_plan_rows(
+        normalized_branches=normalized_branches,
+        normalized_staff=normalized_staff,
+        all_groups=all_groups,
+        group_by_id=group_by_id,
+        saved_group_settings=saved_group_settings,
+        legacy_plan_values=legacy_plan_values,
+        edited_branch_ids=edited_branch_ids,
+        edited_staff_keys=edited_staff_keys,
+        replace_existing_plan=replace_existing_plan,
+        now=now,
     )
-    calculation_branches = []
-    for row in normalized_branches:
-        company_id = int(row['company_id'])
-        pcts_by_code = {
-            group_by_id[group_id].code: pct for group_id, pct in submitted_group_pcts(row).items()
-        }
-        for group_id, (code, is_active, pct) in saved_group_settings.get(company_id, {}).items():
-            if not is_active or group_id not in row['group_pcts']:
-                pcts_by_code[code] = pct
-        calculation_branches.append({**row, 'group_pcts': pcts_by_code})
-    branch_metric_values, staff_metric_values = _calculate_plan_settings_metrics(
-        calculation_branches, normalized_staff, generation_catalog
-    )
-    staff_categories = {int(row['staff_id']): row['staff_category'] for row in normalized_staff}
-
-    generated_metric_keys: set[tuple[int, int | None, str]] = set()
-    for company_id, values in branch_metric_values.items():
-        for metric_code, value in values.items():
-            key = (company_id, None, metric_code)
-            if key in legacy_metric_keys and company_id not in edited_branch_ids:
-                continue
-            generated_metric_keys.add(key)
-            db.add(
-                PlanMetric(
-                    period_start=period_start,
-                    period_end=period_end,
-                    company_id=company_id,
-                    staff_id=None,
-                    staff_category=None,
-                    metric_code=metric_code,
-                    value=value,
-                    source=PLAN_SETTINGS_SOURCE,
-                    updated_at=now,
-                )
-            )
-
-    staff_company = {int(row['staff_id']): int(row['company_id']) for row in normalized_staff}
-    for staff_id, values in staff_metric_values.items():
-        for metric_code, value in values.items():
-            key = (staff_company[staff_id], staff_id, metric_code)
-            staff_key = (staff_company[staff_id], staff_id)
-            if key in legacy_metric_keys and staff_key not in edited_staff_keys:
-                continue
-            generated_metric_keys.add(key)
-            db.add(
-                PlanMetric(
-                    period_start=period_start,
-                    period_end=period_end,
-                    company_id=staff_company[staff_id],
-                    staff_id=staff_id,
-                    staff_category=staff_categories[staff_id],
-                    metric_code=metric_code,
-                    value=value,
-                    source=PLAN_SETTINGS_SOURCE,
-                    updated_at=now,
-                )
-            )
-
-    for row in legacy_plan_values:
-        if replace_existing_plan:
-            continue
-        key = (row['company_id'], row['staff_id'], row['metric_code'])
-        if key in generated_metric_keys:
-            continue
-        if row['staff_id'] is None and row['company_id'] in edited_branch_ids:
-            continue
-        if row['staff_id'] is not None and (
-            row['company_id'], row['staff_id']
-        ) in edited_staff_keys:
-            continue
-        db.add(
-            PlanMetric(
-                period_start=period_start,
-                period_end=period_end,
-                **row,
-            )
-        )
+    for row in plan_rows:
+        db.add(PlanMetric(period_start=period_start, period_end=period_end, **row))
 
     try:
         await db.flush()
