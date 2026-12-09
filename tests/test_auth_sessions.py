@@ -16,7 +16,7 @@ import auth_sessions
 from api import app
 from auth_sessions import ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME
 from auth_service import create_access_token, hash_password
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from config import AUTH_CSRF_COOKIE_NAME, AUTH_CSRF_HEADER_NAME
 from report_helpers import get_summary
 from models import PortalRefreshToken, PortalUser, PortalUserBranch, Staff
@@ -236,8 +236,7 @@ async def test_login_sets_the_refresh_cookie_on_the_direct_and_proxied_auth_path
 @pytest.mark.asyncio
 async def test_refresh_works_for_a_client_that_only_holds_the_proxied_cookie(auth_db):
     """Behind /api the browser sends the /api/auth cookie and never the /auth one."""
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app)
@@ -278,12 +277,68 @@ async def test_logout_clears_the_refresh_cookie_on_both_paths(auth_db, client):
     assert not client.cookies.get(REFRESH_COOKIE_NAME, path='/api/auth')
 
 
+async def _session_count(db):
+    return await db.scalar(select(func.count()).select_from(PortalRefreshToken))
+
+
+@pytest.mark.asyncio
+async def test_logout_ends_the_session_on_the_server_not_only_in_the_browser(auth_db, client):
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
+    assert await _session_count(auth_db) == 1
+
+    logout = await client.post('/auth/logout', headers={'X-CSRF-Token': client.cookies.get(AUTH_CSRF_COOKIE_NAME)})
+
+    assert logout.status_code == 200
+    assert await _session_count(auth_db) == 0
+
+
+@pytest.mark.asyncio
+async def test_logout_all_ends_every_session_and_invalidates_issued_access_tokens(auth_db, monkeypatch, client):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    for _ in range(2):
+        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+        assert login.status_code == 200
+    assert await _session_count(auth_db) == 2
+    version_before = await auth_db.scalar(select(PortalUser.token_version).where(PortalUser.id == 1)) or 0
+
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    logout_all = await client.post('/auth/logout-all', headers={'X-CSRF-Token': csrf})
+
+    assert logout_all.status_code == 200
+    assert await _session_count(auth_db) == 0
+    assert await auth_db.scalar(select(PortalUser.token_version).where(PortalUser.id == 1)) > version_before
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_refresh_token_ends_the_session_even_though_the_request_fails(auth_db, monkeypatch, client):
+    """The route answers 401, which rolls back the request's session: the deletion has to be committed before it."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
+    stolen = client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    rotated = await client.post('/auth/refresh', headers={'X-CSRF-Token': client.cookies.get(AUTH_CSRF_COOKIE_NAME)})
+    assert rotated.status_code == 200
+    row = await _session_row(auth_db)
+    row.rotated_at = utcnow() - auth_sessions.REFRESH_ROTATION_GRACE - timedelta(seconds=1)
+    await auth_db.commit()
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as thief:
+        replay = await thief.post(
+            '/auth/refresh',
+            headers={'Cookie': f'{REFRESH_COOKIE_NAME}={stolen}; {AUTH_CSRF_COOKIE_NAME}={csrf}', 'X-CSRF-Token': csrf},
+        )
+
+    assert replay.status_code == 401
+    assert await _session_count(auth_db) == 0
+
+
 @pytest.mark.asyncio
 async def test_cookie_mutation_requires_csrf_but_bearer_does_not(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app)
