@@ -10,6 +10,7 @@ import seed_fake_data
 import sync_notifier
 from api import app
 from auth_scope import AccessContext
+from conftest import session_override
 from models import SyncState, YClientsCredential, YClientsCredentialCompany
 from sync_control import transactional_state_key
 
@@ -85,7 +86,7 @@ def _tenant(**overrides):
 async def _get_sync_status(monkeypatch, async_session, ctx, payload=FULL_SYNC_PAYLOAD):
     monkeypatch.setattr(dashboard_routes, 'get_sync_status', lambda: payload)
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = lambda: ctx
-    app.dependency_overrides[dashboard_routes.get_async_db] = lambda: async_session
+    app.dependency_overrides[dashboard_routes.get_async_db] = session_override(async_session)
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
             response = await client.get('/dashboard/widget/sync_status')

@@ -197,6 +197,8 @@ def session_override(session):
 
     Production closes the request's session, so whatever a route flushed but did not commit is gone; rolling the
     shared session back after each request makes a dropped `commit()` fail the test that reads the result back.
+    One blind spot: a savepoint (`begin_nested`) that is a route's first write starts the transaction on pysqlite, so
+    its RELEASE commits what the route never committed; such a route needs its own read-back against PostgreSQL.
     """
 
     async def override_db():
