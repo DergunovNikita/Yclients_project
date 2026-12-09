@@ -409,6 +409,9 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
    `/dashboard/services*` его не требует (каталог и привязка групп идут по филиалам; группы тенанта — `/dashboard/kpi-groups`, ему нужен). `ValueError` сервиса в этих роутах превращается в 400 одним
    `_value_error_as_400()` вокруг всего try/except (а не вместо узких обработчиков 409), вторую копию писать не надо; он же пишет
    в `yclients.dashboard` одну строку `info` — класс исключения и текст (экранированный, не длиннее 200 символов: текст бывает эхом ключа тела).
+   Вызов сервиса с параметром `force_allowed` (`fetch_branches`, `fetch_staff`, `save_*`, редакторы) передаёт `scope['force_allowed']` из
+   `query_scope`: без флага отсутствующий список филиалов откатывается к `portal_branches` всех тенантов (а пустая таблица читается как
+   «все филиалы»); `tests/test_force_allowed_contract.py` роняет вызов без флага, функции для контракта находит обходом кода сам.
 2. Маршрут в таблицу `deploy/nginx/routes.mjs`, затем `node scripts/nginx-allowlist.mjs > deploy/nginx/api-allowlist.conf` (локально всё
    работает и без этого, на сайте запрос вернёт 404); `web/tests/nginx-allowlist.test.mjs` падает на устаревшем файле. Вложенный путь
    (`plan/settings`, `payments/yandex_pay`) достаточно внести в таблицу. Файл ставится на VM по приватному ранбуку (копия в `/etc/nginx` и
