@@ -58,7 +58,7 @@ async def seeded(async_session):
     return async_session
 
 
-async def _in_catalog_and_status(seeded, ctx):
+async def _in_catalog_and_status(seeded, ctx, report_ids=None):
     async def override_db():
         yield seeded
 
@@ -68,7 +68,7 @@ async def _in_catalog_and_status(seeded, ctx):
         async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
             catalog = {item['id'] for item in (await client.get('/dashboard/reports')).json()['data']}
             statuses = {}
-            for report_id in dashboard_reports.REPORT_REGISTRY:
+            for report_id in report_ids or dashboard_reports.REPORT_REGISTRY:
                 response = await client.get('/dashboard/reports/data', params={'report_id': report_id, **PERIOD})
                 statuses[report_id] = response.status_code
     finally:
@@ -95,6 +95,22 @@ async def test_a_report_is_in_the_catalog_exactly_when_its_data_is_reachable(see
     assert not disagree, f'catalog and data route disagree for {who}: {disagree}'
     # Reachable means the report ran or rejected the request's own parameters, not that it crashed.
     assert all(status in (200, 400) for report_id, status in statuses.items() if report_id in catalog), statuses
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('who', list(CONTEXTS))
+async def test_a_retired_report_id_is_refused_exactly_when_the_report_it_became_is(seeded, who):
+    ctx = CONTEXTS[who]
+    ids = [*dashboard_reports.REPORT_REGISTRY, *dashboard_reports.REPORT_ALIASES]
+
+    _, statuses = await _in_catalog_and_status(seeded, ctx, ids)
+
+    dodged = {
+        alias: (statuses[alias], statuses[canonical])
+        for alias, canonical in dashboard_reports.REPORT_ALIASES.items()
+        if _refused(ctx, statuses[alias]) != _refused(ctx, statuses[canonical])
+    }
+    assert not dodged, f'an alias is gated differently from its report for {who}: {dodged}'
 
 
 @pytest.mark.asyncio
