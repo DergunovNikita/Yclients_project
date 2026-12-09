@@ -21,6 +21,8 @@ test('the served static headers send script-src self', () => {
   assert.match(csp, /(^|; )script-src 'self'(;|$)/);
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
   assert.match(csp, /(^|; )frame-ancestors 'none'(;|$)/);
+  assert.match(csp, /(^|; )base-uri 'self'(;|$)/);
+  assert.match(csp, /(^|; )object-src 'none'(;|$)/);
 });
 
 test('the static headers carry the other security headers and leave HSTS to the site config', () => {
