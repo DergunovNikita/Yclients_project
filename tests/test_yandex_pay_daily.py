@@ -1292,6 +1292,8 @@ async def test_a_sum_over_the_cashless_of_its_day_is_flagged(client, seeded):
     (over,) = notes_titled(whole, NOTE_ABOVE_CASHLESS_OF_DAY)
     assert over['kind'] == 'warning'
     assert all(token in over['text'] for token in ('Alpha', f'{DAY:%d.%m}', format_rubles(170), format_rubles(100)))
+    # The entered sum comes before the cashless it exceeds: swapping them would still contain both numbers.
+    assert over['text'].index(format_rubles(170)) < over['text'].index(format_rubles(100))
     # The branch's cashless is a branch-level figure: not shown under a staff filter.
     (over_filtered,) = notes_titled(filtered, NOTE_ABOVE_CASHLESS_OF_DAY)
     assert format_rubles(150) in over_filtered['text'] and format_rubles(100) not in over_filtered['text']

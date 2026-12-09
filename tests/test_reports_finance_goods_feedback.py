@@ -295,9 +295,10 @@ async def test_goods_note_names_sales_without_a_visit(async_session):
     report = await _report(async_session, 'goods_dynamics')
 
     # The over-the-counter gels of both branches (200 and 100), and the note carries that amount.
-    assert await _unlinked_sales(async_session) == (2, 300.0)
+    count, amount = await _unlinked_sales(async_session)
+    assert (count, amount) == (2, 300.0)
     (note,) = notes_titled(report, reports_goods.NOTE_UNLINKED_SALES)
-    assert note['kind'] == 'info' and format_rubles(300.0) in note['text']
+    assert note['kind'] == 'info' and note['text'].startswith(f'{count} ') and format_rubles(amount) in note['text']
 
 
 @pytest.mark.asyncio
@@ -325,9 +326,11 @@ async def test_goods_sales_without_a_visit_follow_the_seller_filter(async_sessio
     report = await _report(async_session, 'goods_dynamics', staff_id=1, allowed_company_ids=None)
 
     # Anna sold the 200 gel; Boris's 100 gel in the other branch is not hers.
-    assert await _unlinked_sales(async_session, staff_id=1) == (1, 200.0)
+    count, amount = await _unlinked_sales(async_session, staff_id=1)
+    assert (count, amount) == (1, 200.0)
     (note,) = notes_titled(report, reports_goods.NOTE_UNLINKED_SALES)
-    assert format_rubles(200.0) in note['text'] and format_rubles(300.0) not in note['text']
+    assert note['text'].startswith(f'{count} ') and format_rubles(amount) in note['text']
+    assert format_rubles(300.0) not in note['text']
 
 
 @pytest.mark.asyncio
@@ -457,6 +460,9 @@ async def test_reviews_respect_the_staff_filter(async_session):
     assert [row['id'] for row in _table(report, 'negative_reviews')['rows']] == [3]
     assert report['calculation_scope']['kind'] == 'staff'
     assert report['calculation_scope']['mode'] == 'personal'
+    # The filter note appears with the filter only; the unfiltered report is the negative control.
+    assert reports_feedback.NOTE_STAFF_FILTER in note_titles(report)
+    assert reports_feedback.NOTE_STAFF_FILTER not in note_titles(await _report(async_session, 'nps_dashboard'))
 
 
 @pytest.mark.asyncio
