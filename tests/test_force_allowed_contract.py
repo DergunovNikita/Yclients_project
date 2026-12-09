@@ -5,11 +5,15 @@
 of every tenant, and every company when that table is empty. Nothing in the types or the routes notices, so the
 contract is read off the source: the functions that take the parameter are found by walking the production code, then
 each call to them is checked to pass it. A new function with the parameter joins the contract by itself.
+
+The check is by name, not by type, and reads whether the flag is stated, not its value: an API-key caller states
+`force_allowed=False` and passes. Dynamic dispatch (`getattr`, a dict of callables) is out of its sight.
 """
 
 import ast
 import os
 import textwrap
+from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,17 +21,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 FLAG = 'force_allowed'
-# Production code only: tests call these functions without the flag on purpose (an API key has none), and
-# `alembic/versions` is frozen history. `.claude` holds other checkouts when this one is the main repository.
-SKIPPED_DIRS = {'.git', '.claude', '.venv', 'venv', 'node_modules', '__pycache__', 'tests', 'web', 'tech_debt'}
+# Production code only: tests call these functions without the flag on purpose, and `alembic/versions` is frozen
+# history. Every hidden directory is skipped too: checkouts (`.claude`), environments (`.venv`) and tool caches.
+SKIPPED_DIRS = {'venv', 'node_modules', '__pycache__', 'tests', 'web'}
 SKIPPED_PREFIXES = {('alembic', 'versions')}
 
 # (file, enclosing function, callee) -> why this call may leave the flag out. Empty on purpose: every call in the
-# code today states it, and a call that has a reason not to (an API key with no principal) is added here, not left.
+# code states it, and a call that cannot (it has no way to say who is asking) is added here with its reason.
 FORCE_ALLOWED_EXCEPTIONS: dict[tuple[str, str, str], str] = {}
-
-# Calls that forward `*args` / `**kwargs` count as stating the flag, because the arguments are not visible to a
-# source walk. There are none in the code today; keep this list in step if one appears.
 
 # (file, name used in the call) -> the function it stands for. The editor routes hand a reader over as a value and
 # call it under another name; the walk checks those calls like direct ones.
@@ -35,20 +36,23 @@ CALLED_UNDER_OTHER_NAMES = {
     ('dashboard_routes.py', 'fetch_fn'): 'fetch_manual_review_facts',
     ('manual_fact_editor.py', 'fetch_editor'): 'fetch_manual_review_facts',
 }
-# (file, function) pairs referenced without being called. A name walk cannot follow such a reference to the call, so
-# every one is listed: a new one fails the test and sends its author to `CALLED_UNDER_OTHER_NAMES` above.
-HANDED_OVER = {
-    ('dashboard_routes.py', 'fetch_manual_review_facts'),
-    ('dashboard_routes.py', 'fetch_manual_opz_facts'),
-    ('manual_fact_editor.py', 'fetch_manual_review_facts'),
-    ('manual_fact_editor.py', 'fetch_manual_opz_facts'),
-}
+# (file, function) -> how many times it is referenced without being called. A name walk cannot follow such a
+# reference to the call, so every one is counted: a new one fails the test and sends its author to
+# `CALLED_UNDER_OTHER_NAMES` above, whose calls the walk does check.
+HANDED_OVER = Counter(
+    {
+        ('dashboard_routes.py', 'fetch_manual_review_facts'): 1,
+        ('dashboard_routes.py', 'fetch_manual_opz_facts'): 1,
+        ('manual_fact_editor.py', 'fetch_manual_review_facts'): 1,
+        ('manual_fact_editor.py', 'fetch_manual_opz_facts'): 1,
+    }
+)
 
-# Floors, a little under what the code has today (17 functions, 34 calls, 12 of them in the routes): a renamed
-# parameter or a restructured walk must not turn the contract into a check of nothing.
+# Floors, a little under what the code has today (17 functions, 34 calls): a renamed parameter or a restructured
+# walk must not turn the contract into a check of nothing. The anchors are services every route reaches.
 MIN_FUNCTIONS = 15
 MIN_CALLS = 30
-MIN_ROUTE_CALLS = 10
+ANCHOR_FUNCTIONS = {'fetch_branches', 'fetch_staff', 'fetch_plan_fact', 'save_plan_settings', 'save_manual_facts'}
 
 
 class Omission(NamedTuple):
@@ -61,13 +65,27 @@ class Omission(NamedTuple):
         return f'{self.file}:{self.line} {self.enclosing}() calls {self.callee}() without {FLAG}'
 
 
+class Scan(NamedTuple):
+    omissions: list[Omission]
+    checked: list[tuple[str, int]]  # (file, line) of every call the check looked at
+    aliases_used: set[tuple[str, str]]  # keys of `CALLED_UNDER_OTHER_NAMES`-style tables met in a call
+
+
+class Production(NamedTuple):
+    trees: dict[str, ast.Module]
+    functions: dict[str, int | None]
+    scan: Scan
+
+
 def _production_trees() -> dict[str, ast.Module]:
     trees: dict[str, ast.Module] = {}
     for directory, subdirectories, names in os.walk(ROOT):
         relative_dir = Path(directory).relative_to(ROOT)
         subdirectories[:] = [
             name for name in subdirectories
-            if name not in SKIPPED_DIRS and (*relative_dir.parts, name) not in SKIPPED_PREFIXES
+            if not name.startswith('.')
+            and name not in SKIPPED_DIRS
+            and (*relative_dir.parts, name) not in SKIPPED_PREFIXES
         ]
         for name in names:
             if name.endswith('.py'):
@@ -76,21 +94,25 @@ def _production_trees() -> dict[str, ast.Module]:
     return trees
 
 
-def _flag_functions(trees: dict[str, ast.Module]) -> dict[str, int]:
-    """Function name -> position of `force_allowed` among its positional parameters (`self` / `cls` not counted)."""
-    positions: dict[str, int] = {}
+def _flag_functions(trees: dict[str, ast.Module]) -> dict[str, int | None]:
+    """Function name -> position of `force_allowed` among its positional parameters; `None` if keyword-only."""
+    positions: dict[str, int | None] = {}
     for tree in trees.values():
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             positional = [arg.arg for arg in node.args.posonlyargs + node.args.args]
-            if FLAG not in positional and FLAG not in (arg.arg for arg in node.args.kwonlyargs):
+            if FLAG in positional:
+                position = positional.index(FLAG)
+                if positional[0] in ('self', 'cls'):
+                    position -= 1
+            elif any(arg.arg == FLAG for arg in node.args.kwonlyargs):
+                position = None
+            else:
                 continue
-            position = positional.index(FLAG) if FLAG in positional else len(positional)
-            if positional[:1] in (['self'], ['cls']):
-                position -= 1
-            # Two functions of one name: the later argument is the stricter reading of a call.
-            positions[node.name] = max(positions.get(node.name, 0), position)
+            # Calls are matched by name, so two functions of one name could not be told apart.
+            assert node.name not in positions, f'{node.name}() takes {FLAG} in more than one place'
+            positions[node.name] = position
     return positions
 
 
@@ -111,48 +133,56 @@ class _CallWalker(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _names_in_file(file: str, tree: ast.Module, functions: dict[str, int], aliases: dict[tuple[str, str], str]):
-    """Name used in a call -> function it stands for: `from x import f as g` and the editor routes' hand-overs."""
-    names = {used: stands_for for (path, used), stands_for in aliases.items() if path == file}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            names.update({item.asname: item.name for item in node.names if item.asname and item.name in functions})
-    return names
+def _renames(
+    file: str, tree: ast.Module, functions: dict[str, int | None], aliases: dict[tuple[str, str], str]
+) -> dict[str, str]:
+    """Name used in a call -> function it stands for: `from x import f as g`, then the listed hand-overs."""
+    renames = {
+        item.asname: item.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for item in node.names
+        if item.asname and item.name in functions
+    }
+    renames.update({used: stands_for for (path, used), stands_for in aliases.items() if path == file})
+    return renames
 
 
-def _states_the_flag(call: ast.Call, position: int) -> bool:
+def _states_the_flag(call: ast.Call, position: int | None) -> bool:
+    """`force_allowed=...`, a positional argument at its place, or `*args` / `**kwargs` (their content is not visible
+    to a source walk, so they count as stating it; no call into these functions forwards them today)."""
     return (
-        any(keyword.arg in (FLAG, None) for keyword in call.keywords)  # `force_allowed=...` or `**scope`
+        any(keyword.arg in (FLAG, None) for keyword in call.keywords)
         or any(isinstance(arg, ast.Starred) for arg in call.args)
-        or len(call.args) > position
+        or (position is not None and len(call.args) > position)
     )
 
 
-def _omissions(
-    trees: dict[str, ast.Module], functions: dict[str, int], aliases: dict[tuple[str, str], str]
-) -> tuple[list[Omission], list[tuple[str, int]]]:
-    """Calls that leave the flag out, and every call the check looked at as (file, line)."""
-    omissions: list[Omission] = []
-    checked: list[tuple[str, int]] = []
+def _scan(
+    trees: dict[str, ast.Module], functions: dict[str, int | None], aliases: dict[tuple[str, str], str]
+) -> Scan:
+    scan = Scan([], [], set())
     for file, tree in trees.items():
-        names = _names_in_file(file, tree, functions, aliases)
+        renames = _renames(file, tree, functions, aliases)
         walker = _CallWalker()
         walker.visit(tree)
         for enclosing, call in walker.calls:
             func = call.func
             used = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-            callee = names.get(used, used)
+            callee = renames.get(used, used)
             if callee not in functions:
                 continue
-            checked.append((file, call.lineno))
+            scan.checked.append((file, call.lineno))
+            if (file, used) in aliases:
+                scan.aliases_used.add((file, used))
             if not _states_the_flag(call, functions[callee]):
-                omissions.append(Omission(file, call.lineno, enclosing, callee))
-    return omissions, checked
+                scan.omissions.append(Omission(file, call.lineno, enclosing, callee))
+    return scan
 
 
-def _handed_over(trees: dict[str, ast.Module], functions: dict[str, int]) -> set[tuple[str, str]]:
-    """Functions with the flag that are referenced without being called."""
-    found: set[tuple[str, str]] = set()
+def _handed_over(trees: dict[str, ast.Module], functions: dict[str, int | None]) -> Counter:
+    """(file, function) -> references to a function with the flag that are not calls."""
+    found: Counter = Counter()
     for file, tree in trees.items():
         called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
         for node in ast.walk(tree):
@@ -163,46 +193,52 @@ def _handed_over(trees: dict[str, ast.Module], functions: dict[str, int]) -> set
             else:
                 continue
             if name in functions and id(node) not in called:
-                found.add((file, name))
+                found[file, name] += 1
     return found
 
 
 @pytest.fixture(scope='module')
-def production():
+def production() -> Production:
     trees = _production_trees()
     functions = _flag_functions(trees)
-    omissions, checked = _omissions(trees, functions, CALLED_UNDER_OTHER_NAMES)
-    return trees, functions, omissions, checked
+    return Production(trees, functions, _scan(trees, functions, CALLED_UNDER_OTHER_NAMES))
 
 
 def test_every_call_into_a_branch_scoped_service_states_force_allowed(production):
-    _, _, omissions, _ = production
-
     forgotten = [
-        str(omission) for omission in omissions
+        str(omission) for omission in production.scan.omissions
         if (omission.file, omission.enclosing, omission.callee) not in FORCE_ALLOWED_EXCEPTIONS
     ]
 
-    assert not forgotten, f'pass {FLAG} (a portal principal makes its branch list final with it): {forgotten}'
+    assert not forgotten, f'state {FLAG} (a portal principal makes its branch list final with it): {forgotten}'
 
 
 def test_the_check_sees_what_it_is_meant_to_guard(production):
-    _, functions, _, checked = production
-
-    assert len(functions) >= MIN_FUNCTIONS, sorted(functions)
-    assert len(checked) >= MIN_CALLS
-    assert sum(file == 'dashboard_routes.py' for file, _ in checked) >= MIN_ROUTE_CALLS
+    assert len(production.functions) >= MIN_FUNCTIONS, sorted(production.functions)
+    assert ANCHOR_FUNCTIONS <= set(production.functions)
+    assert len(production.scan.checked) >= MIN_CALLS
 
 
-def test_the_exceptions_and_hand_overs_are_real(production):
-    trees, functions, omissions, _ = production
-    handed_over = _handed_over(trees, functions)
+def test_the_exceptions_are_real_omissions(production):
+    omitted = {(o.file, o.enclosing, o.callee) for o in production.scan.omissions}
 
-    assert set(FORCE_ALLOWED_EXCEPTIONS) <= {(o.file, o.enclosing, o.callee) for o in omissions}
-    assert all(callee in functions for callee in CALLED_UNDER_OTHER_NAMES.values())
+    assert set(FORCE_ALLOWED_EXCEPTIONS) <= omitted
+
+
+def test_the_calls_under_other_names_are_still_made(production):
+    # A renamed receiving parameter would leave its call unchecked and this table silently stale.
+    assert all(function in production.functions for function in CALLED_UNDER_OTHER_NAMES.values())
+    unused = set(CALLED_UNDER_OTHER_NAMES) - production.scan.aliases_used
+    assert not unused, f'no call under these names any more (renamed? then rename the entry): {sorted(unused)}'
+
+
+def test_no_function_is_handed_over_without_being_listed(production):
+    handed_over = _handed_over(production.trees, production.functions)
+
     assert handed_over == HANDED_OVER, (
-        f'handed over without being listed: {sorted(handed_over - HANDED_OVER)}; '
-        f'listed but gone: {sorted(HANDED_OVER - handed_over)}'
+        f'handed over without being listed: {sorted((handed_over - HANDED_OVER).items())}; '
+        f'listed but gone: {sorted((HANDED_OVER - handed_over).items())}. '
+        'List the name it is called under in CALLED_UNDER_OTHER_NAMES so that the call is checked.'
     )
 
 
@@ -214,6 +250,7 @@ def _source(code: str) -> dict[str, ast.Module]:
     ('call', 'forgotten'),
     [
         ('fetch_branches(db, ids, force_allowed=True)', False),
+        ('fetch_branches(db, ids, force_allowed=False)', False),
         ('fetch_branches(db, ids, True)', False),
         ('fetch_branches(db, **scope)', False),
         ('fetch_branches(*args)', False),
@@ -239,22 +276,23 @@ def test_the_check_tells_a_forgotten_flag_from_a_stated_one(call, forgotten):
     )
     functions = _flag_functions(trees)
 
-    omissions, _ = _omissions(trees, functions, {})
+    scan = _scan(trees, functions, {})
 
     assert functions == {'fetch_branches': 2}
-    assert [o.enclosing for o in omissions] == (['route'] if forgotten else [])
+    assert [o.enclosing for o in scan.omissions] == (['route'] if forgotten else [])
 
 
 def test_the_check_follows_a_keyword_only_flag_and_a_method():
     trees = _source(
         """
-        async def read(db, *, force_allowed=False): ...
+        async def read(db, *args, force_allowed=False): ...
 
         class Reader:
             async def read_all(self, db, ids, force_allowed=False): ...
 
         async def route(db, ids, reader):
             await read(db)
+            await read(db, 1, 2, 3)
             await reader.read_all(db, ids)
             await reader.read_all(db, ids, True)
             await read(db, force_allowed=True)
@@ -262,9 +300,10 @@ def test_the_check_follows_a_keyword_only_flag_and_a_method():
     )
     functions = _flag_functions(trees)
 
-    omissions, _ = _omissions(trees, functions, {})
+    scan = _scan(trees, functions, {})
 
-    assert [(o.callee, o.line) for o in omissions] == [('read', 8), ('read_all', 9)]
+    assert functions == {'read': None, 'read_all': 2}
+    assert [(o.callee, o.line) for o in scan.omissions] == [('read', 8), ('read', 9), ('read_all', 10)]
 
 
 def test_the_check_follows_a_function_called_under_another_name():
@@ -282,8 +321,10 @@ def test_the_check_follows_a_function_called_under_another_name():
         """
     )
     functions = _flag_functions(trees)
+    aliases = {('service.py', 'fetch_fn'): 'read_reviews'}
 
-    omissions, _ = _omissions(trees, functions, {('service.py', 'fetch_fn'): 'read_reviews'})
+    scan = _scan(trees, functions, aliases)
 
-    assert [(o.enclosing, o.callee) for o in omissions] == [('route', 'read_reviews')]
-    assert _handed_over(trees, functions) == {('service.py', 'read_reviews')}
+    assert [(o.enclosing, o.callee) for o in scan.omissions] == [('route', 'read_reviews')]
+    assert scan.aliases_used == set(aliases)
+    assert _handed_over(trees, functions) == Counter({('service.py', 'read_reviews'): 1})
