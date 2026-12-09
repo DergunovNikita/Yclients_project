@@ -146,6 +146,50 @@ async def test_the_editor_baseline_matches_the_branch_total_when_the_roles_chang
     assert rows[ADMIN_B] == baseline[ADMIN_B] + 1.0  # plus the event of his own January visit as a barber
 
 
+@pytest.mark.asyncio
+async def test_the_editor_baseline_adds_up_the_segments_of_an_administrator_who_stays_one(async_session):
+    """Catches the editor's per-segment totals overwriting each other instead of adding up.
+
+    A is the administrator in both months and a third person changes role in February, so the window is two segments
+    that both contain A: the baseline of the manual top-up is his events of January plus those of February.
+    """
+    switcher = 5
+    async_session.add(Group(id=1, title='G1'))
+    async_session.add(Company(id=1, title='Salon', group_id=1, timezone='UTC'))
+    async_session.add_all([
+        Staff(id=BARBER, name='Barber', position='Барбер', company_id=1),
+        Staff(id=ADMIN_A, name='Admin A', position='Администратор', company_id=1, user_id=USER_A),
+        Staff(id=switcher, name='Switcher', position='Барбер', company_id=1, user_id=USER_B),
+        *[Client(id=client_id, name=f'Client {client_id}', company_id=1) for client_id in (1, 2)],
+    ])
+    await async_session.flush()
+    async_session.add_all([
+        _role(JANUARY, BARBER, 'barber'), _role(JANUARY, ADMIN_A, 'administrator'), _role(JANUARY, switcher, 'barber'),
+        _role(FEBRUARY, BARBER, 'barber'), _role(FEBRUARY, ADMIN_A, 'administrator'),
+        _role(FEBRUARY, switcher, 'administrator'),
+        _visit(1, 1, BARBER, date(2025, 1, 10)), _rebooking(2, 1, BARBER, date(2025, 1, 10), by_user=USER_A),
+        _visit(3, 2, BARBER, date(2025, 2, 10)), _rebooking(4, 2, BARBER, date(2025, 2, 10), by_user=USER_A),
+        *[
+            StaffSchedule(staff_id=ADMIN_A, company_id=1, date=day, slot_from=time(9), slot_to=time(21))
+            for day in (date(2025, 1, 10), date(2025, 2, 10))
+        ],
+    ])
+    await async_session.commit()
+    window = (date(2025, 1, 1), date(2025, 2, 28))
+    plan_start, plan_end = await dashboard_service.resolve_plan_period(async_session, *window, [1])
+
+    baseline = await dashboard_service.admin_opz_by_staff_for_period(async_session, *window, plan_start, plan_end, 1)
+    async_session.info.clear()
+    plan_fact = await dashboard_service.fetch_plan_fact(async_session, *window, company_id=1)
+    rows = {
+        group['staff_id']: {cell['code']: cell['fact'] for cell in group['metrics']}['opz_qty']
+        for group in plan_fact['groups'] if group.get('staff_id') is not None and group['category'] == 'administrator'
+    }
+
+    assert baseline[ADMIN_A] == 2.0
+    assert rows[ADMIN_A] == baseline[ADMIN_A]
+
+
 def _event(event_id, day):
     return OpzEvent(
         event_id=event_id, company_id=1, client_id=1, create_date=datetime.combine(day, time(12)), event_date=day,

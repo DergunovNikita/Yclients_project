@@ -118,12 +118,12 @@ def role_segments_with_events(
     for segment_start, segment_end, categories in staff_role_segments(start, end, ctx.role_periods_by_staff):
         barber_ids = [staff_id for staff_id in ctx.staff_ids if categories.get(staff_id) == 'barber']
         yield RoleSegment(
-            segment_start,
-            segment_end,
-            categories,
-            [staff_id for staff_id in ctx.staff_ids if categories.get(staff_id) == 'administrator'],
-            barber_ids or None,
-            [event for event in opz_events if segment_start <= event.event_date <= segment_end],
+            start=segment_start,
+            end=segment_end,
+            categories=categories,
+            admin_ids=[staff_id for staff_id in ctx.staff_ids if categories.get(staff_id) == 'administrator'],
+            barber_ids=barber_ids or None,
+            events=[event for event in opz_events if segment_start <= event.event_date <= segment_end],
         )
 
 
