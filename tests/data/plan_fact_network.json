@@ -286,6 +286,17 @@
    "required_end": "2025-04-30",
    "covered_start": "2025-03-01",
    "covered_end": "2025-03-31"
+  },
+  {
+   "code": "staff_schedule_coverage",
+   "severity": "warning",
+   "message": "Графики администраторов покрывают не весь выбранный период",
+   "company_id": 2,
+   "company_title": "Beta",
+   "required_start": "2025-03-05",
+   "required_end": "2025-04-30",
+   "covered_start": null,
+   "covered_end": null
   }
  ],
  "goods_kpi_execution": [
@@ -347,17 +358,17 @@
     {
      "code": "avg_check_total",
      "plan": 2571.43,
-     "fact": 1438.46,
-     "remaining": 1132.97,
-     "completion_pct": 55.94,
+     "fact": 1335.71,
+     "remaining": 1235.72,
+     "completion_pct": 51.94,
      "status": "bad"
     },
     {
      "code": "clients",
      "plan": 140.0,
-     "fact": 13.0,
-     "remaining": 127.0,
-     "completion_pct": 9.29,
+     "fact": 14.0,
+     "remaining": 126.0,
+     "completion_pct": 10.0,
      "status": "bad"
     },
     {
@@ -411,7 +422,7 @@
     {
      "code": "opz_qty",
      "plan": null,
-     "fact": 10.0,
+     "fact": 13.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -419,7 +430,7 @@
     {
      "code": "opz_pct",
      "plan": null,
-     "fact": 76.92,
+     "fact": 92.86,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -435,7 +446,7 @@
     {
      "code": "extra_services_pct",
      "plan": null,
-     "fact": 46.15,
+     "fact": 42.86,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -443,7 +454,7 @@
     {
      "code": "reviews_qty",
      "plan": null,
-     "fact": 11.0,
+     "fact": 16.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -585,7 +596,7 @@
     {
      "code": "avg_check_total",
      "plan": null,
-     "fact": 1866.67,
+     "fact": 1400.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -593,7 +604,7 @@
     {
      "code": "clients",
      "plan": null,
-     "fact": 3.0,
+     "fact": 4.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -649,7 +660,7 @@
     {
      "code": "opz_qty",
      "plan": null,
-     "fact": 1.0,
+     "fact": 4.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -657,7 +668,7 @@
     {
      "code": "opz_pct",
      "plan": null,
-     "fact": 33.33,
+     "fact": 100.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -673,7 +684,7 @@
     {
      "code": "extra_services_pct",
      "plan": null,
-     "fact": 33.33,
+     "fact": 25.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"
@@ -681,7 +692,7 @@
     {
      "code": "reviews_qty",
      "plan": null,
-     "fact": 0.0,
+     "fact": 5.0,
      "remaining": null,
      "completion_pct": null,
      "status": "no-plan"

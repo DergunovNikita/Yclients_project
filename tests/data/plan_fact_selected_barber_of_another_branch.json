@@ -33,7 +33,7 @@
    {
     "code": "avg_check_total",
     "plan": null,
-    "fact": 1866.67,
+    "fact": 1400.0,
     "remaining": null,
     "completion_pct": null,
     "status": "no-plan"
@@ -41,7 +41,7 @@
    {
     "code": "clients",
     "plan": null,
-    "fact": 3.0,
+    "fact": 4.0,
     "remaining": null,
     "completion_pct": null,
     "status": "no-plan"
@@ -97,7 +97,7 @@
    {
     "code": "opz_qty",
     "plan": null,
-    "fact": 1.0,
+    "fact": 4.0,
     "remaining": null,
     "completion_pct": null,
     "status": "no-plan"
@@ -105,7 +105,7 @@
    {
     "code": "opz_pct",
     "plan": null,
-    "fact": 33.33,
+    "fact": 100.0,
     "remaining": null,
     "completion_pct": null,
     "status": "no-plan"
@@ -121,7 +121,7 @@
    {
     "code": "extra_services_pct",
     "plan": null,
-    "fact": 33.33,
+    "fact": 25.0,
     "remaining": null,
     "completion_pct": null,
     "status": "no-plan"
@@ -129,7 +129,7 @@
    {
     "code": "reviews_qty",
     "plan": null,
-    "fact": 0.0,
+    "fact": 5.0,
     "remaining": null,
     "completion_pct": null,
     "status": "no-plan"
@@ -404,7 +404,19 @@
   ]
  },
  "plan_rules": null,
- "diagnostics": [],
+ "diagnostics": [
+  {
+   "code": "staff_schedule_coverage",
+   "severity": "warning",
+   "message": "Графики администраторов покрывают не весь выбранный период",
+   "company_id": 2,
+   "company_title": "Beta",
+   "required_start": "2025-03-05",
+   "required_end": "2025-04-30",
+   "covered_start": null,
+   "covered_end": null
+  }
+ ],
  "goods_kpi_execution": [
   {
    "code": "wax_qty",

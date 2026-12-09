@@ -42,7 +42,7 @@ SEEDED_AT = datetime(2025, 1, 1)
 WAX_SERVICE, CAMOUFLAGE_SERVICE, PLAIN_SERVICE = 10, 11, 12
 GOODS_SALE_TYPE_ID = 1
 
-BASE_BARBER, TOP_BARBER, ADMIN_A, ADMIN_B, IDLE_BARBER, BETA_BARBER, GONE_BARBER = 1, 2, 3, 4, 5, 6, 7
+BASE_BARBER, TOP_BARBER, ADMIN_A, ADMIN_B, IDLE_BARBER, BETA_BARBER, GONE_BARBER, BETA_ADMIN = 1, 2, 3, 4, 5, 6, 7, 8
 
 
 def _visit(id, company_id, client_id, staff_id, day, *, created=None, attendance=1, hour=12):
@@ -118,6 +118,7 @@ async def seed_world(db) -> None:
         Staff(id=IDLE_BARBER, name='Idle barber', position='Барбер', position_id=100, company_id=1),
         Staff(id=BETA_BARBER, name='Beta barber', position='ТОП Барбер', position_id=201, company_id=2),
         Staff(id=GONE_BARBER, name='Gone barber', position='Барбер', position_id=100, company_id=3),
+        Staff(id=BETA_ADMIN, name='Beta admin', position='Администратор', position_id=300, company_id=2),
     ])
     await db.flush()
     db.add_all([
@@ -139,6 +140,7 @@ async def seed_world(db) -> None:
         _visit(20, 2, 7, BETA_BARBER, date(2025, 3, 6)),
         _visit(21, 2, 8, BETA_BARBER, date(2025, 4, 9)),
         _visit(22, 2, 7, BETA_BARBER, date(2025, 4, 20), created=datetime(2025, 3, 6, 15)),
+        _visit(23, 2, 9, BETA_ADMIN, date(2025, 4, 25)),
         # A visit of the branch that left: it must not reach the network.
         _visit(30, 3, 9, GONE_BARBER, date(2025, 2, 10)),
     ])
@@ -211,6 +213,12 @@ async def seed_world(db) -> None:
         ),
     ])
     db.add_all([
+        _plan(3, 2, BETA_ADMIN, 'administrator', 'clients', 11.0),
+        _plan(4, 2, BETA_ADMIN, 'administrator', 'reviews_qty', 6.0),
+        _manual('reviews_qty', 2, BETA_ADMIN, date(2025, 4, 8), date(2025, 4, 8), 5.0),
+        _manual('opz_qty', 2, BETA_ADMIN, date(2025, 4, 9), date(2025, 4, 9), 3.0),
+    ])
+    db.add_all([
         # Daily rows for the days of April and a whole legacy month for March.
         _manual('reviews_qty', 1, ADMIN_A, date(2025, 4, 3), date(2025, 4, 3), 4.0),
         _manual('opz_qty', 1, ADMIN_A, date(2025, 4, 9), date(2025, 4, 9), 2.0),
@@ -233,6 +241,12 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     'branch_without_branch_row': {'company_id': 1, 'include_branch_row': False},
     'branch_without_branch_row_ratings': {'company_id': 1, 'include_branch_row': False, 'for_ratings': True},
     'branch_beta': {'company_id': 2},
+    'branch_march_ratings': {'company_id': 1, 'window': MARCH, 'for_ratings': True},
+    'selected_barber_without_branch_row_march': {'staff_id': BASE_BARBER, 'include_branch_row': False, 'window': MARCH},
+    'branch_group_idle_ratings': {'company_id': 1, 'staff_id': frozenset({IDLE_BARBER, ADMIN_A}), 'for_ratings': True},
+    'network_group_idle_ratings': {'staff_id': frozenset({IDLE_BARBER, BETA_BARBER}), 'for_ratings': True},
+    'branch_mid_month': {'company_id': 1, 'window': (date(2025, 4, 3), date(2025, 4, 17))},
+    'network_mid_month': {'window': (date(2025, 4, 3), date(2025, 4, 17))},
     'selected_barber': {'staff_id': TOP_BARBER},
     'selected_administrator': {'staff_id': ADMIN_A, 'company_id': 1},
     'selected_administrator_ratings': {'staff_id': ADMIN_A, 'for_ratings': True},
@@ -258,6 +272,7 @@ SCENARIOS: dict[str, dict[str, Any]] = {
         'company_id': 999, 'staff_id': frozenset({BASE_BARBER, TOP_BARBER}), 'for_ratings': True,
     },
     'branch_that_left': {'company_id': 3},
+    'departed_branch_with_selected_staff': {'company_id': 3, 'staff_id': GONE_BARBER},
     'unknown_staff': {'staff_id': 999},
     'unknown_staff_ratings': {'staff_id': 999, 'for_ratings': True},
 }
@@ -276,6 +291,8 @@ SUMMARY_SCENARIOS: dict[str, dict[str, Any]] = {
     'network_month': {'window': MARCH, 'period_preset': 'month'},
     'branch': {'company_id': 1},
     'branch_beta': {'company_id': 2},
+    'branch_mid_month': {'company_id': 1, 'window': (date(2025, 4, 3), date(2025, 4, 17))},
+    'network_mid_month': {'window': (date(2025, 4, 3), date(2025, 4, 17))},
     'barber': {'company_id': 1, 'staff_id': TOP_BARBER},
     'administrator': {'company_id': 1, 'staff_id': ADMIN_A},
     'administrator_month': {'company_id': 1, 'staff_id': ADMIN_A, 'window': MARCH, 'period_preset': 'month'},

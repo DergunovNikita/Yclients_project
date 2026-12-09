@@ -349,6 +349,8 @@ pytest tests/test_auth_*.py             # авторизация по темам
 pytest tests/test_dashboard_*.py        # тесты дашборда лежат по областям (суффикс файла = область; рядом — прежние узкие файлы `filters`, `redaction`, `service_*` и др.): `overview` (Обзор, bundle, видимость денег, каталог услуг, отчёты на цифрах Обзора),
                                         # `plan_fact` / `plan_settings` / `plan_rules`, `year_over_year`, `reporting_window`, `factual_cutoff`, `manual_fact_editor` / `manual_fact_values`,
                                         # `admin_attribution`, `reports_registry`, `branch_scope`; сиды, нужные нескольким областям, — `tests/report_helpers.py`
+pytest tests/test_plan_fact_characterization.py tests/test_summary_characterization.py   # форма ответов План/факта и сводки по снимкам `tests/data/*.json`;
+                                        # осознанная смена ответа — `PLAN_FACT_SNAPSHOT_UPDATE=1 pytest …` и разбор диффа снимков в ревью (с флагом тест сам с собой проходит)
 
 # Интеграционные (нужен PostgreSQL; тесты дропают схемы `public` и `system`)
 # база обязана быть локальной, без query-параметров в URL и оканчиваться на `_test` — иначе тесты откажутся запускаться; в CI переменную задаёт сервис PostgreSQL

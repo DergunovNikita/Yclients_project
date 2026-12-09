@@ -286,6 +286,17 @@
    "required_end": "2025-03-31",
    "covered_start": "2025-03-01",
    "covered_end": "2025-03-31"
+  },
+  {
+   "code": "staff_schedule_coverage",
+   "severity": "warning",
+   "message": "Графики администраторов покрывают не весь выбранный период",
+   "company_id": 2,
+   "company_title": "Beta",
+   "required_start": "2025-03-05",
+   "required_end": "2025-03-31",
+   "covered_start": null,
+   "covered_end": null
   }
  ],
  "goods_kpi_execution": [

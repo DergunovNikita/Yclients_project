@@ -1316,7 +1316,6 @@ def _summary_payload(
     }
 
 
-
 async def fetch_summary(
     db: AsyncSession,
     start: date,
@@ -4150,7 +4149,7 @@ def _apply_branch_manual_facts(
     manual_opz_by_company: dict[int, float],
     branch_id: int,
 ) -> None:
-    """Add a branch's manual values to its fact row; the OPZ top-up last, because it re-derives `opz_pct`."""
+    """Add a branch's manual values to a fact row whose components are known: the OPZ top-up re-derives `opz_pct`."""
     fact[REVIEWS_QTY_CODE] = reviews_by_company.get(branch_id, 0.0)
     apply_manual_opz(fact, manual_opz_by_company.get(branch_id, 0.0))
 
