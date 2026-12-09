@@ -9,7 +9,7 @@ import pytest_asyncio
 import dashboard_reports
 import dashboard_service
 import reports_services
-from report_helpers import cards as _cards, table as _table
+from report_helpers import cards as _cards, note_titles, table as _table
 from models import Appointment, Company, FinancialTransaction, Group, ServiceCatalog, Staff, Transaction
 
 NOW = datetime(2026, 9, 15, 12, 0)
@@ -286,7 +286,7 @@ async def test_combos_table_is_capped_and_says_so(async_session):
     data = await _report(async_session, 'service_combos')
 
     assert len(_table(data, 'combos')['rows']) == reports_services.COMBO_TABLE_LIMIT
-    assert any(note['title'] == 'Показаны самые частые пары' for note in data['notes'])
+    assert reports_services.NOTE_PAIRS_CAPPED in note_titles(data)
 
 
 @pytest.mark.asyncio

@@ -5,9 +5,12 @@ import pytest
 
 import dashboard_filters
 import dashboard_service
+import reports_goods
+import reports_team
 from api import app
 from auth_scope import AccessContext
 from models import Appointment, Company, ManualFactMetric, Staff, StaffSchedule
+from report_helpers import note_titles, notes_titled
 from test_staff_levels import _client, _seed_overview, _visit
 
 START, END = '2025-03-01', '2025-03-31'
@@ -496,7 +499,7 @@ async def test_the_notes_of_a_filtered_report_speak_of_one_person_for_one_and_of
     await _seed(async_session)
 
     def note_texts(data):
-        return ' '.join(note['text'] for note in data['notes'] if note['title'] == 'Фильтр по сотруднику')
+        return ' '.join(note['text'] for note in notes_titled(data, reports_goods.NOTE_STAFF_FILTER))
 
     one = await _data(async_session, REPORT, **_report(report_id='goods_dynamics', staff_id=2))
     group = await _data(async_session, REPORT, **_report(report_id='goods_dynamics', staff_ids='2,4'))
@@ -532,7 +535,7 @@ async def test_the_ratings_of_a_group_keep_only_the_chosen_people_and_drop_branc
     chosen_tables = {table['id'] for table in chosen['tables']}
     assert 'avg_check_plan_branch' not in chosen_tables
     assert 'avg_check_plan_branch' in {table['id'] for table in everyone['tables']}
-    assert any(note['title'] == 'Рейтинги выбранных сотрудников' for note in chosen['notes'])
+    assert reports_team.NOTE_STAFF_GROUP in note_titles(chosen)
     assert chosen['calculation_scope']['kind'] == 'staff_group'
 
 

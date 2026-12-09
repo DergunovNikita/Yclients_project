@@ -41,6 +41,10 @@ from report_payload import (
 
 NO_SELLER = 'Без продавца'
 TOP_GOODS_IN_CHART = 12
+# Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
+# note is absent into one that passes for any reason.
+NOTE_STAFF_FILTER = 'Фильтр по сотруднику'
+NOTE_UNLINKED_SALES = 'Продажи без визита'
 
 
 async def fetch_paid_goods_rows(
@@ -460,7 +464,7 @@ async def build_goods_dynamics(req: ReportRequest) -> dict[str, Any]:
         group = isinstance(req.staff_id, frozenset)
         base['notes'].append({
             'kind': 'info',
-            'title': 'Фильтр по сотруднику',
+            'title': NOTE_STAFF_FILTER,
             'text': (
                 'Выручка и единицы — продажи '
                 f'{"выбранных сотрудников как продавцов" if group else "этого сотрудника как продавца"}; '
@@ -471,7 +475,7 @@ async def build_goods_dynamics(req: ReportRequest) -> dict[str, Any]:
     if unlinked_count:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Продажи без визита',
+            'title': NOTE_UNLINKED_SALES,
             'text': (
                 f'{unlinked_count} продаж товаров на {unlinked_amount:,.0f}'.replace(',', ' ')
                 + ' ₽ не связаны с завершённым визитом периода: розничные продажи без записи '

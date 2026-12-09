@@ -7,10 +7,12 @@ from datetime import date, datetime
 import pytest
 
 import dashboard_service
-from report_helpers import cards, table_rows
+from report_helpers import cards, note_titles, table_rows
 from models import Appointment, Company, FinancialTransaction, Group, Staff
 from report_payload import ReportRequest
 from reports_clients import (
+    NOTE_RECENT_CLIENTS_PENDING,
+    NOTE_STAFF_FILTER,
     build_retention_3_6_12,
     build_revenue_at_risk,
     build_top_clients_pareto,
@@ -251,8 +253,7 @@ async def test_only_mature_clients_with_no_return_are_churned(async_session):
     # The share's base is the clients old enough to have left: 1 and 3. Client 2 (89 days) is neither
     # churned nor part of the base, so a recent window is not diluted by people who could not have left yet.
     assert values['Доля от клиентов периода'] == pytest.approx(50.0)
-    notes = [note['title'] for note in payload['notes']]
-    assert 'Недавние клиенты пока не учтены' in notes
+    assert NOTE_RECENT_CLIENTS_PENDING in note_titles(payload)
     months = table_rows(payload, 'churn_by_month')
     assert [row['month_iso'] for row in months] == ['2025-10']
     assert months[0]['clients'] == 1
@@ -262,7 +263,7 @@ async def test_only_mature_clients_with_no_return_are_churned(async_session):
     assert table_rows(november, 'churn_by_month') == []
 
     old_period = await build_revenue_at_risk(request(async_session, date(2025, 9, 1), date(2025, 9, 30)))
-    assert 'Недавние клиенты пока не учтены' not in [note['title'] for note in old_period['notes']]
+    assert NOTE_RECENT_CLIENTS_PENDING not in note_titles(old_period)
 
 
 @pytest.mark.asyncio
@@ -349,7 +350,7 @@ async def test_churn_staff_filter_selects_clients_by_last_master(async_session):
     # Master 1 served clients 1 and 2 in the period.
     assert values['Доля от клиентов периода'] == pytest.approx(50.0)
     assert [row['staff_key'] for row in table_rows(payload, 'churn_by_staff')] == ['1']
-    assert 'Фильтр по мастеру' in [note['title'] for note in payload['notes']]
+    assert NOTE_STAFF_FILTER in note_titles(payload)
 
 
 @pytest.mark.asyncio

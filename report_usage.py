@@ -42,6 +42,10 @@ MAX_PENDING_WRITES = 50
 UNUSED_WINDOW_DAYS = 60
 # The platform operator opens tenants to support them; their clicks say nothing about how the tenant works.
 EXCLUDED_ROLES = (PLATFORM_ADMIN_ROLE,)
+# Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
+# note is absent into one that passes for any reason.
+NOTE_NO_USAGE_YET = 'Данных пока нет'
+NOTE_TRACKING_STARTED_LATE = 'Учёт начат позже начала периода'
 
 _pending: set[asyncio.Task] = set()
 
@@ -356,7 +360,7 @@ async def fetch_report_usage(
         base['notes'].append(
             {
                 'kind': 'warning',
-                'title': 'Данных пока нет',
+                'title': NOTE_NO_USAGE_YET,
                 'text': 'Учёт открытий отчётов ещё не накопил ни одной записи.',
             }
         )
@@ -366,7 +370,7 @@ async def fetch_report_usage(
         base['notes'].append(
             {
                 'kind': 'warning',
-                'title': 'Учёт начат позже начала периода',
+                'title': NOTE_TRACKING_STARTED_LATE,
                 'text': (
                     f'Открытия отчётов записываются с {tracking_since.strftime("%d.%m.%Y")}: за более ранние дни '
                     f'периода и окна «Не открывали {UNUSED_WINDOW_DAYS} дней» нулевые значения означают '

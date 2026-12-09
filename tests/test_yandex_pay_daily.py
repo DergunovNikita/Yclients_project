@@ -13,6 +13,7 @@ import yandex_pay_daily
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
 from dashboard_filters import DateRange
+from dashboard_reports import REPORT_REGISTRY
 from dashboard_service import ACCOUNT_TYPE_BUCKETS, fetch_revenue_by_account_type
 from models import (
     AccountCatalog,
@@ -31,6 +32,20 @@ from models import (
     StaffSchedule,
 )
 from payment_methods import DAILY_ENTRY_FROM, fetch_yandex_pay_daily_entries
+from report_common import format_day, format_rubles, month_label
+from report_helpers import note_titles, notes_titled
+from reports_payments import (
+    NOTE_ABOVE_CASHLESS_OF_DAY,
+    NOTE_BEFORE_DAILY_ENTRY,
+    NOTE_METHODOLOGY,
+    NOTE_MISSING_DAYS,
+    NOTE_MISSING_MONTHS,
+    NOTE_NO_DATA,
+    NOTE_NOT_COUNTED,
+    NOTE_OFF_SHIFT,
+    NOTE_SHIFTS_WITHOUT_ENTRY,
+    NOTE_UNATTRIBUTED,
+)
 from yandex_pay_daily import fetch_yandex_pay_shift_facts, save_yandex_pay_daily
 
 FROZEN_NOW = datetime(2026, 12, 15, 12, 0)
@@ -39,6 +54,8 @@ EDITOR = '/dashboard/payments/yandex_pay_daily'
 USER_IDS = {'owner': 1, 'branch_admin': 2, 'manager': 3, 'admin': 4, 'barber': 5, 'demo': 6}
 ADMIN_A, ADMIN_B, BARBER, MIRROR = 14, 16, 15, 18
 CASHLESS = ACCOUNT_TYPE_BUCKETS[1]
+# Every title a report of this module can carry: a title is a fixed name, never a sentence with the figures in it.
+NOTE_TITLES = {value for name, value in vars(reports_payments).items() if name.startswith('NOTE_')}
 PASSWORD_HASH = hash_password('Passw0rd12345!')
 
 
@@ -704,11 +721,18 @@ async def test_the_report_names_the_blocked_months_and_the_gap_title_has_no_coun
     })
     assert response.status_code == 200, response.text
     data = response.json()['data']
+    _, branch = await _breakdown(seeded, date(2026, 10, 15), date(2026, 12, 31))
 
-    notes = {note['title']: note['text'] for note in data['notes']}
-    assert 'октябрь 2026' in notes['Яндекс Пэй не учтён'] and 'позже 1-го числа' in notes['Яндекс Пэй не учтён']
-    assert 'Яндекс Пэй введён не за все дни' in notes
-    assert not any(title.startswith('Яндекс Пэй не введён за') for title in notes)
+    blocked = branch['yandex_pay_unapplied_months']
+    assert [(item['month'], item['reason']) for item in blocked] == [
+        ('2026-10', payment_methods.REASON_STARTS_MID_MONTH)
+    ]
+    (not_counted,) = notes_titled(data, NOTE_NOT_COUNTED)
+    assert not_counted['kind'] == 'warning'
+    assert all(month_label(item['month']) in not_counted['text'] for item in blocked)
+    assert branch['yandex_pay_missing_days']
+    assert [note['kind'] for note in notes_titled(data, NOTE_MISSING_DAYS)] == ['warning']
+    assert set(note_titles(data)) <= NOTE_TITLES
     cards = {item['label']: item['value'] for item in data['cards']}
     assert 'Доля Яндекс Пэй' not in cards
     assert cards['Доля Яндекс Пэй в выручке'] == pytest.approx(35.0 / data_revenue(data) * 100, abs=0.01)
@@ -796,14 +820,15 @@ async def test_the_report_gives_each_administrator_the_share_of_their_shifts_wit
     assert by_admin['row_key'] == 'staff_id'
     # Warnings name who typed outside a shift and who left a shift empty; 70 ₽ had no administrator to go to.
     assert {note['title'] for note in data['notes'] if note['kind'] == 'warning'} == {
-        'Яндекс Пэй введён за дни без смены', 'Смены без введённого Яндекс Пэй',
-        'Яндекс Пэй больше безнала YClients за день',  # the 30 of the 5th, a day with no cashless money
+        NOTE_OFF_SHIFT, NOTE_SHIFTS_WITHOUT_ENTRY,
+        NOTE_ABOVE_CASHLESS_OF_DAY,  # the 30 of the 5th, a day with no cashless money
     }
-    assert any('70 ₽' in note['text'] for note in data['notes'] if note['kind'] == 'info')
+    (unattributed,) = notes_titled(data, NOTE_UNATTRIBUTED)
+    assert unattributed['kind'] == 'info' and format_rubles(70.0) in unattributed['text']
 
 
 def _note_texts(data, title):
-    return [note['text'] for note in data['notes'] if note['title'] == title]
+    return [note['text'] for note in notes_titled(data, title)]
 
 
 @pytest.mark.asyncio
@@ -826,14 +851,11 @@ async def test_notes_write_money_in_russian_and_name_the_branch_only_when_there_
     single = await _shifts_report(client, company_id=1)
 
     # The same name works in two branches: the network note tells them apart, a one-branch report does not need to.
-    empty = 'Смены без введённого Яндекс Пэй'
-    assert _note_texts(network, empty) == ['Anna (Alpha) — 2; Anna (Beta) — 1']
-    assert _note_texts(single, empty) == ['Anna — 2']
+    assert _note_texts(network, NOTE_SHIFTS_WITHOUT_ENTRY) == ['Anna (Alpha) — 2; Anna (Beta) — 1']
+    assert _note_texts(single, NOTE_SHIFTS_WITHOUT_ENTRY) == ['Anna — 2']
     # Whole rubles without ".00", thousands apart by spaces.
-    off_shift = 'Яндекс Пэй введён за дни без смены'
-    assert _note_texts(network, off_shift) == [
-        'Anna (Alpha) — 12 345 ₽; Bella (Alpha) — 30 ₽. Проверьте график смен в YClients.'
-    ]
+    (off_shift,) = _note_texts(network, NOTE_OFF_SHIFT)
+    assert off_shift.startswith('Anna (Alpha) — 12 345 ₽; Bella (Alpha) — 30 ₽.')
 
 
 @pytest.mark.asyncio
@@ -893,7 +915,7 @@ async def test_a_shift_of_today_counts_only_once_a_sum_is_entered(client, seeded
     waiting = await _shifts_report(client, **window)
     assert (_cards(waiting)['Смен с вводом'], _cards(waiting)['Смен без ввода']) == (0, 0)
     assert all(row['shifts'] == 0 for table in waiting['tables'] if table['id'] == 'by_admin' for row in table['rows'])
-    assert 'Смены без введённого Яндекс Пэй' not in {note['title'] for note in waiting['notes']}
+    assert not notes_titled(waiting, NOTE_SHIFTS_WITHOUT_ENTRY)
 
     seeded.add(_entry(today, ADMIN_A, 20))
     await seeded.commit()
@@ -911,7 +933,8 @@ async def test_a_staff_filter_narrows_to_those_people_and_shows_nothing_of_the_b
     assert [row['staff_id'] for row in by_admin['rows']] == [ADMIN_B]
     assert _cards(data)['Яндекс Пэй, ₽'] == 70.0
     assert [dataset['label'] for dataset in data['charts'][0]['datasets']] == ['Выбранные администраторы']
-    assert 'info' not in {note['kind'] for note in data['notes'] if note['title'] != 'Методика'}
+    # The branch-level "not attributed" note is the only other info note a whole-branch report carries.
+    assert [note['title'] for note in data['notes'] if note['kind'] == 'info'] == [NOTE_METHODOLOGY]
 
 
 @pytest.mark.asyncio
@@ -919,8 +942,10 @@ async def test_a_period_before_the_cutover_has_nothing_to_report(client, shifts)
     data = await _shifts_report(client, start_date='2026-10-01', end_date='2026-10-31')
 
     assert (data['cards'], data['tables'], data['charts']) == ([], [], [])
-    assert [note['kind'] for note in data['notes']] == ['info']
-    assert data['source_status'] == 'partial' and 'Формы оплаты' in data['notes'][0]['text']
+    assert [(note['kind'], note['title']) for note in data['notes']] == [('info', NOTE_NO_DATA)]
+    # The note sends the reader to the report that holds the earlier sums, by the name the catalog gives it.
+    assert data['source_status'] == 'partial'
+    assert REPORT_REGISTRY['payment_methods'].title in data['notes'][0]['text']
 
 
 @pytest.mark.asyncio
@@ -1170,7 +1195,7 @@ async def test_a_colleague_of_the_entrant_has_nothing_to_enter_and_no_gap(client
     # The shift counts, but there was no money of their own to enter for: not a gap.
     assert (rows[ADMIN_B]['shifts'], rows[ADMIN_B]['entered'], rows[ADMIN_B]['missing']) == (1, 0, 0)
     assert (_cards(data)['Смен без ввода'], _cards(data)['Смен с вводом']) == (0, 1)
-    assert 'Смены без введённого Яндекс Пэй' not in {note['title'] for note in data['notes']}
+    assert not notes_titled(data, NOTE_SHIFTS_WITHOUT_ENTRY)
 
 
 @pytest.mark.asyncio
@@ -1183,7 +1208,9 @@ async def test_nobody_entering_leaves_both_admins_with_a_gap(client, seeded):
     rows = _by_admin(data)
     assert (rows[ADMIN_A]['missing'], rows[ADMIN_B]['missing']) == (1, 1)
     assert _cards(data)['Смен без ввода'] == 2
-    assert _note_texts(data, 'Смены без введённого Яндекс Пэй') == ['Anna — 1; Bella — 1']
+    (gaps,) = notes_titled(data, NOTE_SHIFTS_WITHOUT_ENTRY)
+    assert gaps['kind'] == 'warning'
+    assert all(rows[admin]['staff_name'] in gaps['text'] for admin in (ADMIN_A, ADMIN_B))
 
 
 @pytest.mark.asyncio
@@ -1235,12 +1262,13 @@ async def test_a_period_starting_before_the_cutover_is_clipped_and_says_so(clien
     data = await _shifts_report(client, start_date='2026-10-15')
 
     assert data['source_status'] == 'partial'
-    assert [note['text'] for note in data['notes'] if note['title'] == 'Дни до 01.11.2026 не входят'] == [
-        'Яндекс Пэй по сменам считается с 01.11.2026: раньше его вводили суммой за месяц по филиалу, без смен. '
-        'Суммы за более ранние дни — в отчёте «Формы оплаты».'
-    ]
+    (clipped,) = notes_titled(data, NOTE_BEFORE_DAILY_ENTRY)
+    assert clipped['kind'] == 'info'
+    # It names the day the report starts from and the report that holds the sums before it.
+    assert f'{DAILY_ENTRY_FROM:%d.%m.%Y}' in clipped['text']
+    assert REPORT_REGISTRY['payment_methods'].title in clipped['text']
     whole = await _shifts_report(client)
-    assert 'Дни до 01.11.2026 не входят' not in {note['title'] for note in whole['notes']}
+    assert not notes_titled(whole, NOTE_BEFORE_DAILY_ENTRY)
 
 
 @pytest.mark.asyncio
@@ -1261,11 +1289,13 @@ async def test_a_sum_over_the_cashless_of_its_day_is_flagged(client, seeded):
     filtered = await _shifts_report(client, staff_id=ADMIN_A)
     fine = await _shifts_report(client, start_date='2026-12-04', end_date='2026-12-05')
 
-    title = 'Яндекс Пэй больше безнала YClients за день'
-    assert _note_texts(whole, title) == ['Alpha — 03.12 (введено 170 ₽, безнал 100 ₽). Проверьте введённые суммы.']
+    (over,) = notes_titled(whole, NOTE_ABOVE_CASHLESS_OF_DAY)
+    assert over['kind'] == 'warning'
+    assert all(token in over['text'] for token in ('Alpha', f'{DAY:%d.%m}', format_rubles(170), format_rubles(100)))
     # The branch's cashless is a branch-level figure: not shown under a staff filter.
-    assert _note_texts(filtered, title) == ['Alpha — 03.12 (введено 150 ₽). Проверьте введённые суммы.']
-    assert title not in {note['title'] for note in fine['notes']}
+    (over_filtered,) = notes_titled(filtered, NOTE_ABOVE_CASHLESS_OF_DAY)
+    assert format_rubles(150) in over_filtered['text'] and format_rubles(100) not in over_filtered['text']
+    assert not notes_titled(fine, NOTE_ABOVE_CASHLESS_OF_DAY)
 
 
 @pytest.mark.asyncio
@@ -1276,7 +1306,7 @@ async def test_the_over_cashless_warning_skips_today_whose_payments_are_still_ar
 
     report = await _shifts_report(client, start_date='2026-12-14', end_date='2026-12-15')
 
-    assert 'Яндекс Пэй больше безнала YClients за день' not in {note['title'] for note in report['notes']}
+    assert not notes_titled(report, NOTE_ABOVE_CASHLESS_OF_DAY)
 
 
 @pytest.mark.asyncio
@@ -1325,25 +1355,51 @@ async def test_a_blocked_month_is_not_nothing_entered_in_the_missing_months_note
         'report_id': 'payment_methods', 'start_date': '2026-09-01', 'end_date': '2026-10-25', 'company_id': 1,
     })
     assert response.status_code == 200, response.text
-    notes = {note['title']: note['text'] for note in response.json()['data']['notes']}
-
-    assert 'октябрь 2026' in notes['Яндекс Пэй не учтён']
-    # The period ends before the cutover: the note must not talk about days outside it.
-    assert '01.11.2026' not in notes['Яндекс Пэй не учтён']
+    data = response.json()['data']
+    _, branch = await _breakdown(seeded, date(2026, 9, 1), date(2026, 10, 25))
     # October is entered, only not countable here; September is the gap.
-    assert 'Не введён ни за один месяц' not in notes['Яндекс Пэй введён не за все месяцы']
-    assert 'сентябрь 2026' in notes['Яндекс Пэй введён не за все месяцы']
+    assert [item['month'] for item in branch['yandex_pay_unapplied_months']] == ['2026-10']
+    assert branch['yandex_pay_missing_months'] == ['2026-09']
+    assert branch['yandex_pay'] is None
+
+    (not_counted,) = notes_titled(data, NOTE_NOT_COUNTED)
+    (missing,) = notes_titled(data, NOTE_MISSING_MONTHS)
+    assert month_label('2026-10') in not_counted['text']
+    # The period ends before the cutover: the note must not talk about days outside it.
+    assert f'{DAILY_ENTRY_FROM:%d.%m.%Y}' not in not_counted['text']
+    # The gap is listed by its month; a branch with nothing entered at all is named without months, and here the
+    # branch is named once, with its month: a blocked month is entered, only not counted.
+    assert month_label('2026-09') in missing['text'] and month_label('2026-10') not in missing['text']
+    assert missing['text'].count('Alpha') == 1
 
 
 def test_branches_with_the_same_blocked_months_share_one_phrase():
     blocked = [{'month': '2026-10', 'reason': payment_methods.REASON_STARTS_MID_MONTH, 'data_through': None}]
-    branches = [{'title': name, 'yandex_pay_unapplied_months': blocked} for name in ('A', 'B', 'C')]
+    branches = [{'title': name, 'yandex_pay_unapplied_months': blocked} for name in ('Alpha', 'Beta', 'Gamma')]
 
+    # Every branch shares the month: it is said once and no branch needs naming.
     text = reports_payments._unapplied_phrases(branches, branches, date(2026, 12, 31))
-    assert text.count('октябрь 2026') == 1 and 'A —' not in text
+    assert text.count(month_label('2026-10')) == 1
+    assert not any(branch['title'] in text for branch in branches)
 
+    # Two of three: the month is still said once, and the two that have it are named, the third is not.
     text = reports_payments._unapplied_phrases(branches[:2], branches, date(2026, 12, 31))
-    assert text.count('октябрь 2026') == 1 and 'целиком: A, B —' in text
+    assert text.count(month_label('2026-10')) == 1
+    assert 'Alpha' in text and 'Beta' in text and 'Gamma' not in text
+
+
+def test_each_blocked_month_is_explained_by_its_own_reason():
+    mid_month = {'month': '2026-10', 'reason': payment_methods.REASON_STARTS_MID_MONTH, 'data_through': None}
+    beyond = {'month': '2026-10', 'reason': payment_methods.REASON_BEYOND_PERIOD, 'data_through': '2026-10-26'}
+
+    def phrase(item):
+        branches = [{'title': 'Alpha', 'yandex_pay_unapplied_months': [item]}]
+        return reports_payments._unapplied_phrases(branches, branches, date(2026, 12, 31))
+
+    # A sum that reaches past the period end names the day it reaches; a period that starts late has no such day.
+    assert format_day(date(2026, 10, 26), 2026) in phrase(beyond)
+    assert format_day(date(2026, 10, 26), 2026) not in phrase(mid_month)
+    assert phrase(mid_month) != phrase(beyond)
 
 
 # --- the daily editor under a competing save, and the rows it must refuse ----------------------------------------

@@ -7,7 +7,10 @@ import pytest
 import dashboard_reports
 import dashboard_service
 import reports_feedback
-from report_helpers import cards as _cards, table as _table
+import reports_goods
+from report_common import format_rubles
+from report_helpers import cards as _cards, note_titles, notes_titled, table as _table
+from report_payload import ReportRequest
 from models import (
     Appointment,
     Client,
@@ -35,6 +38,15 @@ def _full_coverage(first_day, last_day):
 async def _report(session, report_id, window=JAN, **kwargs):
     kwargs.setdefault('allowed_company_ids', [1, 2])
     return await dashboard_reports.fetch_report_data(session, report_id, *window, **kwargs)
+
+
+async def _unlinked_sales(session, staff_id=None):
+    """The count and amount of goods payments with no completed visit in January: what the goods note reports."""
+    request = ReportRequest(
+        db=session, base={'notes': []}, start=JAN[0], end=JAN[1], company_id=None, staff_id=staff_id,
+        granularity='day', allowed_company_ids=[1, 2], factual_at=datetime(2026, 1, 1),
+    )
+    return await reports_goods._unlinked_goods_sales(request)
 
 
 def _service_payment(payment_id, company_id, appointment_id, amount, moment):
@@ -282,8 +294,10 @@ async def test_goods_note_names_sales_without_a_visit(async_session):
 
     report = await _report(async_session, 'goods_dynamics')
 
-    note = next(item for item in report['notes'] if item['title'] == 'Продажи без визита')
-    assert note['text'].startswith('2 продаж товаров на 300 ₽')
+    # The over-the-counter gels of both branches (200 and 100), and the note carries that amount.
+    assert await _unlinked_sales(async_session) == (2, 300.0)
+    (note,) = notes_titled(report, reports_goods.NOTE_UNLINKED_SALES)
+    assert note['kind'] == 'info' and format_rubles(300.0) in note['text']
 
 
 @pytest.mark.asyncio
@@ -298,7 +312,9 @@ async def test_goods_staff_filter_picks_visits_of_the_master(async_session):
     assert cards['Визитов с покупкой товара'] == 1
     assert cards['Доля визитов с покупкой товара'] == 50.0
     assert cards['Выручка товаров'] == 700.0
-    assert any(item['title'] == 'Фильтр по сотруднику' for item in report['notes'])
+    assert reports_goods.NOTE_STAFF_FILTER in note_titles(report)
+    # The note is about the filter: the same report without one has none (the line above is the positive control).
+    assert reports_goods.NOTE_STAFF_FILTER not in note_titles(await _report(async_session, 'goods_dynamics'))
 
 
 @pytest.mark.asyncio
@@ -309,9 +325,9 @@ async def test_goods_sales_without_a_visit_follow_the_seller_filter(async_sessio
     report = await _report(async_session, 'goods_dynamics', staff_id=1, allowed_company_ids=None)
 
     # Anna sold the 200 gel; Boris's 100 gel in the other branch is not hers.
-    note = next(item for item in report['notes'] if item['title'] == 'Продажи без визита')
-    assert note['text'].startswith('1 продаж товаров на 200 ₽')
-    assert '300' not in note['text']
+    assert await _unlinked_sales(async_session, staff_id=1) == (1, 200.0)
+    (note,) = notes_titled(report, reports_goods.NOTE_UNLINKED_SALES)
+    assert format_rubles(200.0) in note['text'] and format_rubles(300.0) not in note['text']
 
 
 @pytest.mark.asyncio
@@ -418,14 +434,14 @@ async def test_reviews_negative_table_is_capped_to_the_newest_with_a_note(async_
     report = await _report(async_session, 'nps_dashboard')
 
     assert [row['id'] for row in _table(report, 'negative_reviews')['rows']] == [6, 4]
-    assert any(note['title'] == 'Список ограничен' for note in report['notes'])
+    assert reports_feedback.NOTE_LIST_TRUNCATED in note_titles(report)
     # The cards still describe every review of the period, not the shown part.
     assert _cards(report)['Отзывов'] == 5
 
     monkeypatch.setattr(reports_feedback, 'NEGATIVE_REVIEW_LIMIT', 3)
     report = await _report(async_session, 'nps_dashboard')
     assert len(_table(report, 'negative_reviews')['rows']) == 3
-    assert not any(note['title'] == 'Список ограничен' for note in report['notes'])
+    assert reports_feedback.NOTE_LIST_TRUNCATED not in note_titles(report)
 
 
 @pytest.mark.asyncio

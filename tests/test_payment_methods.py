@@ -15,7 +15,16 @@ import payment_methods
 from auth_scope import AccessContext, can_view_branch_payments
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
-from report_helpers import table as _table
+from report_common import month_label
+from report_helpers import note_titles, notes_titled, table as _table
+from reports_payments import (
+    NOTE_ABOVE_CASHLESS,
+    NOTE_ABOVE_CASHLESS_BY_MONTH,
+    NOTE_MISSING_MONTHS,
+    NOTE_NO_DATA,
+    NOTE_NOT_COUNTED,
+    NOTE_PARTIAL_MONTH,
+)
 from models import (
     AccountCatalog,
     Appointment,
@@ -347,8 +356,7 @@ async def test_month_to_date_counts_the_current_month(client, seeded):
     assert breakdown['yandex_pay_applied'] is True
     assert _by_company(breakdown)[1]['yandex_pay'] == 90.0
     assert _by_company(breakdown)[1]['yandex_pay_data_through'] == {'2026-09': '2026-09-14'}
-    note = next(note for note in payload['notes'] if note['title'] == 'Яндекс Пэй внесён не за весь месяц')
-    assert note['kind'] == 'info'
+    assert [note['kind'] for note in notes_titled(payload, NOTE_PARTIAL_MONTH)] == ['info']
     # No revenue yet, so every share is unknown rather than a division by zero.
     assert {card['label']: card['value'] for card in payload['cards']}['Доля Яндекс Пэй в выручке'] is None
 
@@ -360,8 +368,10 @@ async def test_months_that_have_not_started_are_not_listed_as_missing(client, se
     # Today is 15.09: September can be entered, October to December cannot yet.
     breakdown = await _breakdown(seeded, date(2026, 8, 1), date(2026, 12, 31), company_id=1)
     assert _by_company(breakdown)[1]['yandex_pay_missing_months'] == ['2026-09']
-    note = next(note for note in payload['notes'] if note['title'] == 'Яндекс Пэй введён не за все месяцы')
-    assert 'сентябрь 2026' in note['text'] and 'октябрь' not in note['text'] and 'декабрь' not in note['text']
+    (note,) = notes_titled(payload, NOTE_MISSING_MONTHS)
+    # The gap is the one month that can be entered; the months that have not started are not named.
+    assert month_label('2026-09') in note['text']
+    assert not any(month_label(f'2026-{month}') in note['text'] for month in (10, 11, 12))
 
 
 @pytest.mark.asyncio
@@ -370,8 +380,8 @@ async def test_yandex_pay_above_cashless_is_shown_as_is_with_a_warning(client, s
     payload = (await _report(client)).json()['data']
     beta = _by_company(await _breakdown(seeded))[2]
     assert beta['cashless'] == pytest.approx(700.0 - 5000.0)
-    excess = [note for note in payload['notes'] if note['title'] == 'Яндекс Пэй больше безналичных YClients']
-    assert len(excess) == 1 and 'Beta' in excess[0]['text']
+    excess = notes_titled(payload, NOTE_ABOVE_CASHLESS)
+    assert [note['kind'] for note in excess] == ['warning'] and 'Beta' in excess[0]['text']
 
 
 @pytest.mark.asyncio
@@ -895,8 +905,7 @@ async def test_a_branch_outside_the_period_gets_an_empty_state_not_empty_tables(
     payload = (await _report(client, start=date(2026, 9, 1), end=date(2026, 9, 30), company_id=3)).json()['data']
     assert (await _breakdown(seeded, date(2026, 9, 1), date(2026, 9, 30), company_id=3))['branches'] == []
     assert payload['cards'] == [] and payload['charts'] == [] and payload['tables'] == []
-    warnings = [note for note in payload['notes'] if note['kind'] == 'warning']
-    assert len(warnings) == 1 and 'нет данных' in warnings[0]['text'].lower()
+    assert [(note['kind'], note['title']) for note in payload['notes']] == [('warning', NOTE_NO_DATA)]
 
 
 @pytest.mark.asyncio
@@ -942,7 +951,7 @@ async def test_a_float_sum_a_hair_under_yandex_pay_reads_as_zero_not_minus_zero(
     payload = (await _report(client, company_id=1)).json()['data']
     (alpha,) = (await _breakdown(seeded, company_id=1))['branches']
     assert alpha['cashless'] == 0.0 and math.copysign(1.0, alpha['cashless']) > 0
-    assert not [note for note in payload['notes'] if note['title'] == 'Яндекс Пэй больше безналичных YClients']
+    assert not notes_titled(payload, NOTE_ABOVE_CASHLESS)
     cells = [
         row[column] for table in payload['tables'] for row in table['rows'] for column in row if column != 'metric'
     ]
@@ -1092,11 +1101,10 @@ async def test_a_month_where_yandex_pay_exceeds_cashless_is_named_even_if_the_pe
     payload = (await _report(client, start=JULY_AUGUST[0], end=JULY_AUGUST[1], company_id=1)).json()['data']
     (alpha,) = (await _breakdown(seeded, JULY_AUGUST[0], JULY_AUGUST[1], company_id=1))['branches']
     assert alpha['cashless'] > 0
-    assert not [note for note in payload['notes'] if note['title'] == 'Яндекс Пэй больше безналичных YClients']
-    note = next(
-        note for note in payload['notes'] if note['title'] == 'Яндекс Пэй больше безналичных YClients по месяцам'
-    )
-    assert note['kind'] == 'warning' and 'июль 2026' in note['text'] and 'август' not in note['text']
+    assert not notes_titled(payload, NOTE_ABOVE_CASHLESS)
+    (note,) = notes_titled(payload, NOTE_ABOVE_CASHLESS_BY_MONTH)
+    assert note['kind'] == 'warning'
+    assert month_label('2026-07') in note['text'] and month_label('2026-08') not in note['text']
     trend = payload['charts'][-1]
     cashless = next(dataset['data'] for dataset in trend['datasets'] if dataset['label'] == 'Безналичные')
     assert cashless[0] < 0
@@ -1338,7 +1346,7 @@ async def test_a_period_starting_after_the_first_blocks_only_the_value_it_cuts(c
     # Gamma left on 20.08: August is not its month to count, so nothing about it is blocked.
     assert branches[3]['yandex_pay_applied'] is True
     assert breakdown['yandex_pay_applied'] is False
-    assert 'Яндекс Пэй не учтён' in [note['title'] for note in payload['notes']]
+    assert NOTE_NOT_COUNTED in note_titles(payload)
 
 
 @pytest.mark.asyncio
@@ -1392,19 +1400,17 @@ async def test_each_branch_carries_the_dates_its_counted_totals_reach(seeded):
 
 @pytest.mark.asyncio
 async def test_the_partial_month_note_is_shown_only_when_a_total_stops_short_of_its_month(client, seeded):
-    title = 'Яндекс Пэй внесён не за весь месяц'
-
     async def titles(**params):
         payload = (await _report(client, **params)).json()['data']
-        return [note['title'] for note in payload['notes']]
+        return note_titles(payload)
 
     await _store(seeded, 1, 600.0, through=date(2026, 8, 20))
     await _store(seeded, 2, 100.0, through=date(2026, 8, 10))
-    assert title in await titles()
+    assert NOTE_PARTIAL_MONTH in await titles()
     # Both values reach the period's end: no word about revenue running ahead.
     await seeded.execute(delete(ManualPaymentAmount))
     await _store(seeded, 1, 600.0)
-    assert title not in await titles()
+    assert NOTE_PARTIAL_MONTH not in await titles()
 
 
 # --- rows the monthly editor cannot have sent, and saves that change nothing -----------------------------------------

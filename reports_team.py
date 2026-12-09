@@ -31,6 +31,10 @@ LEVEL_HIDDEN_TABLES = frozenset({
 })
 # A chosen group keeps the administrator boards (they are people), but a branch total says nothing about it.
 GROUP_HIDDEN_TABLES = frozenset({'avg_check_plan_branch'})
+# Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
+# note is absent into one that passes for any reason.
+NOTE_LEVEL_FILTER = 'Рейтинги по ролям барберов'
+NOTE_STAFF_GROUP = 'Рейтинги выбранных сотрудников'
 
 
 def _is_retryable(error: BaseException) -> bool:
@@ -115,7 +119,7 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
         titles = ', '.join(level_filter.get('titles') or [])
         base['notes'].append({
             'kind': 'info',
-            'title': 'Рейтинги по ролям барберов',
+            'title': NOTE_LEVEL_FILTER,
             'text': (
                 f'Показаны только мастера выбранных ролей{f": {titles}" if titles else ""}. '
                 'Рейтинги администраторов и итоги по барбершопам скрыты: у них нет роли.'
@@ -124,7 +128,7 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
     elif staff_filter is not None:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Рейтинги выбранных сотрудников',
+            'title': NOTE_STAFF_GROUP,
             'text': (
                 f'Показаны только выбранные сотрудники ({staff_filter["staff_count"]}). '
                 'Итоги по барбершопам скрыты: они описывают не только этих людей.'

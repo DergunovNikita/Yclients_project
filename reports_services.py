@@ -30,6 +30,9 @@ from report_payload import (
 CHART_ROWS = 12
 # Pairs of ~200 services are tens of thousands of rows; a table nobody can read helps nobody.
 COMBO_TABLE_LIMIT = 50
+# Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
+# note is absent into one that passes for any reason.
+NOTE_PAIRS_CAPPED = 'Показаны самые частые пары'
 
 
 def _service_title(title: str | None, service_id: int | None) -> str:
@@ -294,7 +297,7 @@ async def build_service_combos(req: ReportRequest) -> dict[str, Any]:
     if len(pair_rows) > COMBO_TABLE_LIMIT and not req.for_comparison:
         req.base['notes'].append({
             'kind': 'info',
-            'title': 'Показаны самые частые пары',
+            'title': NOTE_PAIRS_CAPPED,
             'text': f'В таблице {COMBO_TABLE_LIMIT} пар с наибольшим числом визитов; остальные встречаются реже.',
         })
     req.base['cards'] = [

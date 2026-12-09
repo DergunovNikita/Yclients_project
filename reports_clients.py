@@ -47,6 +47,10 @@ CHURN_DAYS = 90
 # Revenue at risk reads the client's payments over the year before they left.
 REVENUE_LOOKBACK_DAYS = 365
 RETENTION_HORIZONS = (1, 3, 6, 12)
+# Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
+# note is absent into one that passes for any reason.
+NOTE_RECENT_CLIENTS_PENDING = 'Недавние клиенты пока не учтены'
+NOTE_STAFF_FILTER = 'Фильтр по мастеру'
 
 
 def _month_key(day: date) -> str:
@@ -511,7 +515,7 @@ async def build_retention_3_6_12(req: ReportRequest) -> dict[str, Any]:
     if req.staff_id is not None:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Фильтр по мастеру',
+            'title': NOTE_STAFF_FILTER,
             'text': (
                 'В когорту входят клиенты, чей первый визит в филиале был у '
                 f'{"одного из выбранных мастеров" if isinstance(req.staff_id, frozenset) else "выбранного мастера"}; '
@@ -753,7 +757,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     if req.end > cutoff_day:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Недавние клиенты пока не учтены',
+            'title': NOTE_RECENT_CLIENTS_PENDING,
             'text': (
                 f'Клиенты, чей последний визит позже {cutoff_day.strftime("%d.%m.%Y")}, ещё не могли уйти: '
                 f'с их визита прошло меньше {CHURN_DAYS} дней. Они войдут в отчёт, когда срок истечёт.'
@@ -762,7 +766,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     if req.staff_id is not None:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Фильтр по мастеру',
+            'title': NOTE_STAFF_FILTER,
             'text': (
                 'Показаны клиенты, чей последний визит в филиале был у '
                 f'{"одного из выбранных мастеров" if isinstance(req.staff_id, frozenset) else "выбранного мастера"}. '

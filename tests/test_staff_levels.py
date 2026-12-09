@@ -8,11 +8,13 @@ from httpx import ASGITransport, AsyncClient
 import api
 import dashboard_routes
 import dashboard_service
+import reports_team
 import sync_pipeline
 from api import app
 from auth_scope import AccessContext
 from dashboard_service import fetch_plan_fact, level_key
 from plan_fact_payload import staff_leaderboards_payload
+from report_helpers import notes_titled
 from helpers import load_migration, sqlite_session_with_system
 from models import (
     Appointment, Company, FinancialTransaction, Group, ManualFactMetric, PlanMetric, Staff, StaffPositionMonth,
@@ -547,8 +549,9 @@ async def test_the_ratings_narrow_to_the_level_and_drop_administrator_and_branch
     hidden = {'extra_services_admin', 'cosmo_admin', 'opz_admin', 'reviews_admin', 'avg_check_plan_branch'}
     assert not table_ids & hidden
     assert 'reviews_admin' in {table['id'] for table in all_data['tables']}
-    note = next(note for note in data['notes'] if note['title'] == 'Рейтинги по ролям барберов')
+    (note,) = notes_titled(data, reports_team.NOTE_LEVEL_FILTER)
     assert note['kind'] == 'info'
+    # The note names the chosen role as the person reads it, not as the position numbers sent in the request.
     assert 'ТОП-барбер' in note['text'] and '200' not in note['text']
     assert ignored.status_code == 200
     assert bad.status_code == 400

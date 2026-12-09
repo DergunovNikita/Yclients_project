@@ -43,6 +43,22 @@ from report_payload import (
 )
 from yandex_pay_daily import fetch_yandex_pay_shift_facts
 
+# Note titles. Tests look notes up by these constants, so renaming a note's wording cannot turn a check that
+# a note is absent into one that passes for any reason.
+NOTE_NO_DATA = 'Нет данных'
+NOTE_METHODOLOGY = 'Методика'
+NOTE_NOT_COUNTED = 'Яндекс Пэй не учтён'
+NOTE_MISSING_MONTHS = 'Яндекс Пэй введён не за все месяцы'
+NOTE_MISSING_DAYS = 'Яндекс Пэй введён не за все дни'
+NOTE_PARTIAL_MONTH = 'Яндекс Пэй внесён не за весь месяц'
+NOTE_ABOVE_CASHLESS = 'Яндекс Пэй больше безналичных YClients'
+NOTE_ABOVE_CASHLESS_BY_MONTH = 'Яндекс Пэй больше безналичных YClients по месяцам'
+NOTE_BEFORE_DAILY_ENTRY = f'Дни до {DAILY_ENTRY_FROM:%d.%m.%Y} не входят'
+NOTE_ABOVE_CASHLESS_OF_DAY = 'Яндекс Пэй больше безнала YClients за день'
+NOTE_OFF_SHIFT = 'Яндекс Пэй введён за дни без смены'
+NOTE_SHIFTS_WITHOUT_ENTRY = 'Смены без введённого Яндекс Пэй'
+NOTE_UNATTRIBUTED = 'Не распределено'
+
 
 async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
     base = req.base
@@ -61,7 +77,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         # is no column to draw, and a table of one "Показатель" header reads as a broken report.
         base['notes'].append({
             'kind': 'warning',
-            'title': 'Нет данных',
+            'title': NOTE_NO_DATA,
             'text': 'За выбранный период у филиала нет данных: он не входил в отчётность за эти даты.',
         })
         return base
@@ -191,7 +207,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
 
     base['notes'].append({
         'kind': 'info',
-        'title': 'Методика',
+        'title': NOTE_METHODOLOGY,
         'text': (
             'Выручка считается так же, как на Обзоре: услуги завершённых визитов, товары и пополнения. '
             'Кассы делятся по типу счёта YClients; счета без типа попадают в «Прочие кассы». '
@@ -208,7 +224,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         base['notes'].append(
             {
                 'kind': 'warning',
-                'title': 'Яндекс Пэй не учтён',
+                'title': NOTE_NOT_COUNTED,
                 'text': (
                     f'{_unapplied_phrases(unapplied, branches, req.end)} '
                     'Безналичные этих месяцев показаны целиком, как в YClients; остальной введённый Яндекс Пэй вычтен.'
@@ -235,7 +251,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         phrases = gaps + ([f"Не введён ни за один месяц периода: {', '.join(untouched)}"] if untouched else [])
         base['notes'].append({
             'kind': 'warning',
-            'title': 'Яндекс Пэй введён не за все месяцы',
+            'title': NOTE_MISSING_MONTHS,
             'text': '. '.join(phrases),
         })
     missing_days = [branch for branch in branches if branch['yandex_pay_missing_days']]
@@ -251,7 +267,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         phrases = gaps + ([f"Не введён ни за один день периода: {', '.join(untouched)}"] if untouched else [])
         base['notes'].append({
             'kind': 'warning',
-            'title': 'Яндекс Пэй введён не за все дни',
+            'title': NOTE_MISSING_DAYS,
             'text': '. '.join(phrases),
         })
     partial_note = _data_through_note(branches, req.end, factual_branch_date(req.factual_at))
@@ -261,7 +277,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
     if excess:
         base['notes'].append({
             'kind': 'warning',
-            'title': 'Яндекс Пэй больше безналичных YClients',
+            'title': NOTE_ABOVE_CASHLESS,
             'text': (
                 f"{', '.join(branch['title'] for branch in excess)}. "
                 'Проверьте введённую сумму или способ проведения оплат Яндекс Пэй в YClients.'
@@ -273,7 +289,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
     if negative_months:
         base['notes'].append({
             'kind': 'warning',
-            'title': 'Яндекс Пэй больше безналичных YClients по месяцам',
+            'title': NOTE_ABOVE_CASHLESS_BY_MONTH,
             'text': (
                 f"{describe_months(negative_months)}. "
                 'Проверьте введённую сумму или способ проведения оплат Яндекс Пэй в YClients.'
@@ -333,7 +349,7 @@ def _data_through_note(
             f' Выручка YClients посчитана по {format_day(revenue_through, end.year)}, поэтому доля Яндекс Пэй '
             'за дни после даты «данные по» может быть занижена.'
         )
-    return {'kind': 'info', 'title': 'Яндекс Пэй внесён не за весь месяц', 'text': text}
+    return {'kind': 'info', 'title': NOTE_PARTIAL_MONTH, 'text': text}
 
 
 # --- yandex_pay_shifts ------------------------------------------------------------------------------
@@ -365,7 +381,7 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
     if not axis:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Нет данных',
+            'title': NOTE_NO_DATA,
             'text': _YANDEX_PAY_EARLIER_POINTER
             if clipped
             else f'Яндекс Пэй по сменам считается с {DAILY_ENTRY_FROM:%d.%m.%Y}.',
@@ -588,7 +604,7 @@ def _add_yandex_pay_shift_notes(
     notes = base['notes']
     notes.append({
         'kind': 'info',
-        'title': 'Методика',
+        'title': NOTE_METHODOLOGY,
         'text': (
             'Каждый безналичный платёж YClients достаётся администраторам, чья смена покрывает время платежа, '
             'иначе администраторам со сменой в день платежа; при нескольких — поровну между теми, кто ввёл сумму '
@@ -602,33 +618,33 @@ def _add_yandex_pay_shift_notes(
     if clipped:
         notes.append({
             'kind': 'info',
-            'title': f'Дни до {DAILY_ENTRY_FROM:%d.%m.%Y} не входят',
+            'title': NOTE_BEFORE_DAILY_ENTRY,
             'text': _YANDEX_PAY_EARLIER_POINTER,
         })
     if over_cashless:
         notes.append({
             'kind': 'warning',
-            'title': 'Яндекс Пэй больше безнала YClients за день',
+            'title': NOTE_ABOVE_CASHLESS_OF_DAY,
             'text': '; '.join(over_cashless) + '. Проверьте введённые суммы.',
         })
     if off_shift:
         notes.append({
             'kind': 'warning',
-            'title': 'Яндекс Пэй введён за дни без смены',
+            'title': NOTE_OFF_SHIFT,
             'text': '; '.join(f'{name} — {format_rubles(amount)}' for name, amount in off_shift)
             + '. Проверьте график смен в YClients.',
         })
     if unentered:
         notes.append({
             'kind': 'warning',
-            'title': 'Смены без введённого Яндекс Пэй',
+            'title': NOTE_SHIFTS_WITHOUT_ENTRY,
             'text': '; '.join(f'{name} — {count}' for name, count in unentered),
         })
     unattributed = round(sum(facts.unattributed.values()), 2)
     if whole_branches and unattributed:
         notes.append({
             'kind': 'info',
-            'title': 'Не распределено',
+            'title': NOTE_UNATTRIBUTED,
             'text': (
                 f'{format_rubles(unattributed)} безналичных: платежи, к которым не нашлось администратора со сменой.'
             ),

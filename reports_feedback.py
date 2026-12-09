@@ -28,6 +28,10 @@ MAX_RATING = 5
 LOW_RATING = 3
 # The list has no pagination, and a long period over every branch would otherwise ship every low review.
 NEGATIVE_REVIEW_LIMIT = 200
+# Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
+# note is absent into one that passes for any reason.
+NOTE_LIST_TRUNCATED = 'Список ограничен'
+NOTE_STAFF_FILTER = 'Фильтр по сотруднику'
 
 
 def _review_conditions(req: ReportRequest) -> list[Any]:
@@ -151,7 +155,7 @@ async def build_nps_dashboard(req: ReportRequest) -> dict[str, Any]:
         base['notes'].append(
             {
                 'kind': 'info',
-                'title': 'Список ограничен',
+                'title': NOTE_LIST_TRUNCATED,
                 'text': (
                     f'Показаны последние {NEGATIVE_REVIEW_LIMIT} отзывов с низкой оценкой; '
                     'сузьте период, чтобы увидеть остальные.'
@@ -161,7 +165,7 @@ async def build_nps_dashboard(req: ReportRequest) -> dict[str, Any]:
     if req.staff_id is not None:
         base['notes'].append({
             'kind': 'info',
-            'title': 'Фильтр по сотруднику',
+            'title': NOTE_STAFF_FILTER,
             'text': (
                 'Показаны отзывы, оставленные '
                 f'{"выбранным мастерам" if isinstance(req.staff_id, frozenset) else "этому мастеру"}; '

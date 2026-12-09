@@ -427,9 +427,11 @@ async def test_tracking_since_note_warns_when_the_period_starts_earlier(async_se
     later, _, _ = await _usage_report(start_date='2026-03-10')
 
     assert [n['kind'] for n in data['notes']] == ['info', 'warning']
-    assert 'с 10.03.2026' in data['notes'][1]['text']
+    assert data['notes'][1]['title'] == report_usage.NOTE_TRACKING_STARTED_LATE
+    assert '10.03.2026' in data['notes'][1]['text']
     # A period that starts at the first record still has a «not opened for 60 days» list reaching before it.
     assert [n['kind'] for n in later['notes']] == ['info', 'warning']
+    assert later['notes'][1]['title'] == report_usage.NOTE_TRACKING_STARTED_LATE
 
 
 @pytest.mark.asyncio
@@ -443,7 +445,7 @@ async def test_tracking_since_ignores_platform_admin_events(async_session, usage
     data, _, _ = await _usage_report()
 
     # Support clicks say nothing about when the tenant's own usage started being counted.
-    assert 'с 10.03.2026' in data['notes'][1]['text']
+    assert '10.03.2026' in data['notes'][1]['text'] and '05.01.2026' not in data['notes'][1]['text']
 
 
 @pytest.mark.asyncio
@@ -460,7 +462,7 @@ async def test_no_tracking_note_once_the_log_covers_the_period_and_the_unused_wi
 async def test_empty_log_says_so(async_session, usage_app):
     data, rows, _ = await _usage_report()
 
-    assert any(n['title'] == 'Данных пока нет' for n in data['notes'])
+    assert [(n['kind'], n['title']) for n in data['notes'][1:]] == [('warning', report_usage.NOTE_NO_USAGE_YET)]
     assert all(row['calls'] == 0 for row in rows.values())
 
 

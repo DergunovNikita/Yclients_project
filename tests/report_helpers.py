@@ -28,6 +28,16 @@ def table_rows(report: dict[str, Any], table_id: str) -> list[dict[str, Any]]:
     raise KeyError(f"{table_id!r} is not a table of {report.get('report_id')!r}: {[t['id'] for t in report['tables']]}")
 
 
+def notes_titled(report: dict[str, Any], title: str) -> list[dict[str, Any]]:
+    """Notes of the report with `title`: pass the builder module's `NOTE_*` constant, not a literal."""
+    return [note for note in report['notes'] if note['title'] == title]
+
+
+def note_titles(report: dict[str, Any]) -> list[str]:
+    """Titles of the report's notes, in order."""
+    return [note['title'] for note in report['notes']]
+
+
 class SummaryResponse:
     """`GET /dashboard/bundle` seen as a summary-only response: `json()['data']` is the Overview summary.
 
