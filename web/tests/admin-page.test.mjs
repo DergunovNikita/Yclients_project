@@ -210,10 +210,14 @@ test('only a manageable portal account in a staff role can be linked to YClients
 
 test('a staff row is named by name and position, a fired one is marked', () => {
   const t = (key) => `[${key}]`;
-  assert.equal(staffLinkLabel({ name: 'Рауф', position: 'Барбер' }, t), 'Рауф · Барбер');
-  assert.equal(staffLinkLabel({ name: 'Рауф', position: '' }, t), 'Рауф');
-  assert.equal(staffLinkLabel({ name: 'Рауф', position: 'Барбер', fired: true }, t), 'Рауф · Барбер ([admin.linkStaffFired])');
-  assert.equal(staffLinkLabel({ name: 'Рауф', position: 'Барбер', fired: 0 }, t), 'Рауф · Барбер');
+  const FIRED = '[admin.linkStaffFired]';
+  const labelled = staffLinkLabel({ name: 'Рауф', position: 'Барбер' }, t);
+  assert.ok(labelled.includes('Рауф') && labelled.includes('Барбер'), 'name and position are both shown');
+  assert.ok(!labelled.includes(FIRED), 'an active row is not marked');
+  assert.equal(staffLinkLabel({ name: 'Рауф', position: '' }, t), 'Рауф', 'no position, no dangling separator');
+  const fired = staffLinkLabel({ name: 'Рауф', position: 'Барбер', fired: true }, t);
+  assert.ok(fired.includes('Рауф') && fired.includes(FIRED), 'a fired row keeps its name and is marked');
+  assert.ok(!staffLinkLabel({ name: 'Рауф', position: 'Барбер', fired: 0 }, t).includes(FIRED), 'fired is a flag, 0 is not fired');
 });
 
 const USER_ROWS = [

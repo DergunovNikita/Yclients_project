@@ -286,6 +286,33 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
   });
 });
 
+test('a personal report names the selected employee and branch; a group or an unscoped report names no one', async () => {
+  globalThis.localStorage = new MemoryStorage();
+  globalThis.sessionStorage = new MemoryStorage();
+  const { renderReportData } = await import('../src/reports/renderers/generic.js');
+  const render = (calculationScope) => {
+    const container = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
+    renderReportData(
+      container,
+      { source_status: 'ready', calculation_scope: calculationScope, cards: [], charts: [], tables: [] },
+      { clear() {}, render() {} },
+    );
+    return container.innerHTML;
+  };
+
+  const personal = render({ kind: 'staff', mode: 'personal', staff_name: 'Selected employee', company_title: 'Selected branch' });
+  assert.ok(personal.includes('Selected employee'), 'the employee is named');
+  assert.ok(personal.includes('Selected branch'), 'the employee branch is named');
+
+  for (const scope of [
+    { kind: 'staff_group', mode: 'personal', staff_name: 'Selected employee', company_title: 'Selected branch' },
+    { kind: 'staff', mode: 'other', staff_name: 'Selected employee', company_title: 'Selected branch' },
+    undefined,
+  ]) {
+    assert.ok(!render(scope).includes('Selected employee'), `no personal note for ${JSON.stringify(scope)}`);
+  }
+});
+
 test('a flagged empty table is hidden; ranking data in a non-default metric and unflagged empty tables are kept', async () => {
   globalThis.localStorage = new MemoryStorage();
   globalThis.sessionStorage = new MemoryStorage();
