@@ -6089,6 +6089,7 @@ def _selected_staff_plan_payload(
         'staff_id': staff_id,
         'title': group.get('title') or selected_staff.get('name'),
         'position': group.get('position') or selected_staff.get('position'),
+        'fired': bool(group.get('fired')),
         'category': group.get('category'),
         'category_label': group.get('category_label'),
         'metrics': metrics,
@@ -6801,6 +6802,8 @@ async def _staff_plan_groups_for_branch(
             'staff_id': sid,
             'title': staff.name,
             'position': staff.position,
+            # Dismissed people stay in the months they worked in (`_period_relevant_staff_clause`); the page marks them.
+            'fired': bool(staff.fired),
             'scope': 'staff',
             'category': category,
             'category_label': STAFF_CATEGORY_LABELS.get(category, STAFF_CATEGORY_LABELS['unknown']),
@@ -6809,6 +6812,15 @@ async def _staff_plan_groups_for_branch(
     if staff_id is not None:
         return [group for group in groups if group.get('staff_id') == staff_id]
     return groups
+
+
+# What a position title can read as to be a «Роль» of the filters: a barber level or the administrator position.
+LEVEL_KINDS = ('barber', 'administrator')
+
+
+def level_titles_include_administrators(titles: Collection[str]) -> bool:
+    """Whether any of the matched role titles is the administrator position."""
+    return any(normalize_staff_category(title) == 'administrator' for title in titles)
 
 
 def level_key(title: Optional[str]) -> Optional[str]:
@@ -6923,21 +6935,24 @@ async def fetch_staff(
     for row in rows:
         category = categories.get((int(row.company_id), int(row.id)))
         position_id, position_title = positions[int(row.id)]
-        # A level needs both its id (the filter) and its title (the label), and the title must read as a barber: the
-        # same rule `staff_ids_for_levels` applies, so an option never stands for people the Overview group omits.
-        # A mixed person who ends the period as an administrator has none: «Администратор» is not a barber level.
+        # A level needs both its id (the filter) and its title (the label). Its kind is what the title reads as, the
+        # same rule `staff_ids_for_levels` applies, so an option never stands for people the Overview group omits:
+        # a barber level belongs to barbers and mixed people, «Администратор» to administrators and mixed people.
+        # A mixed person gets the level their position at the period end names.
+        level_kind = normalize_staff_category(position_title)
         has_level = (
-            category in ('barber', 'mixed')
-            and position_id is not None
+            position_id is not None
             and level_key(position_title)
-            and normalize_staff_category(position_title) == 'barber'
+            and level_kind in LEVEL_KINDS
+            and category in (level_kind, 'mixed')
         )
         items.append({
             'id': row.id,
             'name': row.name,
             'position': row.position,
             'position_id': position_id,
-            'level': {'key': level_key(position_title), 'title': position_title} if has_level else None,
+            'level': {'key': level_key(position_title), 'title': position_title, 'kind': level_kind}
+            if has_level else None,
             'user_id': row.user_id,
             'company_id': row.company_id,
             'company_title': row.company_title,
@@ -6970,13 +6985,14 @@ async def staff_ids_for_levels(
     allowed_company_ids: Optional[list[int]],
     position_ids: frozenset[int],
 ) -> tuple[frozenset[int], list[str]]:
-    """The barbers an Overview level filter stands for, and the titles of the levels that matched.
+    """The people an Overview role filter stands for, and the titles of the roles that matched.
 
     Members are the staff of the request's branch scope (`company_id` / `allowed_company_ids`, resolved like the
     Overview's own) that are people, not portal mirror rows, waitlist or administrator placeholders, whose position
     id as of the period `end` (`_staff_positions_for_period`) is in `position_ids` and whose position title reads as
-    a barber, never an administrator. Fired people are members too, when they resolve into the set: their visits
-    in the period are real. A person without a monthly snapshot falls back to the current `staff.position_id`.
+    a barber level or as the administrator position (`LEVEL_KINDS`). Fired people are members too, when they resolve
+    into the set: their visits in the period are real. A person without a monthly snapshot falls back to the current
+    `staff.position_id`.
 
     The result is resolved once for the selected period and then stands for the SAME people in every window of the
     request, including the comparison baseline: the deltas compare this group with itself, not with whoever held
@@ -7000,7 +7016,7 @@ async def staff_ids_for_levels(
     titles: dict[str, str] = {}
     for staff_id in people:
         position_id, title = positions[staff_id]
-        if position_id not in position_ids or normalize_staff_category(title) != 'barber':
+        if position_id not in position_ids or normalize_staff_category(title) not in LEVEL_KINDS:
             continue
         members.add(staff_id)
         titles.setdefault(level_key(title) or str(title), str(title))
@@ -8793,22 +8809,35 @@ async def _filter_groups_by_level(
     end: date,
     position_ids: frozenset[int],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Keep the barber rows whose level (position id as of the period end) is in `position_ids`.
+    """Keep the rows whose role (position id as of the period end) is in `position_ids`.
 
-    Administrators and rows of unknown category carry no level and never match. Returns the kept rows and
-    the `level_filter` echo: the requested ids and the distinct level titles of the rows that matched.
+    A barber row matches by the id alone; an administrator row only when its position also reads as the administrator
+    position, so a barber level never pulls in a person the plan merely counts as an administrator. Rows of unknown
+    category carry no role and never match. Returns the kept rows and the `level_filter` echo: the requested ids, the
+    distinct role titles of the rows that matched and whether administrators are among them.
     """
     candidates = [
         group for group in groups
-        if group.get('staff_id') is not None and group.get('category') == 'barber'
+        if group.get('staff_id') is not None and group.get('category') in LEVEL_KINDS
     ]
     positions = await _staff_positions_for_period(db, [int(group['staff_id']) for group in candidates], end)
-    kept = [group for group in candidates if positions[int(group['staff_id'])][0] in position_ids]
+
+    def matches(group: dict[str, Any]) -> bool:
+        position_id, title = positions[int(group['staff_id'])]
+        if position_id not in position_ids:
+            return False
+        return group['category'] == 'barber' or normalize_staff_category(title) == 'administrator'
+
+    kept = [group for group in candidates if matches(group)]
     titles = {}
     for group in kept:
         title = positions[int(group['staff_id'])][1]
         titles.setdefault(level_key(title), title)
-    return kept, {'position_ids': sorted(position_ids), 'titles': sorted(title for title in titles.values() if title)}
+    return kept, {
+        'position_ids': sorted(position_ids),
+        'titles': sorted(title for title in titles.values() if title),
+        'includes_administrators': any(group['category'] == 'administrator' for group in kept),
+    }
 
 
 def staff_filter_echo(staff_ids: Collection[int]) -> dict[str, Any]:
@@ -8922,7 +8951,9 @@ async def fetch_plan_fact(
                 'groups': [],
             }
             if level_view:
-                empty['level_filter'] = {'position_ids': sorted(staff_position_ids), 'titles': []}
+                empty['level_filter'] = {
+                    'position_ids': sorted(staff_position_ids), 'titles': [], 'includes_administrators': False,
+                }
             if staff_group is not None:
                 empty['staff_filter'] = staff_filter_echo(staff_group)
             if for_ratings:

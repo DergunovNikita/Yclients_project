@@ -109,14 +109,23 @@
   z-index: 40;
   top: calc(100% + 6px);
   left: 0;
-  right: 0;
+  /* As wide as its longest option, never narrower than the field: a label like «Виктория — администратор · уволен(а)»
+     must not be cut at the field's width. The cap keeps a very long name from stretching the menu over the page. */
+  width: max-content;
   min-width: 100%;
+  max-width: min(460px, calc(100vw - 24px));
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
   box-shadow: var(--shadow-md);
   animation: custom-select-in 0.16s ease;
+}
+
+/* A field near the right edge opens its wide menu leftwards (`alignMenu` in customSelect.js). */
+.custom-select__menu--end {
+  left: auto;
+  right: 0;
 }
 
 /* The clear button sits beside the search, not under it: appearing on the first tick it would otherwise push the list

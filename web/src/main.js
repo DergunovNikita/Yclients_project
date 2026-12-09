@@ -1042,7 +1042,8 @@ function renderLevelScope(levelFilter) {
       title: (levelFilter.titles || []).join(', ') || t('dash.level'),
       count: formatNumber(levelFilter.staff_count ?? 0),
     }),
-    t('dash.levelScopeDescription'),
+    // An administrator has almost no visits as a master, so the numbers say little about them: point to Plan/fact.
+    t(levelFilter.includes_administrators ? 'dash.levelScopeAdministratorsDescription' : 'dash.levelScopeDescription'),
   );
 }
 
@@ -1492,6 +1493,8 @@ function renderPlanGroupRows(group, metrics, cells = null, { showBranch = false 
         ${
           index === 0
             ? `<th class="branch-cell" rowspan="${PLAN_ROW_TYPES.length}">${escapeHtml(group.title)}${
+              group.fired ? `<span class="branch-cell-sub">${escapeHtml(t('dash.staffFired'))}</span>` : ''
+            }${
               showBranch && group.company_title
                 ? `<span class="branch-cell-sub">${escapeHtml(group.company_title)}</span>`
                 : ''
@@ -1644,7 +1647,7 @@ function renderSelectedStaffPlanTable(staffPlan) {
       <section class="plan-section">
         <div class="plan-section-title">
           <h3 data-fact-title="${escapeHtml(`${factTitle} · ${planScopeLabel(scope)}`)}">${escapeHtml(`${title} · ${planScopeLabel(scope)}`)}</h3>
-          <span class="meta">${escapeHtml(staffPlan.category_label || '')}</span>
+          <span class="meta">${escapeHtml([staffPlan.category_label, staffPlan.fired ? t('dash.staffFired') : ''].filter(Boolean).join(' · '))}</span>
         </div>
         ${planScopeHintHtml(scope)}
         <div class="table-scroll staff-plan-scroll">
@@ -2052,6 +2055,8 @@ function renderPlanBoardSection(boardSection, isBranchView) {
   const title = t(STAFF_BLOCK_LABEL_KEYS[boardSection.key]);
   const columnTitle = (column) => (column.isTotal && isBranchView ? t('dash.planBoardTotal') : column.title);
   const columnHeadHtml = (column) => `${escapeHtml(columnTitle(column))}${
+    column.fired ? `<span class="branch-cell-sub">${escapeHtml(t('dash.staffFired'))}</span>` : ''
+  }${
     column.branch ? `<span class="branch-cell-sub">${escapeHtml(column.branch)}</span>` : ''
   }`;
   const cellClass = (column, extra = '') => `number${column.isTotal ? ' plan-board-total' : ''}${extra}`;
@@ -2277,7 +2282,9 @@ function renderPlanSettingsStaffSection(title, rows, fields) {
               .map((row) => `
                 <tr>
                   <td>${escapeHtml(branchRowTitle(row, t))}</td>
-                  <td>${escapeHtml(row.staff_name || t('dash.staffFallback', { id: row.staff_id }))}</td>
+                  <td>${escapeHtml(row.staff_name || t('dash.staffFallback', { id: row.staff_id }))}${
+                    row.is_active === false ? ` <span class="meta">· ${escapeHtml(t('dash.staffFired'))}</span>` : ''
+                  }</td>
                   <td class="number readonly">${escapeHtml(row.staff_id)}</td>
                   <td class="number readonly">${escapeHtml(row.user_id || '')}</td>
                   ${fields.map(([field]) => `<td class="number">${renderPlanSettingInput('staff', row, field)}</td>`).join('')}

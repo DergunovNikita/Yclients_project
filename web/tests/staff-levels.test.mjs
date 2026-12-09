@@ -60,6 +60,29 @@ test('items without a level or a position id, and administrators, are ignored', 
   assert.deepEqual(levelOptions(undefined), []);
 });
 
+const administrator = (id, positionId, category = 'administrator') => ({
+  id,
+  category,
+  position_id: positionId,
+  level: { key: 'администратор', title: 'Администратор', kind: 'administrator' },
+});
+
+test('the administrator position is a role option of its own, for administrators and mixed people', () => {
+  const options = levelOptions([
+    administrator(1, 41918),
+    administrator(2, 139045, 'mixed'),
+    // The server never sends this pair; a stale list must not offer the role for a person who only cuts hair.
+    administrator(3, 41918, 'barber'),
+    barber(4, 7, 'топбарбер', 'ТОП-барбер'),
+  ]);
+  assert.deepEqual(options, [
+    { key: 'администратор', value: '41918,139045', label: 'Администратор' },
+    { key: 'топбарбер', value: '7', label: 'ТОП-барбер' },
+  ]);
+  // Chosen together with a barber level, the roles are one union of position ids.
+  assert.equal(levelIdsParam(options.map((option) => option.value)), '7,41918,139045');
+});
+
 test('options are sorted by label, whatever the order of the list', () => {
   const items = [
     barber(1, 3, 'премиумбарбер', 'ПРЕМИУМ-барбер'),

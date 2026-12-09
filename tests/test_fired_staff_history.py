@@ -114,6 +114,26 @@ async def test_fired_barber_has_a_row_only_in_the_months_he_worked(http):
 
 
 @pytest.mark.asyncio
+async def test_a_fired_person_is_flagged_everywhere_the_page_lists_them(http):
+    """The page marks a dismissed person: a rehired one has several cards in a period, and only the flag tells them."""
+    data = await _plan_fact(http, JANUARY, company_id=1)
+    fired_by_name = {group['title']: group['fired'] for group in data['groups'] if group.get('staff_id') is not None}
+    assert fired_by_name['Left in spring'] is True
+    assert fired_by_name['Working'] is False
+    assert fired_by_name['Desk'] is False
+
+    selected = await _plan_fact(http, JANUARY, company_id=1, staff_id=2)
+    assert selected['selected_staff_plan']['fired'] is True
+    working = await _plan_fact(http, JANUARY, company_id=1, staff_id=1)
+    assert working['selected_staff_plan']['fired'] is False
+
+    response = await http.get('/dashboard/staff', params={'company_id': 1, **JANUARY})
+    active_by_name = {row['name']: row['is_active'] for row in response.json()['data']}
+    assert active_by_name['Left in spring'] is False
+    assert active_by_name['Working'] is True
+
+
+@pytest.mark.asyncio
 async def test_visits_of_a_fired_barber_are_assigned_to_the_administrator(http):
     data = await _plan_fact(http, JANUARY, company_id=1)
 

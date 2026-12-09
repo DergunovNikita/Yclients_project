@@ -62,6 +62,7 @@ from dashboard_service import (
     fetch_top_services,
     StaffSelection,
     level_group_staff_count,
+    level_titles_include_administrators,
     staff_filter_echo,
     staff_ids_for_levels,
 )
@@ -1588,7 +1589,12 @@ async def dashboard_bundle(
         staff_count = await level_group_staff_count(
             db, group, start, end, scope['company_id'], scope['allowed_company_ids'], factual_at
         )
-        level_filter = {'position_ids': sorted(position_ids), 'titles': titles, 'staff_count': staff_count}
+        level_filter = {
+            'position_ids': sorted(position_ids),
+            'titles': titles,
+            'staff_count': staff_count,
+            'includes_administrators': level_titles_include_administrators(titles),
+        }
         staff_id = group
     summary = await fetch_summary(
         db,

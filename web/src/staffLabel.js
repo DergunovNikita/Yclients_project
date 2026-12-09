@@ -16,18 +16,27 @@ export function staffRoleLabel(category, translate) {
   return key ? translate(key) : '';
 }
 
+// A dismissed person stays listed for the months they worked in, and YClients makes a new card when someone is
+// rehired: only the mark tells «Виктория» of October from «Виктория» of today. `is_active` is the staff list's flag.
+export function staffFiredMark(staff, translate) {
+  return staff.is_active === false ? translate('dash.staffFired') : '';
+}
+
 // `name` is what titles show (with the branch when the list spans several); `text` is the option text.
 // A barber's level («ПРЕМИУМ-барбер») says more than the generic role word, so it takes its place;
-// a mixed person keeps the administrator part next to it: «ПРЕМИУМ-барбер / администратор».
+// a mixed person keeps the administrator part next to it: «ПРЕМИУМ-барбер / администратор». The administrator
+// position is not a level: it reads as the role word, in the page's language.
+// A dismissed person is marked in `text` only: the bare `name` still reads as the person in a section title.
 export function staffOption(staff, { branchTitle = '', translate }) {
   const base = String(staff.name ?? '');
   const name = branchTitle ? `${base} · ${branchTitle}` : base;
-  const level = staff.level?.title;
+  const level = staff.level?.kind === 'administrator' ? '' : staff.level?.title;
   const role = level
     ? (staff.category === 'mixed' ? `${level} / ${staffRoleLabel('administrator', translate)}` : level)
     : staffRoleLabel(staff.category, translate);
   const text = role ? `${base} — ${role}${branchTitle ? ` · ${branchTitle}` : ''}` : name;
-  return { name, text };
+  const fired = staffFiredMark(staff, translate);
+  return { name, text: fired ? `${text} · ${fired}` : text };
 }
 
 // The hand-entry editors are for administrators only: a person who is a barber all period has no row there.

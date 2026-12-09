@@ -347,10 +347,6 @@
       font-size: 12px;
     }
 
-    .plan-column-picker {
-      position: relative;
-    }
-
     .plan-column-toggle {
       display: inline-flex;
       align-items: center;
@@ -401,10 +397,9 @@
       margin-bottom: 10px;
     }
 
-    .toolbar .plan-column-menu button {
+    .plan-column-menu button {
       min-height: 32px;
       padding: 5px 8px;
-      grid-column: auto;
       font-size: 12px;
     }
 
@@ -1106,7 +1101,10 @@
       white-space: normal;
     }
 
+    /* The column menu hangs from the title row, right-aligned with the panel: it cannot run off the left edge
+       of a phone when the wrapped row puts its button at the start of a line. */
     .plan-title {
+      position: relative;
       flex-wrap: wrap;
     }
 
@@ -1860,14 +1858,6 @@
         grid-column: 1 / -1;
       }
 
-      .plan-column-picker {
-        grid-column: 1 / -1;
-      }
-
-      .plan-column-toggle {
-        width: 100%;
-      }
-
       .kpi {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -2351,41 +2341,6 @@
           <select id="plan-level" multiple></select>
         </label>
         <button type="button" id="plan-load" data-i18n="dash.refresh">Aggiorna</button>
-        <div class="plan-column-picker" id="plan-column-picker">
-          <button
-            type="button"
-            class="secondary plan-column-toggle"
-            id="plan-column-toggle"
-            aria-controls="plan-column-menu"
-            aria-expanded="false"
-            disabled
-          >
-            <span id="plan-column-label" data-i18n="dash.columns">Colonne</span>
-            <span class="plan-column-count" id="plan-column-count" hidden></span>
-          </button>
-          <div
-            class="plan-column-menu"
-            id="plan-column-menu"
-            role="group"
-            data-i18n-attr="aria-label:dash.columnsMenuAria"
-            aria-label="Selezione colonne"
-            hidden
-          >
-            <div class="plan-column-menu-title" data-i18n="dash.visibleMetrics">Indicatori visibili</div>
-            <div class="plan-column-actions">
-              <button type="button" class="secondary" id="plan-columns-hide-money" data-i18n="dash.hideMoney">
-                Nascondi importi
-              </button>
-              <button type="button" class="secondary" id="plan-columns-show-all" data-i18n="dash.showAll">
-                Mostra tutto
-              </button>
-            </div>
-            <div class="plan-column-list" id="plan-column-list"></div>
-            <p class="plan-column-hint" data-i18n="dash.columnsSessionHint">
-              La selezione verrà reimpostata al ricaricamento della scheda.
-            </p>
-          </div>
-        </div>
       </section>
 
       <div class="view-loader" hidden></div>
@@ -2399,6 +2354,41 @@
           <div class="plan-view-toggle" role="group" data-i18n-attr="aria-label:dash.planViewToggle" aria-label="Vista tabella">
             <button type="button" class="secondary" data-plan-view="table" aria-pressed="true" data-i18n="dash.planViewTable">Tabella</button>
             <button type="button" class="secondary" data-plan-view="board" aria-pressed="false" data-i18n="dash.planViewBoard">Piani</button>
+          </div>
+          <div class="plan-column-picker" id="plan-column-picker">
+            <button
+              type="button"
+              class="secondary plan-column-toggle"
+              id="plan-column-toggle"
+              aria-controls="plan-column-menu"
+              aria-expanded="false"
+              disabled
+            >
+              <span id="plan-column-label" data-i18n="dash.columns">Colonne</span>
+              <span class="plan-column-count" id="plan-column-count" hidden></span>
+            </button>
+            <div
+              class="plan-column-menu"
+              id="plan-column-menu"
+              role="group"
+              data-i18n-attr="aria-label:dash.columnsMenuAria"
+              aria-label="Selezione colonne"
+              hidden
+            >
+              <div class="plan-column-menu-title" data-i18n="dash.visibleMetrics">Indicatori visibili</div>
+              <div class="plan-column-actions">
+                <button type="button" class="secondary" id="plan-columns-hide-money" data-i18n="dash.hideMoney">
+                  Nascondi importi
+                </button>
+                <button type="button" class="secondary" id="plan-columns-show-all" data-i18n="dash.showAll">
+                  Mostra tutto
+                </button>
+              </div>
+              <div class="plan-column-list" id="plan-column-list"></div>
+              <p class="plan-column-hint" data-i18n="dash.columnsSessionHint">
+                La selezione verrà reimpostata al ricaricamento della scheda.
+              </p>
+            </div>
           </div>
           <button type="button" class="secondary" id="plan-snapshot" data-i18n="snapshot.button" hidden>Istantanea</button>
         </div>
