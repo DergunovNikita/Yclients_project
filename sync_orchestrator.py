@@ -192,8 +192,8 @@ def run_sync_job(
         })
     finally:
         finished_at = utcnow()
-        # Release the lock before any notification work: build_sync_message() may need a SELECT on an expired or
-        # aborted session, and a raise here would skip the release and leak the lock.
+        # Release the lock before any notification work: nothing that can raise may stand between the run's end and
+        # the release (build_sync_message() once read run.started_at off an expired session; it now gets a value).
         try:
             control.release_lock(lock_conn)
         finally:

@@ -163,7 +163,8 @@ SYNC_AUTO_ENQUEUE_INTERVAL_MINUTES = _get_int('SYNC_AUTO_ENQUEUE_INTERVAL_MINUTE
 # A 'running' job older than this is treated as orphaned (worker died mid-sync) and reaped.
 SYNC_STALE_JOB_MINUTES = _get_int('SYNC_STALE_JOB_MINUTES', 120)
 # Retention for sync_runs and sync_jobs + sync_job_events, which nothing else prunes; status payloads read only the
-# latest row, kept at any age. The sweeps run on every idle poll tick, hence the interval throttle. 0 disables.
+# latest row, kept at any age. The sweeps are attempted on every idle poll tick, hence the interval throttle.
+# 0 disables.
 SYNC_RUN_RETENTION_DAYS = _get_int('SYNC_RUN_RETENTION_DAYS', 30)
 SYNC_RUN_RETENTION_INTERVAL_HOURS = _get_int('SYNC_RUN_RETENTION_INTERVAL_HOURS', 24)
 SYNC_JOB_RETENTION_DAYS = _get_int('SYNC_JOB_RETENTION_DAYS', 30)

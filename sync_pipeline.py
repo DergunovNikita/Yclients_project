@@ -441,7 +441,7 @@ def resolve_company_sync_window(db, end_date: date, requested_mode: str, company
     if not SYNC_INCREMENTAL or not checkpoint:
         return history_start, FULL_SYNC_MODE
     if not has_valid_historical_coverage_marker(db, company_id):
-        # A checkpoint without the coverage marker predates detailed source coverage: only a full pass can certify
+        # No coverage marker (a legacy checkpoint, or a coverage-owning step failed): only a full pass can certify
         # history (incremental would cover just the lookback and leave every historical YoY value unknown).
         return history_start, FULL_SYNC_MODE
 
@@ -562,7 +562,8 @@ def purge_full_refresh_window(db, company_id: int, start_date: str, end_date: st
         window_start = parse_date(start_date)
         # Invalidate each source over exactly the span it reloads: appointments run to the schedule horizon, and
         # stopping at end_date would leave their future tail and make the purge a middle slice, which keeps only the
-        # newer side of the row's single contiguous interval and discards history (a rolling refresh ends there).
+        # newer side of the row's single contiguous interval and discards history (full starts at the start of
+        # history, so only the rolling refresh window hits this).
         source_window_ends = {APPOINTMENTS_SOURCE: parse_date(schedule_end_date)}
         default_window_end = parse_date(end_date)
         for source in FULL_REFRESH_COVERAGE_SOURCES:
@@ -1905,7 +1906,7 @@ def _record_company_checkpoint(
 
 def _run_outcome(step_results: list[dict], companies_count: int) -> bool:
     """Say whether the run as a whole succeeded, first listing the steps that raised."""
-    # A step that raised (a bug or an endpoint out of contract) no longer aborts the run: the run status must carry it.
+    # A step that raised (a bug or an endpoint out of contract) stops only itself: the run status must carry it.
     crashed = [item['name'] for item in step_results if item.get('error')]
     if crashed:
         print(f"\n  Шаги, прерванные исключением: {len(crashed)}")

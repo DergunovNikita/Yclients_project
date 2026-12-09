@@ -111,8 +111,9 @@ def init_async_database(host: str, port: int, name: str, user: str, password: st
     # LLVM-compiles them for far longer than they execute. Only the API sees such plans; the ETL engine keeps JIT.
     #
     # Pool vs Postgres max_connections=100: the sync worker takes ~30 worst case (two engines of 15), ad hoc
-    # psql/migrations 10, so this engine gets 30 (15 + 15 overflow). uvicorn runs one process: this pool is the app's
-    # whole ceiling. pool_timeout=10 makes a cheap call (/auth/me) fail fast instead of queueing behind slow reports.
+    # psql/migrations 10, so this engine gets 30 (15 + 15 overflow); the other ~30 stay free on purpose (status
+    # lookup 1-2, reserved slots, headroom). uvicorn runs one process: this pool is the app's whole ceiling.
+    # pool_timeout=10 makes a cheap call (/auth/me) fail fast instead of queueing behind slow reports.
     #
     # statement_timeout sits just above nginx's proxy_read_timeout (150 s): Starlette does not cancel a handler on
     # client disconnect, so an abandoned slow report would hold its pooled connection and ~30 of them starve

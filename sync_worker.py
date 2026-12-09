@@ -179,9 +179,10 @@ def main():
                 reap_orphans_if_no_sync_running(database, db, control, jobs)
                 auto_result = enqueue_auto_sync_jobs_if_due(db)
                 processed = auto_result.get('enqueued', 0) > 0
-                # Retention runs last and must not escape this handler: main() has no except, so a raise would kill
-                # the worker. Only these bookkeeping deletes may fail silently; reap/enqueue above stay fatal. They
-                # run in the idle branch only, so a permanently backlogged worker never prunes (looks like 'never ran').
+                # Retention runs last (a failure must never delay enqueue) and must not escape this handler: main() has
+                # no except, so a raise would kill the worker. Only these bookkeeping deletes may fail silently;
+                # reap/enqueue above stay fatal. They run in the idle branch only, so a permanently backlogged worker
+                # never prunes (looks like 'never ran').
                 for sweep in (
                     control.purge_old_runs_if_due,
                     jobs.purge_old_jobs_if_due,
