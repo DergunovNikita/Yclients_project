@@ -21,6 +21,7 @@ from models import (
     Transaction,
 )
 from sync_pipeline import sync_staff
+from conftest import session_override
 
 FACTUAL_AT = datetime(2026, 1, 1, 12, 0)
 MARCH = (date(2025, 3, 1), date(2025, 3, 31))
@@ -383,8 +384,7 @@ async def test_a_selected_staff_member_wins_over_the_filter(async_session):
 
 
 async def _client(async_session, ctx=None):
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     if ctx is not None:

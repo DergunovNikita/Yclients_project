@@ -33,6 +33,7 @@ from models import (
     SyncSourceState,
     Transaction,
 )
+from conftest import session_override
 
 
 @pytest.mark.asyncio
@@ -82,8 +83,7 @@ async def test_dashboard_staff_leaderboard_report_returns_retryable_503_on_total
 
     monkeypatch.setattr(reports_team, 'fetch_plan_fact', boom)
 
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app, raise_app_exceptions=False)

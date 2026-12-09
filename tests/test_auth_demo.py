@@ -8,7 +8,7 @@ import api
 import auth_sessions
 from api import app
 from auth_sessions import ACCESS_COOKIE_NAME, REFRESH_COOKIE_NAME
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from config import AUTH_CSRF_COOKIE_NAME
 from models import PortalRefreshToken, PortalUser
 from auth_helpers import _request, _seed_demo_owner
@@ -40,8 +40,7 @@ async def test_demo_tenant_hides_reports_its_data_cannot_populate(auth_db):
     """
     await _seed_demo_owner(auth_db)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app)

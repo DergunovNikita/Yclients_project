@@ -7,7 +7,7 @@ from clock import utcnow
 import api
 from api import app
 from auth_service import hash_password
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from models import PortalUser
 
 
@@ -37,14 +37,7 @@ class _Api:
         self.auth_db = auth_db
 
     async def __aenter__(self):
-        async def override_db():
-            try:
-                yield self.auth_db
-            finally:
-                # Production closes the request's session, so whatever the route did not commit is gone.
-                await self.auth_db.rollback()
-
-        app.dependency_overrides[api.get_async_db] = override_db
+        app.dependency_overrides[api.get_async_db] = session_override(self.auth_db)
         self.client = AsyncClient(transport=ASGITransport(app=app), base_url='http://test')
         return await self.client.__aenter__()
 

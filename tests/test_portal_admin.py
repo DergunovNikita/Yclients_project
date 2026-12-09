@@ -21,7 +21,7 @@ import portal_staff_sync
 import yclients_credentials
 from api import app
 from auth_service import DUMMY_PASSWORD_HASH, verify_password
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from data_sources import YClientsDataSourceAdapter, companies_claimed_elsewhere
 from models import (
@@ -361,8 +361,7 @@ async def test_distribute_credentials_survives_a_database_error_outside_the_send
 
     monkeypatch.setattr('auth_admin_routes.send_account_invite_email', broken_first)
 
-    async def override_db():
-        yield tenant_db
+    override_db = session_override(tenant_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     try:
@@ -402,8 +401,7 @@ async def test_distribute_credentials_keeps_mailing_every_user_after_one_failure
 
     monkeypatch.setattr('auth_admin_routes.send_account_invite_email', fails_once)
 
-    async def override_db():
-        yield tenant_db
+    override_db = session_override(tenant_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     try:
@@ -625,8 +623,7 @@ def test_a_full_entropy_hex_key_is_not_warned_about(monkeypatch, caplog):
 
 
 async def _request(db, user_id, role, method, url, **kwargs):
-    async def override_db():
-        yield db
+    override_db = session_override(db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     try:

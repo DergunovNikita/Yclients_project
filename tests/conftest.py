@@ -192,19 +192,28 @@ def drop_dependency_overrides():
     api.app.dependency_overrides.clear()
 
 
+def session_override(session):
+    """Stand-in for `get_async_db` that serves the test's own session the way production serves a request's.
+
+    Production closes the request's session, so whatever a route flushed but did not commit is gone; rolling the
+    shared session back after each request makes a dropped `commit()` fail the test that reads the result back.
+    """
+
+    async def override_db():
+        try:
+            yield session
+        finally:
+            await session.rollback()
+
+    return override_db
+
+
 @pytest_asyncio.fixture
 async def client(async_session):
     """API client whose database dependency is this test's `async_session`; overrides are dropped after the test."""
     import api
 
-    async def override_db():
-        try:
-            yield async_session
-        finally:
-            # Production closes the request's session, so whatever the route flushed but did not commit is gone.
-            await async_session.rollback()
-
-    api.app.dependency_overrides[api.get_async_db] = override_db
+    api.app.dependency_overrides[api.get_async_db] = session_override(async_session)
     async with AsyncClient(transport=ASGITransport(app=api.app), base_url='http://test') as http:
         yield http
 

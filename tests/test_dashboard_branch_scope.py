@@ -11,7 +11,7 @@ import api
 import auth_deps
 import branches
 import dashboard_service
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from api import app
 from models import (
@@ -174,8 +174,7 @@ async def test_plan_settings_save_rejects_foreign_company_when_branch_company_id
     await async_session.execute(text('DROP TABLE portal_branches'))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     # The unhandled-exception handler (api.py) is what turns this into a 500 for a real
@@ -208,8 +207,7 @@ async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids
     await async_session.execute(text('DROP TABLE portal_branches'))
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app, raise_app_exceptions=False)

@@ -16,6 +16,7 @@ import dashboard_routes
 from api import app
 from auth_scope import AccessContext
 from models import Company, Group, PortalAccount, PortalBranch, Staff
+from conftest import session_override
 
 PERIOD = {'start_date': '2026-06-01', 'end_date': '2026-06-30'}
 BARBER_ROW = ((1, 1),)
@@ -59,8 +60,7 @@ async def seeded(async_session):
 
 
 async def _in_catalog_and_status(seeded, ctx, report_ids=None):
-    async def override_db():
-        yield seeded
+    override_db = session_override(seeded)
 
     app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = lambda: ctx

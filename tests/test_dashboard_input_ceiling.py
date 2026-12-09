@@ -9,7 +9,7 @@ import api
 import auth_deps
 import plan_values
 from api import app
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from models import Company, Group, PortalAccount, PortalBranch, PortalUser, PortalUserBranch, Staff
 
@@ -22,8 +22,7 @@ async def _seed(session):
 
 
 async def _client(session):
-    async def override_db():
-        yield session
+    override_db = session_override(session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     return AsyncClient(transport=ASGITransport(app=app), base_url='http://test')

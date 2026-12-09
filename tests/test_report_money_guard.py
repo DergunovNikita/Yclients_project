@@ -29,6 +29,7 @@ from models import (
     Staff,
     Transaction,
 )
+from conftest import session_override
 
 PERIOD = {'start_date': '2026-06-01', 'end_date': '2026-06-30'}
 FROZEN_NOW = datetime(2026, 9, 15, 12, 0)
@@ -128,8 +129,7 @@ def _context(role, money_metrics):
 
 
 async def _get(seeded, ctx, report_id, **extra):
-    async def override_db():
-        yield seeded
+    override_db = session_override(seeded)
 
     app.dependency_overrides[api.get_async_db] = override_db
     app.dependency_overrides[dashboard_routes.get_dashboard_access] = lambda: ctx

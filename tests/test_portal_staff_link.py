@@ -10,7 +10,7 @@ import api
 import auth_deps
 from api import app
 from clock import utcnow
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from models import (
     Appointment,
@@ -107,8 +107,7 @@ async def _mirror_id(db, user_id, company_id):
 async def _request(db, user_id, role, method, url, **kwargs):
     token = await issue_access_token(db, user_id, role)
 
-    async def override_db():
-        yield db
+    override_db = session_override(db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     try:

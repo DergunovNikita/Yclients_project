@@ -13,6 +13,7 @@ from api import app
 from auth_service import TOKEN_PURPOSE_RESET, create_email_token
 from models import PortalEmailToken, PortalRefreshToken, PortalUser
 from auth_helpers import _Api, _bearer, _request, _seed_demo_owner
+from conftest import session_override
 
 
 @pytest.mark.asyncio
@@ -21,8 +22,7 @@ async def test_login_rate_limit_is_scoped_by_email_and_ip(auth_db, monkeypatch):
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 10)
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
 
@@ -51,8 +51,7 @@ async def test_login_rate_limit_ignores_spoofed_forwarded_for_by_default(auth_db
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 10)
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app, client=('198.51.100.10', 12345))
@@ -84,8 +83,7 @@ async def test_login_rate_limit_has_route_ip_aggregate_bucket(auth_db, monkeypat
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 2)
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app, client=('203.0.113.30', 12345))
@@ -130,8 +128,7 @@ async def test_reset_password_rate_limit_does_not_consume_valid_token(auth_db, m
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
     raw_token = await create_email_token(auth_db, 1, TOKEN_PURPOSE_RESET)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app, client=('203.0.113.20', 12345))
@@ -207,8 +204,7 @@ async def test_change_password_is_rate_limited(auth_db, monkeypatch):
     auth_rate_limit._auth_rate_limit_hits.clear()
     headers = await _bearer(auth_db, 1, 'owner')
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
 
@@ -288,8 +284,7 @@ async def test_login_rate_limit_buckets_visitors_behind_the_trusted_proxy_separa
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 2)
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
 
-    async def override_db():
-        yield auth_db
+    override_db = session_override(auth_db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app, client=('198.51.100.10', 12345))

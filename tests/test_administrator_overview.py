@@ -11,7 +11,7 @@ import dashboard_filters
 import dashboard_service
 from api import app
 from clock import utcnow
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from kpi_helpers import extra_service
 from models import (
@@ -237,8 +237,7 @@ async def _bundle_as(async_session, monkeypatch, role, *, user_id, linked_staff_
     await async_session.commit()
     token = await issue_access_token(async_session, user_id, role)
 
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     params = {

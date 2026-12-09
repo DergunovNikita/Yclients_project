@@ -8,6 +8,7 @@ from sqlalchemy import select
 import api
 from api import app
 from models import Company, Group, ManualFactMetric, PortalAuditEvent, Staff
+from conftest import session_override
 
 REVIEWS = '/dashboard/plan/reviews_fact'
 OPZ = '/dashboard/plan/opz_fact'
@@ -31,8 +32,7 @@ def _row(staff_id, start, end, value, code='reviews_qty'):
 
 
 async def _request(async_session, method, path, **kwargs):
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     try:

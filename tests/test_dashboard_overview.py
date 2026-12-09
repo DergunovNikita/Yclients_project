@@ -17,7 +17,7 @@ import dashboard_service
 import reports_goods
 import reports_team
 from auth_scope import AccessContext
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from dashboard_service import fetch_plan_fact
 from report_helpers import _branch_plan_fact_facts, get_summary, table_rows
 from helpers import cached_password_hash
@@ -2783,8 +2783,7 @@ async def test_dashboard_services_api_assigns_a_kpi_group(async_session):
     ])
     await async_session.commit()
 
-    async def override_db():
-        yield async_session
+    override_db = session_override(async_session)
 
     app.dependency_overrides[api.get_async_db] = override_db
     transport = ASGITransport(app=app)

@@ -8,7 +8,7 @@ import auth_deps
 from api import app
 from api_types import INT32_MAX, INT32_MIN, MAX_BODY_ITEMS
 from clock import utcnow
-from conftest import issue_access_token
+from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from models import Company, Group, PortalAccount, PortalBranch, PortalUser
 
@@ -34,8 +34,7 @@ async def owner_headers(async_session, monkeypatch):
 
 
 async def _call(db, method, url, headers, **kwargs):
-    async def override_db():
-        yield db
+    override_db = session_override(db)
 
     app.dependency_overrides[api.get_async_db] = override_db
     try:

@@ -55,6 +55,8 @@ def usage_app(async_session, monkeypatch):
     """Route wiring: test DB for the request and for the separate writer session; `access` picks the principal."""
     state = {'ctx': _ctx(), 'demo': False}
 
+    # Not `session_override`: the usage writer runs on its own session over this same in-memory connection, so the
+    # rollback that override performs after the response could undo the writer's insert.
     async def override_db():
         yield async_session
 
