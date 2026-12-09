@@ -172,3 +172,42 @@ async def test_an_owner_mid_onboarding_is_let_through_every_step(client, seeded,
     assert (state.status_code, credentials.status_code, branches.status_code) == (200, 200, 200)
     owner = await seeded.get(PortalUser, USER_IDS['owner'])
     assert owner.onboarding_completed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_state_stamps_an_onboarding_that_the_data_already_completed(client, seeded):
+    """An owner whose tenant already holds a credential and a branch is finished the moment the state is read.
+
+    Catches the stamp being flushed but never committed: the SPA would then ask for the state again on every login.
+    """
+    owner = await seeded.get(PortalUser, USER_IDS['owner'])
+    owner.portal_account_id = 1
+    await seeded.commit()
+
+    response = await _call(client, seeded, 'owner', '/onboarding', 'state')
+
+    assert response.status_code == 200
+    assert response.json()['data']['step'] == 'done'
+    stamped = await seeded.scalar(
+        select(PortalUser.onboarding_completed_at).where(PortalUser.id == USER_IDS['owner'])
+    )
+    assert stamped is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reauthentication_is_remembered_on_the_credential(client, seeded, monkeypatch):
+    """The 400 must not roll back the failure mark, or the owner is never asked to re-enter the credential."""
+    monkeypatch.setattr(_FakeYClients, 'authenticate', lambda self: False)
+    owner = await seeded.get(PortalUser, USER_IDS['owner'])
+    owner.portal_account_id = 1
+    await seeded.commit()
+    token = await issue_access_token(seeded, USER_IDS['owner'], 'owner')
+
+    response = await client.post(
+        '/onboarding/branches', headers={'Authorization': f'Bearer {token}'}, json=BRANCHES_BODY
+    )
+
+    assert response.status_code == 400
+    needs_reauth = await seeded.scalar(select(YClientsCredential.needs_reauth).where(YClientsCredential.id == 1))
+    assert needs_reauth is True
+    assert await _count(seeded, PortalBranch) == 1
