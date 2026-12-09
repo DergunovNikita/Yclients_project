@@ -392,7 +392,7 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
 ### Pre-commit Checks
 - `ruff check .` — линтер
 - CI запускает `gitleaks` с `.gitleaks.toml` для поиска секретов, production IP в `VM_HOST` / `VM_API_ORIGIN` и опубликованных Google Sheets URL
-- Локально, если установлен `gitleaks`: `gitleaks git --config .gitleaks.toml --redact .`
+- Локально, если установлен `gitleaks` (macOS: `brew install gitleaks`): `gitleaks git --config .gitleaks.toml --redact .`
 
 ## Common Patterns
 
