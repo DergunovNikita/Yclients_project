@@ -420,6 +420,7 @@ async def test_replace_password_makes_old_refresh_token_unusable(auth_db, monkey
             '/auth/refresh', headers={'X-CSRF-Token': client.cookies.get(AUTH_CSRF_COOKIE_NAME)}
         )
 
+    await auth_db.refresh(user)
     assert user.token_version > version_before
     assert user.password_changed_at is not None
     assert refreshed.status_code == 401

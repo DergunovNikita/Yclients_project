@@ -38,7 +38,11 @@ class _Api:
 
     async def __aenter__(self):
         async def override_db():
-            yield self.auth_db
+            try:
+                yield self.auth_db
+            finally:
+                # Production closes the request's session, so whatever the route did not commit is gone.
+                await self.auth_db.rollback()
 
         app.dependency_overrides[api.get_async_db] = override_db
         self.client = AsyncClient(transport=ASGITransport(app=app), base_url='http://test')

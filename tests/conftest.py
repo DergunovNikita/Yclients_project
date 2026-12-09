@@ -198,7 +198,11 @@ async def client(async_session):
     import api
 
     async def override_db():
-        yield async_session
+        try:
+            yield async_session
+        finally:
+            # Production closes the request's session, so whatever the route flushed but did not commit is gone.
+            await async_session.rollback()
 
     api.app.dependency_overrides[api.get_async_db] = override_db
     async with AsyncClient(transport=ASGITransport(app=api.app), base_url='http://test') as http:
