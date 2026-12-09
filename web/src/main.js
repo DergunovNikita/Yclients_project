@@ -2199,7 +2199,12 @@ function renderPlanFact(planFact) {
 // Chosen people with no plan and no visits in the period have no row; name them instead of dropping them silently.
 function renderStaffWithoutRowsNote(people) {
   if (!people?.length) return '';
-  const names = people.map((person) => person.name || `#${person.staff_id}`).join(', ');
+  const names = people
+    .map((person) => {
+      const name = person.name || `#${person.staff_id}`;
+      return person.fired ? `${name} · ${t('dash.staffFired')}` : name;
+    })
+    .join(', ');
   return `<p class="plan-footnote">${escapeHtml(t('dash.staffWithoutRows', { names }))}</p>`;
 }
 

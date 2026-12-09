@@ -386,10 +386,10 @@ async def test_plan_fact_names_the_chosen_people_who_have_no_row(async_session):
     for params in ({'staff_ids': '2,9'}, {'company_id': 1, 'staff_ids': '2,9'}):
         chosen = await _data(async_session, PLAN_FACT, **PERIOD, **params)
         assert _staff_ids(chosen) == [2]
-        assert chosen['staff_without_rows'] == [{'staff_id': 9, 'name': 'Idle barber'}]
+        assert chosen['staff_without_rows'] == [{'staff_id': 9, 'name': 'Idle barber', 'fired': False}]
 
     one = await _data(async_session, PLAN_FACT, **PERIOD, staff_id=9)
-    assert one['groups'] == [] and one['staff_without_rows'] == [{'staff_id': 9, 'name': 'Idle barber'}]
+    assert one['groups'] == [] and one['staff_without_rows'] == [{'staff_id': 9, 'name': 'Idle barber', 'fired': False}]
     everyone_shown = await _data(async_session, PLAN_FACT, **PERIOD, staff_ids='2,4,7')
     assert 'staff_without_rows' not in everyone_shown
 

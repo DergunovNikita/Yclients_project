@@ -208,11 +208,16 @@ class CustomSelect {
     }
   }
 
-  // The menu is as wide as its longest option, so it can reach past the window's right edge: open it leftwards then.
+  // The menu is as wide as its longest option, so it can reach past the window's right edge: open it leftwards then,
+  // and if it is wider than the room left of the field's right edge (a phone), narrow it to that room.
   alignMenu() {
-    this.menu.classList.remove('custom-select__menu--end');
-    if (this.menu.getBoundingClientRect().right > document.documentElement.clientWidth - 8) {
-      this.menu.classList.add('custom-select__menu--end');
+    const { menu } = this;
+    menu.classList.remove('custom-select__menu--end');
+    menu.style.maxWidth = '';
+    if (menu.getBoundingClientRect().right <= document.documentElement.clientWidth - 8) return;
+    menu.classList.add('custom-select__menu--end');
+    if (menu.getBoundingClientRect().left < 8) {
+      menu.style.maxWidth = `${this.root.getBoundingClientRect().right - 8}px`;
     }
   }
 

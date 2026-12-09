@@ -10,6 +10,9 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from dashboard_service import (
     COMPLETED_ATTENDANCE,
     _appointment_factual_at_condition,
@@ -19,7 +22,7 @@ from dashboard_service import (
     business_appointment_condition,
     reporting_window_clause,
 )
-from models import Appointment
+from models import Appointment, Staff
 from report_payload import MAX_PERIOD_BUCKETS, ReportInputError
 
 
@@ -53,6 +56,49 @@ def appointment_conditions(
     if staff_id is not None:
         conditions.append(_staff_match(Appointment.staff_id, staff_id))
     return conditions
+
+
+# Tables name a person in one of these columns and carry the person's `staff_id` in the row.
+STAFF_NAME_KEYS = ('staff_name', 'staff')
+DISMISSED_STAFF_MARK = 'уволен(а)'
+
+
+def _named_staff_rows(payload: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    """Rows of the payload's tables that name a person, with the key holding the name; each row once.
+
+    A ranking table keeps its default metric's rows both in `rows` and in `rows_by_metric`: the same dicts,
+    so they are told apart by identity or the mark would be written twice.
+    """
+    found: list[tuple[dict[str, Any], str]] = []
+    seen: set[int] = set()
+    for table in payload.get('tables', []):
+        keys = {column['key'] for column in table.get('columns', [])}
+        name_key = next((key for key in STAFF_NAME_KEYS if key in keys), None)
+        if name_key is None:
+            continue
+        row_sets = [table.get('rows') or [], *((table.get('ranking') or {}).get('rows_by_metric') or {}).values()]
+        for rows in row_sets:
+            for row in rows:
+                if row.get('staff_id') is not None and row.get(name_key) and id(row) not in seen:
+                    seen.add(id(row))
+                    found.append((row, name_key))
+    return found
+
+
+async def mark_dismissed_staff(db: AsyncSession, payload: dict[str, Any]) -> None:
+    """Mark the people a report table lists who have left (`staff.fired`), in place.
+
+    The history of a dismissed person stays in the months they worked in, and YClients opens a new card for a rehire,
+    so one name can head several rows; the mark tells them apart. One query per report, whatever the builder.
+    """
+    rows = _named_staff_rows(payload)
+    if not rows:
+        return
+    ids = {int(row['staff_id']) for row, _ in rows}
+    dismissed = set((await db.execute(select(Staff.id).where(Staff.id.in_(ids), Staff.fired != 0))).scalars())
+    for row, name_key in rows:
+        if int(row['staff_id']) in dismissed:
+            row[name_key] = f'{row[name_key]} · {DISMISSED_STAFF_MARK}'
 
 
 def percent(part: int | float, whole: int | float, digits: int | None = None) -> float | None:

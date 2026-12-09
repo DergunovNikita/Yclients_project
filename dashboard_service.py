@@ -8857,9 +8857,11 @@ async def _staff_without_rows(
     if not missing:
         return []
     rows = (await db.execute(
-        select(Staff.id, Staff.name).where(Staff.id.in_(missing)).order_by(Staff.name.asc(), Staff.id.asc())
+        select(Staff.id, Staff.name, Staff.fired)
+        .where(Staff.id.in_(missing))
+        .order_by(Staff.name.asc(), Staff.id.asc())
     )).all()
-    return [{'staff_id': int(row.id), 'name': row.name} for row in rows]
+    return [{'staff_id': int(row.id), 'name': row.name, 'fired': bool(row.fired)} for row in rows]
 
 
 async def fetch_plan_fact(

@@ -685,6 +685,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
         key = str(row.last_staff_id) if row.last_staff_id is not None else f'none:{row.company_id}'
         member = staff.setdefault(key, {
             'staff_key': key,
+            'staff_id': row.last_staff_id,
             'staff_name': row.staff_name or NO_MASTER,
             'company_title': row.company_title,
             'clients': 0,
