@@ -55,10 +55,8 @@ def enqueue_auto_sync_jobs_if_due(db, now: datetime | None = None) -> dict:
         return {'status': 'ok', 'enqueued': 0, 'skipped': 1, 'reason': 'recent_global_sync'}
 
     jobs = SyncJobService()
-    # needs_reauth is intentionally not filtered here: a credential that failed auth once
-    # (expired token, transient YClients outage) must still be retried, otherwise the tenant
-    # silently drops out of auto-sync forever. The per-tenant cooldown below throttles retries
-    # to one per interval, and a successful run clears needs_reauth.
+    # needs_reauth is not filtered: a credential that failed auth once (expired token, transient outage) must be
+    # retried or the tenant drops out of auto-sync forever; the cooldown below throttles retries, a success clears it.
     portal_account_ids = [
         int(portal_account_id)
         for (portal_account_id,) in (
@@ -167,23 +165,9 @@ def process_next_job(database: Database | None = None) -> bool:
 
 def main():
     args = parse_args()
-    # Built once and reused for the whole process below. process_next_job() and the idle
-    # branch both used to call init_database() on every poll tick (default
-    # SYNC_WORKER_POLL_INTERVAL=5s), building a brand new engine and pool each time and
-    # never disposing the old one.
-    #
-    # Measured rather than assumed, because the obvious guesses are both wrong. Constructing
-    # 200 throwaway engines back to back against the local copy of production: backends went
-    # from a baseline of 2 to a band of 9-20 and stayed there, with no upward trend. So this
-    # did NOT exhaust max_connections=100 on its own -- but the discarded engines are also
-    # not reclaimed promptly (SQLAlchemy's Engine/Pool hold reference cycles, so they wait on
-    # the cycle collector, not refcounting). What it cost was a standing tail of roughly
-    # 7-18 idle backends out of a 100-connection budget shared with the API, sized by GC
-    # timing rather than by anything the code controls, plus two fresh TCP+auth handshakes
-    # every 5 seconds -- on the order of 34k new backends a day for no benefit.
-    #
-    # pool_pre_ping/pool_recycle on Database exist precisely so one long-lived engine stays
-    # healthy across idle periods and DB restarts, which is what makes reusing it here safe.
+    # One engine for the whole process: a new one per poll tick (never disposed) left a standing tail of idle
+    # backends in the connection budget shared with the API, because discarded engines wait on the cycle collector.
+    # Reuse is safe since Database's pool_pre_ping/pool_recycle keep the engine healthy across idle and DB restarts.
     database = init_database(DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD)
     while True:
         processed = process_next_job(database)
@@ -195,23 +179,9 @@ def main():
                 reap_orphans_if_no_sync_running(database, db, control, jobs)
                 auto_result = enqueue_auto_sync_jobs_if_due(db)
                 processed = auto_result.get('enqueued', 0) > 0
-                # Retention runs LAST and cannot escape this handler, both deliberately.
-                # Scope note: this guard covers the two sweeps added here and nothing else.
-                # reap_stale_jobs and enqueue_auto_sync_jobs_if_due above remain unguarded, as
-                # they were before — a failure in either is still fatal to the worker. That is
-                # left alone rather than audited: a reaper that cannot run arguably should
-                # crash, whereas a retention sweep that cannot run must not take sync with it.
-                # main() has no except of its own, so an exception here would kill the worker;
-                # and anything placed before enqueue_auto_sync_jobs_if_due that can throw stops
-                # the sync cadence entirely, because every tick afterwards finds nothing queued
-                # and lands right back in this branch. These two sweeps only delete old
-                # bookkeeping rows -- losing a sweep is a cost worth paying to never lose sync.
-                # Three sweeps, independent throttles: runs, jobs+job_events, report usage
-                # events. None is another's cascade. All sit inside
-                # the idle branch, so they never run under --once and never on a tick that
-                # claimed a job: a permanently backlogged worker simply never prunes. That
-                # is the right trade (draining the queue matters more than trimming logs),
-                # but it is why retention can look like it 'never ran'.
+                # Retention runs last and must not escape this handler: main() has no except, so a raise would kill
+                # the worker. Only these bookkeeping deletes may fail silently; reap/enqueue above stay fatal. They
+                # run in the idle branch only, so a permanently backlogged worker never prunes (looks like 'never ran').
                 for sweep in (
                     control.purge_old_runs_if_due,
                     jobs.purge_old_jobs_if_due,
@@ -224,11 +194,8 @@ def main():
                         try:
                             db.rollback()
                         except Exception as rollback_exc:
-                            # The likeliest reason a bulk DELETE failed is a dead connection,
-                            # which is also the case where rollback() raises — unguarded, it
-                            # would escape this handler, pass the finally below, leave main()
-                            # (which has no except of its own) and kill the worker. That turns
-                            # the designed degradation into a restart loop.
+                            # A dead connection is the likeliest cause of the failed DELETE and makes rollback() raise
+                            # too; unguarded it would kill the worker and turn the degradation into a restart loop.
                             print(f'⚠ Rollback after {sweep.__name__} failed: {rollback_exc}')
             finally:
                 db.close()

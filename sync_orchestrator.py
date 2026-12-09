@@ -42,15 +42,8 @@ def run_sync_job(
     if database is None:
         database = init_database(DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD)
     control_db = database.get_db()
-    # pg_advisory_lock is session-level: it belongs to one physical connection, not to a
-    # transaction. An ORM Session hands its connection back to the pool on every commit(),
-    # and this function commits many times (create_run, set_state, every progress_callback)
-    # while the pipeline session works on the same pool — so the lock and the unlock landed
-    # on different connections, pg_advisory_unlock() returned false, and the lock stayed
-    # held on an abandoned pooled connection that the worker's long-lived engine keeps
-    # alive forever. Every later run then reported 'already_running'. Reproduced against
-    # real PostgreSQL; the lock therefore gets a connection of its own that nothing else
-    # can check out.
+    # Session-level lock, so it needs a connection of its own: the ORM session returns its connection to the pool on
+    # every commit(), the unlock landed elsewhere and the lock stayed held ('already_running' on every later run).
     lock_conn = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
     control = SyncControlService()
     jobs = SyncJobService()
@@ -59,9 +52,7 @@ def run_sync_job(
     try:
         lock_acquired = control.acquire_lock(lock_conn)
     except Exception:
-        # acquire_lock() itself can raise (dropped connection, statement timeout) before it
-        # ever tells us whether the lock was taken. Either way lock_conn and control_db were
-        # already checked out of the pool and must go back.
+        # acquire_lock() can raise before reporting the outcome; both checked-out connections must go back to the pool.
         lock_conn.close()
         control_db.close()
         raise
@@ -70,12 +61,8 @@ def run_sync_job(
         try:
             status = control.get_status_payload(control_db)
         finally:
-            # get_status_payload() issues three queries; if any of them raises, lock_conn and
-            # control_db must still be closed here. acquire_lock() returned False, so this
-            # connection never held the lock -- but both connections were already checked out
-            # of the pool, and the worker's long-lived engine (and its
-            # pool) stays alive, so a long-running worker leaks one connection per failed attempt
-            # until the pool is exhausted.
+            # Both connections go back even if get_status_payload() raises: the worker's long-lived engine would
+            # otherwise leak one connection per failed attempt.
             lock_conn.close()
             control_db.close()
         return {
@@ -88,19 +75,12 @@ def run_sync_job(
         log_path = build_log_path(SYNC_LOG_DIR, normalized_mode, normalized_trigger)
         control.cleanup_stale_runs(control_db)
         run = control.create_run(control_db, normalized_mode, normalized_trigger, initiator, log_path)
-        # Captured now, while control_db is known-good, and kept as a plain value rather than
-        # read off `run` later: the Session expires every object it holds on each commit()
-        # (see below), so a late `run.started_at` needs a fresh SELECT, and that SELECT is
-        # exactly what must not be allowed to stand between the lock and its release.
+        # A plain value, not read off `run` later: commit() expires session objects, and a fresh SELECT must not
+        # stand between the lock and its release.
         run_started_at = run.started_at
     except Exception:
-        # These still run before the try/finally below that owns lock cleanup. Without this,
-        # a failure here (build_log_path()'s mkdir hitting a permissions problem, a read-only
-        # mount or a full disk; or a DB error in cleanup_stale_runs/create_run) leaves lock_conn
-        # open and the advisory lock held on it forever -- the same failure mode the dedicated
-        # connection above was introduced to fix, just reached before that block starts.
-        # release_lock() itself can raise (lock_conn went stale while idle) -- it must not
-        # skip the close() calls, or this collapses back into the same leak.
+        # Release for failures before the try/finally below (log dir permissions, DB errors in create_run): else the
+        # lock stays held. close() must run even if release_lock() raises on a stale connection.
         try:
             control.release_lock(lock_conn)
         finally:
@@ -212,19 +192,8 @@ def run_sync_job(
         })
     finally:
         finished_at = utcnow()
-        # Lock release and connection cleanup come first, before any notification work, and
-        # nothing below is allowed to run ahead of it. The previous ordering built the Telegram
-        # message and sent it before releasing the lock; TelegramNotifier.send() catches
-        # requests.RequestException internally, so that call alone could not escape -- but
-        # build_sync_message() used to read run.started_at, and this Session expires every
-        # object it holds on each commit() (create_run, every set_state, every
-        # progress_callback), so that attribute needs a fresh SELECT by this point. If an
-        # earlier failure left control_db's transaction aborted (e.g. finish_run's own commit
-        # failing partway, then the except block's retry of finish_run failing again on the
-        # still-poisoned session), that SELECT raises too -- directly inside this finally,
-        # before the release/close block below, leaking the lock exactly like the windows
-        # already closed above. Keeping this block first makes that impossible regardless of
-        # what a future change to the notification path does.
+        # Release the lock before any notification work: build_sync_message() may need a SELECT on an expired or
+        # aborted session, and a raise here would skip the release and leak the lock.
         try:
             control.release_lock(lock_conn)
         finally:
@@ -243,9 +212,8 @@ def run_sync_job(
             )
             notifier.send(message)
         except Exception:
-            # Best-effort from here on: the lock is already released and `result` already
-            # holds the true outcome, so a notification failure must not raise out of this
-            # function and turn a successful sync into an unhandled exception for the caller.
+            # Best-effort: the lock is released and `result` holds the true outcome, so a notification failure
+            # must not turn a successful sync into an exception for the caller.
             with stream_run_output(log_path):
                 print(traceback.format_exc())
 

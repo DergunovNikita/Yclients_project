@@ -41,13 +41,9 @@ class YClientsAPI:
     MAX_PER_PAGE = 200
     # Ceiling for an undated listing (clients, goods): 400k rows, far above any branch.
     MAX_PLAIN_PAGES = 2000
-    # Budget for one dated window, scaled to the rows it actually yields — the work is
-    # proportional to rows, not to days, so a per-day budget would collapse to a
-    # constant margin on a busy branch. Measured cost is ~3 requests per page of
-    # distinct rows (255 requests for a 26-year history of 16 463 rows; 31 for a
-    # 90-day window of 2 130), so 12 leaves roughly a 4x margin. Only distinct rows
-    # raise the ceiling: an endpoint that stops filtering keeps returning the same ids,
-    # so its requests climb while its allowance does not.
+    # Budget for one dated window, scaled to the distinct rows it yields (the work follows rows, not days): ~3 requests
+    # per page of distinct rows were measured, so 12 leaves ~4x margin. Only distinct rows raise it, so an endpoint that
+    # stops filtering and re-serves the same ids runs into the ceiling.
     SPLIT_REQUESTS_BASE = 500
     SPLIT_REQUESTS_PER_PAGE = 12
 
@@ -74,8 +70,7 @@ class YClientsAPI:
         self.timeout = max(1.0, timeout)
         self.retry_after_max = max(0, int(retry_after_max))
         self.session = requests.Session()
-        # retry_after_max caps a 429 Retry-After we will honor. urllib3's default is 21600s (6h),
-        # so a large/hostile header could otherwise stall a sync step for hours.
+        # retry_after_max caps a 429 Retry-After we honor: urllib3's default (6 h) lets a hostile header stall a sync.
         retry = Retry(
             total=max(0, retry_total),
             connect=max(0, retry_total),
@@ -310,9 +305,8 @@ class YClientsAPI:
         if len(first_page) < self.MAX_PER_PAGE:
             return self._keep_new_rows(first_page)
         if start >= end:
-            # A single day busier than one page is the one case the split cannot fix:
-            # the range filter has no finer grain, so its pages are read as they come
-            # and this day alone stays exposed to the boundary shifting described above.
+            # A single day busier than one page cannot be split (the range filter has no finer grain), so its pages
+            # are read as they come and this day stays exposed to the boundary shifting described above.
             whole_day = self._get_all_pages(url, window)
             if len(whole_day) > self.MAX_PER_PAGE:
                 # A day that filled the probe exactly and held nothing more was never at

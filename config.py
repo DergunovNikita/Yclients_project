@@ -11,10 +11,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Fail closed: anything not explicitly listed here is production, including an unset,
-# blank, or misspelled APP_ENV. The check used to run the other way (only exact 'prod'/
-# 'production' counted as production), so a typo or a forgotten APP_ENV silently skipped
-# every check in validate_production_config() below with no error and no log.
+# Fail closed: anything not listed here is production (including an unset or misspelled APP_ENV), so a typo cannot
+# silently skip every check in validate_production_config().
 NON_PRODUCTION_ENV_NAMES = {'local', 'test', 'dev', 'ci', 'demo'}
 APP_ENV = os.getenv('APP_ENV', '').strip().lower()
 IS_PRODUCTION = APP_ENV not in NON_PRODUCTION_ENV_NAMES
@@ -164,12 +162,8 @@ SYNC_AUTO_ENQUEUE_ENABLED = _get_bool('SYNC_AUTO_ENQUEUE_ENABLED', True)
 SYNC_AUTO_ENQUEUE_INTERVAL_MINUTES = _get_int('SYNC_AUTO_ENQUEUE_INTERVAL_MINUTES', 240)
 # A 'running' job older than this is treated as orphaned (worker died mid-sync) and reaped.
 SYNC_STALE_JOB_MINUTES = _get_int('SYNC_STALE_JOB_MINUTES', 120)
-# Retention for the two bookkeeping pairs nothing else ever prunes: sync_runs
-# (SyncControlService.purge_old_runs) and sync_jobs + sync_job_events
-# (SyncJobService.purge_old_jobs). 30 days is troubleshooting history and nothing more — the
-# status payloads only ever read the latest row, and that one is kept whatever its age. Both
-# sweeps run from the worker's idle branch, which is reached every poll tick, hence the
-# separate interval throttle. 0 disables either sweep.
+# Retention for sync_runs and sync_jobs + sync_job_events, which nothing else prunes; status payloads read only the
+# latest row, kept at any age. The sweeps run on every idle poll tick, hence the interval throttle. 0 disables.
 SYNC_RUN_RETENTION_DAYS = _get_int('SYNC_RUN_RETENTION_DAYS', 30)
 SYNC_RUN_RETENTION_INTERVAL_HOURS = _get_int('SYNC_RUN_RETENTION_INTERVAL_HOURS', 24)
 SYNC_JOB_RETENTION_DAYS = _get_int('SYNC_JOB_RETENTION_DAYS', 30)
@@ -288,10 +282,8 @@ def collect_production_config_errors(
     errors: list[str] = []
     if _is_placeholder(auth_jwt_secret) or len(auth_jwt_secret.strip()) < 32:
         errors.append('AUTH_JWT_SECRET must be set to a strong non-default value')
-    # No length floor here, unlike AUTH_JWT_SECRET/PORTAL_CREDENTIALS_ENCRYPTION_KEY/API_KEY:
-    # the deployed token is shorter than 32 characters and the owner chose to keep it rather
-    # than rotate. Raising the floor would refuse to boot api, worker and migrate alike,
-    # since this runs at import time.
+    # No length floor, unlike AUTH_JWT_SECRET/PORTAL_CREDENTIALS_ENCRYPTION_KEY/API_KEY: the deployed token is shorter
+    # than 32 characters, and raising the floor would stop api, worker and migrate from booting (import-time check).
     if _is_placeholder(sync_api_token):
         errors.append('SYNC_API_TOKEN must be set to a non-default value')
     if _is_placeholder(db_password):

@@ -51,8 +51,8 @@ INCREMENTAL_SYNC_MODE = 'incremental'
 REFRESH_SYNC_MODE = 'refresh'
 FULL_SYNC_MODE = 'full'
 FULL_REFRESH_CLEANUP_STEP = 'Full refresh cleanup'
-# Named once so CHECKPOINT_STEP_NAMES (below) and `_company_steps` stay in sync —
-# a step renamed in one place used to silently stop counting toward the checkpoint.
+# Named once so CHECKPOINT_STEP_NAMES (below) and `_company_steps` cannot drift: a step renamed in one place would
+# silently stop counting toward the checkpoint.
 RECORDS_STEP = 'Записи'
 FINANCIAL_TRANSACTIONS_STEP = 'Финансовые транзакции'
 GOODS_TRANSACTIONS_STEP = 'Товарные транзакции'
@@ -270,23 +270,16 @@ def run_sync_step(
     step_error: str | None = None
     step_api = _step_api(args, kwargs)
     if step_api is not None:
-        # The flag describes the window this step is about to read. Steps that never do a
-        # dated fetch — catalogs — would otherwise inherit the verdict of
-        # whichever step ran before them, on the client they all share.
+        # Reset per step: a step that does no dated fetch (catalogs) must not inherit the previous step's verdict
+        # on the shared client.
         step_api.last_dated_fetch_complete = True
     try:
         success = bool(fn(*args, **kwargs))
         return success
     except Exception as e:
-        # Fetch helpers raise rather than return False, and the call sits outside each
-        # step's own try. Letting that unwind aborted every branch and tenant left in the
-        # run over one endpoint's bad day, so the step is recorded as failed instead — the
-        # same standing a step that returns False gets, no more. That is a real change for
-        # steps outside `CHECKPOINT_STEP_NAMES` (clients, goods, schedules): a
-        # raise anywhere used to abort the run outright; it now costs only this step, while
-        # `error` keeps it distinguishable from a soft False so the run is still reported
-        # failed. The traceback is printed because a raise here is as likely to be a bug in
-        # this code as an unhappy endpoint.
+        # Fetch helpers raise rather than return False, outside each step's own try: record the step as failed instead
+        # of aborting every remaining branch and tenant. `error` keeps it distinct from a soft False so the run is still
+        # reported failed; the traceback is printed because a raise may be a bug here, not just a bad endpoint.
         print(f"  ✗ Шаг прерван: {name}")
         traceback.print_exc()
         step_error = f'{type(e).__name__}: {e}'
@@ -325,9 +318,8 @@ def print_sync_summary(results):
         print(f"  [{status}] {item['name']:<28} {format_duration(item['elapsed'])}{note}")
     degraded = [item['name'] for item in results if item.get('note')]
     if degraded:
-        # A window read through shifting page boundaries still counts as synced — refusing
-        # it would pin the branch to full syncs forever — so it has to be visible here
-        # instead, otherwise the only trace is one line buried in the step's own output.
+        # A window read through shifting page boundaries still counts as synced (refusing it would pin the branch to
+        # full syncs forever), so surface it here; otherwise the only trace is one line inside the step's own output.
         print(f"\n  Окна прочитаны постранично и могли прийти неполными: {len(degraded)}")
         for name in degraded:
             print(f"    - {name}")
@@ -441,18 +433,16 @@ def resolve_company_sync_window(db, end_date: date, requested_mode: str, company
     if normalized_mode == FULL_SYNC_MODE:
         return history_start, FULL_SYNC_MODE
 
-    # SYNC_INCREMENTAL=false is the operator's kill switch for windowed reads: it silences
-    # refresh exactly as incremental. A branch that has never been synced needs the whole
-    # history, not a trailing slice: refresh purges coverage for its window, and a branch
-    # with nothing behind that window would be certified on an interval it cannot honor.
+    # SYNC_INCREMENTAL=false is the operator's kill switch: it silences refresh like incremental. A branch never synced
+    # needs the whole history: refresh purges coverage for its window, so a branch with nothing behind that window
+    # would be certified on an interval it cannot honor.
     checkpoint_key = transactional_state_key(company_id)
     checkpoint = SyncControlService.get_state_values(db, [checkpoint_key])[checkpoint_key]
     if not SYNC_INCREMENTAL or not checkpoint:
         return history_start, FULL_SYNC_MODE
     if not has_valid_historical_coverage_marker(db, company_id):
-        # One full pass is mandatory after introducing detailed source coverage.
-        # Otherwise a legacy incremental checkpoint would only certify the recent
-        # lookback window and every historical YoY value would remain unknown.
+        # A checkpoint without the coverage marker predates detailed source coverage: only a full pass can certify
+        # history (incremental would cover just the lookback and leave every historical YoY value unknown).
         return history_start, FULL_SYNC_MODE
 
     if normalized_mode == REFRESH_SYNC_MODE:
@@ -570,12 +560,9 @@ def purge_full_refresh_window(db, company_id: int, start_date: str, end_date: st
     """
     try:
         window_start = parse_date(start_date)
-        # Each source must be invalidated over exactly the span it reloads. Appointments
-        # run to the schedule horizon, so stopping at end_date would leave their future
-        # tail in place and turn the purge into a middle slice — and a middle slice keeps
-        # only the newer side of the one contiguous interval the row can hold, silently
-        # discarding the branch's history. Harmless while full mode always started at
-        # that history; a rolling refresh window ends there every night.
+        # Invalidate each source over exactly the span it reloads: appointments run to the schedule horizon, and
+        # stopping at end_date would leave their future tail and make the purge a middle slice, which keeps only the
+        # newer side of the row's single contiguous interval and discards history (a rolling refresh ends there).
         source_window_ends = {APPOINTMENTS_SOURCE: parse_date(schedule_end_date)}
         default_window_end = parse_date(end_date)
         for source in FULL_REFRESH_COVERAGE_SOURCES:
@@ -785,9 +772,7 @@ def _internal_staff_id(staff_map: dict[int, Staff], external_staff_id) -> int | 
     return int(staff.id) if staff is not None and staff.id is not None else None
 
 
-# ===================================================================
-# 1. Сети и компании
-# ===================================================================
+# --- Сети и компании ---
 
 def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
     print("\n── Сети и компании ──")
@@ -880,9 +865,7 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
         return False
 
 
-# ===================================================================
-# 2. Категории услуг
-# ===================================================================
+# --- Категории услуг ---
 
 def sync_service_categories(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     return _sync_catalog(
@@ -897,9 +880,7 @@ def sync_service_categories(api: YClientsAPI, db, company_id: str, *, db_company
     )
 
 
-# ===================================================================
-# 3. Услуги
-# ===================================================================
+# --- Услуги ---
 
 def sync_services(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Услуги ──")
@@ -985,9 +966,7 @@ def sync_services(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         return False
 
 
-# ===================================================================
-# 5. Сотрудники
-# ===================================================================
+# --- Сотрудники ---
 
 POSITION_ID_MAX = 2**31 - 1  # `staff.position_id` is INTEGER: one out-of-range id must not fail the whole step
 
@@ -1094,9 +1073,8 @@ def sync_staff(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
                 active_staff_ids.add(int(obj.id))
                 month_positions[int(obj.id)] = (position_id, position_title)
 
-        # Portal-created (mirror) rows never appear in the YClients list, so firing every
-        # unlisted row made portal managers vanish from «Работник» after each sync.
-        # Their `fired` belongs to the portal; rows of YClients, linked to a portal user or not, are fired here.
+        # Portal-created (mirror) rows never appear in the YClients list, so firing every unlisted row made portal
+        # managers vanish from «Работник» after each sync; their `fired` is the portal's, YClients rows are fired here.
         stale_query = db.query(Staff).filter(Staff.company_id == cid, yclients_staff_clause())
         if active_staff_ids:
             stale_query = stale_query.filter(~Staff.id.in_(active_staff_ids))
@@ -1113,9 +1091,7 @@ def sync_staff(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         return False
 
 
-# ===================================================================
-# 6. Клиенты
-# ===================================================================
+# --- Клиенты ---
 
 def sync_clients(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     print("\n── Клиенты ──")
@@ -1171,9 +1147,7 @@ def sync_clients(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         return False
 
 
-# ===================================================================
-# 7. Кассы
-# ===================================================================
+# --- Кассы ---
 
 def sync_accounts(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     return _sync_catalog(
@@ -1188,9 +1162,7 @@ def sync_accounts(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     )
 
 
-# ===================================================================
-# 9. Категории товаров
-# ===================================================================
+# --- Категории товаров ---
 
 def sync_good_categories(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     return _sync_catalog(
@@ -1205,9 +1177,7 @@ def sync_good_categories(api: YClientsAPI, db, company_id: str, *, db_company_id
     )
 
 
-# ===================================================================
-# 10. Товары
-# ===================================================================
+# --- Товары ---
 
 def sync_goods(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     return _sync_catalog(
@@ -1230,9 +1200,7 @@ def sync_goods(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     )
 
 
-# ===================================================================
-# 12. Записи (appointments) и транзакции (услуги внутри записи)
-# ===================================================================
+# --- Записи (appointments) и транзакции (услуги внутри записи) ---
 
 def _settle_empty_source_window(
     db, company_id: str, source: str, start_date: str | None, end_date: str | None,
@@ -1340,17 +1308,15 @@ def sync_records(api: YClientsAPI, db, company_id: str,
             if not obj:
                 obj = Appointment(external_id=record_id, source_type=SOURCE_YCLIENTS, company_id=cid, **fields)
                 db.add(obj)
-                # A long paginated fetch can return the same record twice when upstream
-                # rows shift between pages. Without this the second copy looks new and
-                # collides on uq_appointments_company_source_external.
+                # A long paginated fetch can return the same record twice when rows shift between pages; without
+                # this the second copy looks new and violates uq_appointments_company_source_external.
                 existing_records[record_id] = obj
             else:
                 _apply_fields(obj, fields)
 
             appointments_with_services.append((obj, r.get('services') or []))
 
-        # One flush for the whole window instead of one per new appointment: the ids
-        # come back in insertion order, so they are the ones the per-row flush handed out.
+        # One flush per window, not per appointment: ids come back in insertion order, as per-row flushes gave them.
         db.flush()
         for obj, services in appointments_with_services:
             for svc in services:
@@ -1382,9 +1348,7 @@ def sync_records(api: YClientsAPI, db, company_id: str,
         return False
 
 
-# ===================================================================
-# 13. Финансовые транзакции
-# ===================================================================
+# --- Финансовые транзакции ---
 
 def mark_sync_source_coverage(
     db,
@@ -1564,9 +1528,7 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
         return False
 
 
-# ===================================================================
-# 14. Товарные транзакции
-# ===================================================================
+# --- Товарные транзакции ---
 
 def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
                             start_date: str = None, end_date: str = None,
@@ -1660,9 +1622,7 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
         return False
 
 
-# ===================================================================
-# 15. Комментарии / отзывы
-# ===================================================================
+# --- Комментарии / отзывы ---
 
 def sync_comments(api: YClientsAPI, db, company_id: str,
                   start_date: str = None, end_date: str = None,
@@ -1738,9 +1698,7 @@ def sync_comments(api: YClientsAPI, db, company_id: str,
         return False
 
 
-# ===================================================================
-# 20. Графики работы сотрудников
-# ===================================================================
+# --- Графики работы сотрудников ---
 
 def _branch_today(db, company_id: int) -> date:
     return datetime.now(_branch_zone(db, company_id)).date()
@@ -1789,9 +1747,8 @@ def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
             slots = entry.get('slots')
             if staff_id is None or schedule_date is None:
                 raise ValueError('staff schedule entry cannot be mapped')
-            # From 20:00 UTC until our UTC date rolls over, YClients also returns the day
-            # before start_date. That day is outside the window replaced below, and storing
-            # it again doubled every day's slots; anything further out still fails closed.
+            # From 20:00 UTC until our UTC date rolls over, YClients also returns the day before start_date; it lies
+            # outside the window replaced below, so storing it would duplicate its slots. Anything further fails closed.
             if parsed_start is not None and schedule_date == parsed_start - timedelta(days=1):
                 skipped_entries += 1
                 continue
@@ -1859,9 +1816,7 @@ def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
         return False
 
 
-# ===================================================================
-# Основная функция
-# ===================================================================
+# --- Основная функция ---
 
 def _failed_step(name: str, key: str) -> dict:
     """Result row for a step that never ran (credentials that could not be used)."""
@@ -1903,8 +1858,7 @@ def _company_steps(company_sd: str, ed: str, schedule_end: str, full_refresh: bo
 
     Built on each call so the functions are looked up in this module's globals at that moment.
     """
-    # Each windowed source drops and reloads its own window in one
-    # transaction, so a source that fails keeps the data it already had.
+    # Each windowed source drops and reloads its own window in one transaction: a failing source keeps its old data.
     window = {'start_date': company_sd, 'end_date': ed, 'full_refresh': full_refresh}
     return [
         ("Категории услуг", sync_service_categories, {}),
@@ -1928,12 +1882,9 @@ def _record_company_checkpoint(
     """Advance the branch's coverage marker and incremental checkpoint, each only when its own condition holds."""
     ed = end.isoformat()
     if full_refresh:
-        # The marker asserts one thing only — that the coverage rows span the
-        # branch's whole history — and that is read back from the rows
-        # themselves. Restoring it is therefore independent of whether every
-        # step succeeded: a source that owns no coverage (comments)
-        # failing must not cost the branch a full history pass tomorrow, now
-        # that the nightly job is a narrow window rather than that pass.
+        # The marker asserts only that coverage rows span the branch's whole history and is read back from the rows, so
+        # it is restored whatever the step outcomes: a source owning no coverage (comments) failing must not cost the
+        # branch a full history pass tomorrow.
         if has_complete_historical_source_coverage(db, company.id, end):
             SyncControlService().set_state(
                 db,
@@ -1954,9 +1905,7 @@ def _record_company_checkpoint(
 
 def _run_outcome(step_results: list[dict], companies_count: int) -> bool:
     """Say whether the run as a whole succeeded, first listing the steps that raised."""
-    # A step that raised is not the same as one that declined: the first is a bug or an
-    # endpoint out of contract, and it used to abort the run. It no longer does — the
-    # remaining branches still sync — so the run's own status has to carry it instead.
+    # A step that raised (a bug or an endpoint out of contract) no longer aborts the run: the run status must carry it.
     crashed = [item['name'] for item in step_results if item.get('error')]
     if crashed:
         print(f"\n  Шаги, прерванные исключением: {len(crashed)}")
@@ -2254,11 +2203,8 @@ def execute_sync(
 
 
 if __name__ == "__main__":
-    # This used to call execute_sync() directly — no advisory lock, no run tracking — right
-    # next to a detached production sync nobody watches (see main.py / sync_orchestrator.py).
-    # Nothing in docker-compose*.yml, docker/entrypoint.sh or sync.sh runs this file this
-    # way (the `sync` service runs main.py); nothing should. Route through the guarded
-    # entry point instead: `python main.py` or `./sync.sh`.
+    # Kept as a loud refusal: nothing runs this file (the `sync` service runs main.py), but without it a stale cron
+    # or habit would be a silent no-op.
     raise SystemExit(
         "sync_pipeline.py must not be run directly: it skips the advisory lock and run "
         "tracking. Use 'python main.py' or './sync.sh' instead."

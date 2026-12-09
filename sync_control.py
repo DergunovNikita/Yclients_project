@@ -49,12 +49,9 @@ class SyncControlService:
         ).scalar()
         db.commit()
         if not released:
-            # False means this connection did not hold the lock: acquire_lock() and
-            # release_lock() were called on different physical connections, so the real
-            # lock is still held elsewhere and every future sync will see "already
-            # running" until that connection is closed. Should not happen once the lock
-            # lives on its own dedicated connection (see run_sync_job) — print loudly if
-            # it ever does, instead of a discarded return value hiding it again.
+            # False means acquire/release ran on different physical connections: the real lock is still held elsewhere
+            # and every later sync sees 'already running'. Should not happen with the dedicated lock connection
+            # (run_sync_job); print loudly rather than let a discarded return value hide it.
             print(f'⚠ pg_advisory_unlock({SYNC_LOCK_ID}) returned false — lock was not held on this connection')
 
     @contextmanager
@@ -123,11 +120,8 @@ class SyncControlService:
         latest = self.get_latest_run(db)
         latest_id = latest.id if latest is not None else None
 
-        # A subquery, not a materialised id list. The list form sent every stale id back as
-        # bind parameters, and its size is whatever accumulated while retention was disabled,
-        # the worker was down, or the throttle key was stuck -- the long-gap case this design
-        # deliberately makes possible. Today that is 778 rows; there is no cap on what it
-        # could be, and the statements below reuse it three times.
+        # A subquery, not a materialised id list: the stale set is unbounded after a long gap (retention disabled,
+        # worker down) and would travel as bind parameters, three times over.
         stale = db.query(SyncRun.id).filter(
             SyncRun.status != 'running',
             SyncRun.started_at < cutoff,
