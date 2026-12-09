@@ -29,6 +29,7 @@ from dashboard_filters import (
     month_value,
     month_window,
     plan_month_range,
+    request_cache,
     staff_in,
 )
 from dashboard_service import admin_opz_by_staff_for_period, resolve_plan_period
@@ -153,7 +154,7 @@ async def current_month_administrator_keys(
     """
     owned = frozenset(staff_keys)
     month_start, month_end = plan_month_range(month_value(factual_branch_date()))
-    cache: dict[Any, Any] = db.info.setdefault('current_month_administrator_keys', {})
+    cache = request_cache(db, 'current_month_administrator_keys')
     cached = cache.get((month_start, owned))
     if cached is not None:
         return cached

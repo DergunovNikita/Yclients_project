@@ -101,15 +101,18 @@ dashboard_filters.py — листовой модуль предикатов и �
                       `appt_revenue_filters`, `service_paid_filters`, `physical_account_condition`, …), окно отчётности
                       (`reporting_window_clause`, `ReportingWindow`), `DateRange`, `StaffSelection` (`staff_match` / `staff_in`),
                       `factual_now`, месяцы (`month_window`, `month_slices`, `plan_month_range`) и часовой пояс филиала
-                      (`branch_timezone`, `company_timezone_names`, `local_event_moment`, `branch_local_moment`);
-                      БД читает только `fetch_reporting_windows` и `company_timezone_names`, `dashboard_service` не импортирует
+                      (`branch_timezone`, `company_timezone_names`, `local_event_moment`, `branch_local_moment`), кэш запроса
+                      `request_cache(db, name)`; БД читает только `fetch_reporting_windows` и `company_timezone_names`,
+                      `dashboard_service` не импортирует
 plan_fact_payload.py — чистая сборка ответа План/факта (без БД и `dashboard_service`): ячейки метрик (`metric_cells`), рейтинги
                       (`staff_leaderboards_payload`), плитка «KPI товаров», округление (`round_half_up_int`, `round_metric_value`);
                       нижний слой: округление плана и ручных фактов берут из него, сам он `dashboard_service` не импортирует
 staff_roles.py      — кто администратор, а кто барбер в каком месяце (`administrator_role_periods_by_company`,
                       `staff_role_periods_by_company` / `_by_staff`, `staff_role_segments`, `staff_row_category`) и кто относится к периоду
-                      (`period_relevant_staff_clause`, `counts_as_staff`, `admin_staff_ids_by_company`); нижний слой, `dashboard_service`
-                      не импортирует; кэши ролей в `db.info` сбрасывает `drop_role_period_caches`
+                      (`period_relevant_staff_clause`, `counts_as_staff`, `admin_staff_ids_by_company`); единый вход для строк
+                      План/факта, «Текущих ОПЗ» и Обзора администратора — `BranchStaffContext` и генератор `role_segments_with_events`
+                      (`RoleSegment`); нижний слой, `dashboard_service` не импортирует; кэши ролей в `db.info` (`ROLE_DERIVED_CACHES`)
+                      сбрасывает `drop_role_period_caches`
 opz_events.py       — событие ОПЗ на визит: `OpzEvent`, `fetch_opz_events` (правило якорного визита, SQL-префильтр, кэш `db.info['opz_events']`),
                       `scope_opz_events`, `match_opz_events` (чистое сопоставление), базы первых визитов (`first_visit_join`,
                       `first_visit_count`), потолок `OPZ_SURVIVOR_ID_LIMIT`; нижний слой, `dashboard_service` не импортирует

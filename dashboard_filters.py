@@ -526,6 +526,15 @@ def branch_window_overlap_clause(company_column, start: date, end: date):
     )
 
 
+def request_cache(db: AsyncSession, name: str) -> dict[Any, Any]:
+    """The named per-request cache of the session, which lives for one request.
+
+    Only the dict is shared: what a key means and when it misses stay with each reader, and the names are what
+    tests and `staff_roles.ROLE_DERIVED_CACHES` refer to.
+    """
+    return db.info.setdefault(name, {})
+
+
 async def fetch_reporting_windows(
     db: AsyncSession,
     company_ids: list[int],
@@ -537,7 +546,7 @@ async def fetch_reporting_windows(
     """
     if not company_ids:
         return {}
-    cache: dict[int, ReportingWindow] = db.info.setdefault('reporting_windows', {})
+    cache: dict[int, ReportingWindow] = request_cache(db, 'reporting_windows')
     unknown = [int(company_id) for company_id in company_ids if int(company_id) not in cache]
     if unknown:
         rows = (
@@ -986,7 +995,7 @@ async def company_timezone_names(
     db: AsyncSession,
     company_ids: list[int],
 ) -> dict[int, str | None]:
-    cache: dict[int, str | None] = db.info.setdefault('company_timezone_names', {})
+    cache: dict[int, str | None] = request_cache(db, 'company_timezone_names')
     missing = sorted({int(company_id) for company_id in company_ids} - cache.keys())
     if missing:
         rows = (

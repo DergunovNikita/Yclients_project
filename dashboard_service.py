@@ -113,6 +113,7 @@ from dashboard_filters import (
     month_window,
     physical_account_condition,
     reporting_window_clause,
+    request_cache,
     schedule_slot_covers_local_moment,
     service_group_key,
     service_paid_filters,
@@ -121,12 +122,13 @@ from dashboard_filters import (
     transaction_service_catalog_join,
 )
 from staff_roles import (
+    BranchStaffContext,
     administrator_role_periods_by_company,
     counts_as_staff,
     period_relevant_staff_clause,
+    role_segments_with_events,
     staff_role_periods_by_company,
     staff_role_periods_by_staff,
-    staff_role_segments,
     staff_row_category,
 )
 from opz_events import (
@@ -2176,9 +2178,7 @@ async def _admin_event_context(
     Cached on the staff-id SET, not just company_id: a different admin roster (a
     different role segment in the same company/period) needs its own schedule rows.
     """
-    cache: dict[tuple[Any, ...], tuple[ZoneInfo, dict[date, list[Any]]]] = db.info.setdefault(
-        'admin_event_context', {}
-    )
+    cache: dict[tuple[Any, ...], tuple[ZoneInfo, dict[date, list[Any]]]] = request_cache(db, 'admin_event_context')
     cache_key = (company_id, tuple(ordered_staff_ids), start, end)
     cached = cache.get(cache_key)
     if cached is not None:
@@ -2405,10 +2405,7 @@ async def _administrator_service_scope(
         return AdministratorServiceScope(is_administrator=False)
 
     factual_at = factual_at or factual_now()
-    cache: dict[tuple[Any, ...], AdministratorServiceScope] = db.info.setdefault(
-        'administrator_service_scopes',
-        {},
-    )
+    cache: dict[tuple[Any, ...], AdministratorServiceScope] = request_cache(db, 'administrator_service_scopes')
     key = (
         start,
         end,
@@ -2597,7 +2594,7 @@ async def _staff_schedule_coverage_info(
     diagnostic; callers only read the dict, and nothing in a request writes the sync state.
     """
     factual_at = factual_at or factual_now()
-    cache: dict[tuple, dict[str, Any]] = db.info.setdefault('staff_schedule_coverage', {})
+    cache: dict[tuple, dict[str, Any]] = request_cache(db, 'staff_schedule_coverage')
     key = (start, end, company_id, factual_at)
     if key not in cache:
         cache[key] = await _load_staff_schedule_coverage(db, start, end, company_id, factual_at)
@@ -2859,9 +2856,7 @@ async def _admin_assigned_records(
     """
     if not staff_ids:
         return {}
-    cache: dict[tuple[Any, ...], tuple[bool, dict[int, tuple[Any, ...]]]] = db.info.setdefault(
-        'admin_assigned_records', {}
-    )
+    cache: dict[tuple[Any, ...], tuple[bool, dict[int, tuple[Any, ...]]]] = request_cache(db, 'admin_assigned_records')
     cache_key = (
         start,
         end,
@@ -3373,11 +3368,11 @@ async def _branch_staff_role_context(
     plan_start: date,
     plan_end: date,
     branch_id: int,
-) -> tuple[list[Any], dict[int, dict[str, float]], dict[int, str], dict[int, Any]]:
+) -> BranchStaffContext:
     """Staff, plan categories and monthly role periods of one branch.
 
-    Plan/fact rows and the additional-OPZ editor must spread the same events over the
-    same people, so both read the branch staff through this one helper.
+    Plan/fact rows, the additional-OPZ editor and the Overview of an administrator must spread the same events over
+    the same people, so all of them read the branch staff through this one helper.
     """
     staff_rows = await _fetch_company_staff(
         db,
@@ -3400,28 +3395,21 @@ async def _branch_staff_role_context(
         sid = int(staff.id)
         plan_values = plans_by_staff.get(sid, {})
         categories_by_staff_id[sid] = staff_row_category(staff, categories_by_staff.get(sid), plan_values)
-
     role_periods_by_staff = await staff_role_periods_by_staff(
         db,
         start,
         end,
         branch_id,
-        {
-            int(staff.id): getattr(staff, 'position', None)
-            for staff in staff_rows
-        },
+        {int(staff.id): staff.position for staff in staff_rows},
     )
-    return staff_rows, plans_by_staff, categories_by_staff_id, role_periods_by_staff
-
-
-def _segment_staff_by_category(
-    staff_ids: list[int],
-    segment_categories: dict[int, str],
-) -> tuple[list[int], list[int]]:
-    """Split one role segment's staff into administrators and barbers."""
-    admin_staff_ids = [sid for sid in staff_ids if segment_categories.get(sid) == 'administrator']
-    barber_staff_ids = [sid for sid in staff_ids if segment_categories.get(sid) == 'barber']
-    return admin_staff_ids, barber_staff_ids
+    return BranchStaffContext(
+        staff_rows=staff_rows,
+        staff_ids=staff_ids,
+        plans_by_staff=plans_by_staff,
+        categories_by_staff_id=categories_by_staff_id,
+        role_periods_by_staff=role_periods_by_staff,
+        user_id_by_staff={int(staff.id): staff.user_id for staff in staff_rows},
+    )
 
 
 async def admin_opz_by_staff_for_period(
@@ -3439,35 +3427,23 @@ async def admin_opz_by_staff_for_period(
     that skipped them would offer a larger baseline than the fact it is added to.
     """
     factual_at = factual_now()
-    staff_rows, _, _, role_periods_by_staff = await _branch_staff_role_context(
-        db, start, end, plan_start, plan_end, branch_id
-    )
-    staff_ids = [int(row.id) for row in staff_rows]
-    if not staff_ids:
+    ctx = await _branch_staff_role_context(db, start, end, plan_start, plan_end, branch_id)
+    if not ctx.staff_ids:
         return {}
-    user_id_by_staff: dict[int, Optional[int]] = {
-        int(staff.id): getattr(staff, 'user_id', None) for staff in staff_rows
-    }
     opz_events = await fetch_opz_events(db, start, end, branch_id, factual_at=factual_at)
     totals: dict[int, float] = {}
-    for segment_start, segment_end, segment_categories in staff_role_segments(
-        start,
-        end,
-        role_periods_by_staff,
-    ):
-        admin_staff_ids, barber_staff_ids = _segment_staff_by_category(staff_ids, segment_categories)
-        if not admin_staff_ids:
+    for segment in role_segments_with_events(ctx, start, end, opz_events):
+        if not segment.admin_ids:
             continue
-        segment_events = [event for event in opz_events if segment_start <= event.event_date <= segment_end]
         counts = await _admin_opz_by_created_appointments(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
-            user_id_by_staff,
-            barber_staff_ids or None,
-            opz_events=segment_events,
+            segment.admin_ids,
+            ctx.user_id_by_staff,
+            segment.barber_ids,
+            opz_events=segment.events,
         )
         for sid, value in counts.items():
             totals[sid] = totals.get(sid, 0.0) + float(value)
@@ -3505,7 +3481,7 @@ async def _staff_opz_segments(
     for the current window twice (the split cards and the daily series). Immutable, so callers cannot corrupt it.
     """
     factual_at = factual_at or factual_now()
-    cache: dict[tuple[Any, ...], tuple[_StaffOpzSegment, ...]] = db.info.setdefault('staff_opz_segments', {})
+    cache: dict[tuple[Any, ...], tuple[_StaffOpzSegment, ...]] = request_cache(db, 'staff_opz_segments')
     cache_key = (start, end, plan_start, plan_end, int(branch_id), int(staff_id), factual_at)
     cached = cache.get(cache_key)
     if cached is not None:
@@ -3527,51 +3503,43 @@ async def _compute_staff_opz_segments(
     staff_id: int,
     factual_at: datetime,
 ) -> tuple[_StaffOpzSegment, ...]:
-    staff_rows, _, _, role_periods_by_staff = await _branch_staff_role_context(
-        db, start, end, plan_start, plan_end, branch_id
-    )
-    staff_ids = [int(row.id) for row in staff_rows]
-    if staff_id not in staff_ids:
+    ctx = await _branch_staff_role_context(db, start, end, plan_start, plan_end, branch_id)
+    if staff_id not in ctx.staff_ids:
         return ()
-    user_id_by_staff: dict[int, Optional[int]] = {
-        int(staff.id): getattr(staff, 'user_id', None) for staff in staff_rows
-    }
     opz_events = await fetch_opz_events(db, start, end, branch_id, factual_at=factual_at)
     segments = []
-    for segment_start, segment_end, segment_categories in staff_role_segments(start, end, role_periods_by_staff):
-        segment_events = [event for event in opz_events if segment_start <= event.event_date <= segment_end]
-        if segment_categories.get(staff_id) != 'administrator':
+    for segment in role_segments_with_events(ctx, start, end, opz_events):
+        if segment.categories.get(staff_id) != 'administrator':
             segments.append(_StaffOpzSegment(
-                segment_start,
-                segment_end,
-                tuple(event for event in segment_events if event.barber_staff_id == staff_id),
+                segment.start,
+                segment.end,
+                tuple(event for event in segment.events if event.barber_staff_id == staff_id),
                 None,
             ))
             continue
-        admin_staff_ids, barber_staff_ids = _segment_staff_by_category(staff_ids, segment_categories)
         events_by_admin = await _admin_opz_events_by_created_appointments(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
-            user_id_by_staff,
-            barber_staff_ids or None,
-            opz_events=segment_events,
+            segment.admin_ids,
+            ctx.user_id_by_staff,
+            segment.barber_ids,
+            opz_events=segment.events,
         )
         records = await _admin_assigned_records(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
-            user_id_by_staff,
-            barber_staff_ids or None,
+            segment.admin_ids,
+            ctx.user_id_by_staff,
+            segment.barber_ids,
             factual_at,
             with_first_visits=True,
         )
         segments.append(
-            _StaffOpzSegment(segment_start, segment_end, tuple(events_by_admin[staff_id]), records[staff_id])
+            _StaffOpzSegment(segment.start, segment.end, tuple(events_by_admin[staff_id]), records[staff_id])
         )
     return tuple(segments)
 
@@ -3719,14 +3687,7 @@ async def _staff_plan_groups_for_branch(
     # Categories, attribution and facts are calculated for the whole branch, and only
     # the rendered rows are filtered afterwards. Narrowing the staff scope earlier
     # assigns every unclaimed event to the remaining administrators and changes facts.
-    staff_rows, plans_by_staff, categories_by_staff_id, role_periods_by_staff = (
-        await _branch_staff_role_context(db, start, end, plan_start, plan_end, branch_id)
-    )
-    staff_ids = [int(row.id) for row in staff_rows]
-
-    user_id_by_staff: dict[int, Optional[int]] = {
-        int(staff.id): getattr(staff, 'user_id', None) for staff in staff_rows
-    }
+    ctx = await _branch_staff_role_context(db, start, end, plan_start, plan_end, branch_id)
     if opz_events is None:
         opz_events = await fetch_opz_events(
             db, start, end, branch_id, factual_at=factual_at
@@ -3735,76 +3696,70 @@ async def _staff_plan_groups_for_branch(
     # and deciding per slice would let a partial period claim a whole month after all.
     legacy_manual_months = countable_manual_months(start, end, factual_at)
     fact_components_by_staff: dict[int, list[dict[str, float]]] = {
-        sid: [] for sid in staff_ids
+        sid: [] for sid in ctx.staff_ids
     }
-    for segment_start, segment_end, segment_categories in staff_role_segments(
-        start,
-        end,
-        role_periods_by_staff,
-    ):
-        admin_staff_ids, barber_staff_ids = _segment_staff_by_category(staff_ids, segment_categories)
+    for segment in role_segments_with_events(ctx, start, end, opz_events):
         admin_clients_by_staff = await _admin_clients_by_finished_appointments(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
-            user_id_by_staff,
-            barber_staff_ids or None,
+            segment.admin_ids,
+            ctx.user_id_by_staff,
+            segment.barber_ids,
             factual_at=factual_at,
         )
-        segment_opz_events = [event for event in opz_events if segment_start <= event.event_date <= segment_end]
         admin_opz_by_staff = await _admin_opz_by_created_appointments(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
-            user_id_by_staff,
-            barber_staff_ids or None,
-            opz_events=segment_opz_events,
+            segment.admin_ids,
+            ctx.user_id_by_staff,
+            segment.barber_ids,
+            opz_events=segment.events,
         )
         admin_extra_metrics_by_staff = await _admin_extra_services_by_staff(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
-            user_id_by_staff,
-            barber_staff_ids or None,
+            segment.admin_ids,
+            ctx.user_id_by_staff,
+            segment.barber_ids,
             factual_at=factual_at,
         )
         admin_review_facts_by_staff = await manual_fact_values_by_staff(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
+            segment.admin_ids,
             REVIEWS_QTY_CODE,
             legacy_manual_months,
         )
         admin_manual_opz_by_staff = await manual_fact_values_by_staff(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            admin_staff_ids,
+            segment.admin_ids,
             OPZ_QTY_CODE,
             legacy_manual_months,
         )
         segment_facts = await _staff_fact_components_by_branch(
             db,
-            segment_start,
-            segment_end,
+            segment.start,
+            segment.end,
             branch_id,
-            staff_ids,
-            segment_categories,
+            ctx.staff_ids,
+            segment.categories,
             admin_clients_by_staff,
             admin_opz_by_staff,
             admin_extra_metrics_by_staff,
             admin_review_facts_by_staff,
             admin_manual_opz_by_staff,
-            segment_opz_events,
+            segment.events,
             factual_at,
         )
         for sid, values in segment_facts.items():
@@ -3815,21 +3770,22 @@ async def _staff_plan_groups_for_branch(
         for sid, component_rows in fact_components_by_staff.items()
     }
 
+    staff_rows = ctx.staff_rows
     if not include_all_staff:
         staff_rows = [
             staff for staff in staff_rows
             if is_visible_staff_row(
-                plans_by_staff.get(int(staff.id), {}),
+                ctx.plans_by_staff.get(int(staff.id), {}),
                 facts_by_staff.get(int(staff.id), {}),
-                categories_by_staff_id[int(staff.id)],
+                ctx.categories_by_staff_id[int(staff.id)],
             )
         ]
 
     groups: list[dict[str, Any]] = []
     for staff in staff_rows:
         sid = int(staff.id)
-        plan_values = plans_by_staff.get(sid, {})
-        category = categories_by_staff_id[sid]
+        plan_values = ctx.plans_by_staff.get(sid, {})
+        category = ctx.categories_by_staff_id[sid]
         metrics = catalog.for_category(category)
         cells = metric_cells(
             plan_values,
@@ -3879,7 +3835,7 @@ async def _staff_positions_for_period(
     The title always comes from the same source as the id.
     """
     month = end.replace(day=1)
-    cache: dict[tuple[date, int], tuple[Optional[int], Optional[str]]] = db.info.setdefault('staff_positions', {})
+    cache: dict[tuple[date, int], tuple[Optional[int], Optional[str]]] = request_cache(db, 'staff_positions')
     missing = sorted({int(staff_id) for staff_id in staff_ids if (month, int(staff_id)) not in cache})
     if missing:
         resolved: dict[int, tuple[Optional[int], Optional[str]]] = {}

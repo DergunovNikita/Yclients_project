@@ -1,21 +1,30 @@
 """Who is an administrator and who a barber in which month, and which employees belong to a period at all.
 
-A lower layer of the dashboard: it reads `models`, `plan_config` and `dashboard_filters` and nothing from
+A lower layer of the dashboard: it reads `models`, `plan_config`, `opz_events` and `dashboard_filters` and nothing from
 `dashboard_service`, which imports it. The per-request caches `administrator_role_periods` and `staff_role_periods`
-live in `db.info` here; `drop_role_period_caches` also drops two caches of other readers by their key
-(`staff_opz_segments`, `current_month_administrator_keys`), so a plan save leaves no stale role anywhere.
+live in `db.info` here; `drop_role_period_caches` drops every cache listed in `ROLE_DERIVED_CACHES`, three of them
+(`staff_opz_segments`, `current_month_administrator_keys`, `administrator_service_scopes`) other readers' by their key,
+so a plan save leaves no stale role anywhere.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import and_, exists, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dashboard_filters import COMPLETED_ATTENDANCE, month_slices, month_window, reporting_window_clause
+from dashboard_filters import (
+    COMPLETED_ATTENDANCE,
+    month_slices,
+    month_window,
+    reporting_window_clause,
+    request_cache,
+)
 from kpi_groups import metric_catalog
 from models import (
     PORTAL_MIRROR_POSITIONS,
@@ -27,6 +36,7 @@ from models import (
     StaffSchedule,
     is_service_staff_name,
 )
+from opz_events import OpzEvent
 from plan_config import STAFF_CATEGORIES, normalize_staff_category
 
 
@@ -64,6 +74,59 @@ def staff_role_segments(
     return segments
 
 
+@dataclass(frozen=True)
+class BranchStaffContext:
+    """The staff of one branch for a window, with their plan categories and monthly roles.
+
+    Lives for one call and is never cached: the dicts are mutable and `staff_rows` follows the window.
+    """
+
+    staff_rows: list[Any]
+    staff_ids: list[int]
+    plans_by_staff: dict[int, dict[str, float]]
+    categories_by_staff_id: dict[int, str]
+    role_periods_by_staff: dict[int, RolePeriods]
+    user_id_by_staff: dict[int, Optional[int]]
+
+
+class RoleSegment(NamedTuple):
+    """A stretch of months with the same roles, with the OPZ events made in it.
+
+    `barber_ids` is `None` when the segment has no barbers: "no barber filter", so the visits of the placeholder
+    staff do not go to the administrators.
+    """
+
+    start: date
+    end: date
+    categories: dict[int, str]
+    admin_ids: list[int]
+    barber_ids: list[int] | None
+    events: list[OpzEvent]
+
+
+def role_segments_with_events(
+    ctx: BranchStaffContext,
+    start: date,
+    end: date,
+    opz_events: list[OpzEvent],
+) -> Iterator[RoleSegment]:
+    """The window cut into role segments, the order of `staff_role_segments`, each with its share of the events.
+
+    One cut for Plan/fact rows, the editor's "current OPZ" and the Overview of an administrator: they have to
+    spread the same events over the same people.
+    """
+    for segment_start, segment_end, categories in staff_role_segments(start, end, ctx.role_periods_by_staff):
+        barber_ids = [staff_id for staff_id in ctx.staff_ids if categories.get(staff_id) == 'barber']
+        yield RoleSegment(
+            segment_start,
+            segment_end,
+            categories,
+            [staff_id for staff_id in ctx.staff_ids if categories.get(staff_id) == 'administrator'],
+            barber_ids or None,
+            [event for event in opz_events if segment_start <= event.event_date <= segment_end],
+        )
+
+
 async def administrator_role_periods_by_company(
     db: AsyncSession,
     start: date,
@@ -74,7 +137,7 @@ async def administrator_role_periods_by_company(
     # fact), and every miss costs a Staff query plus the role-period queries. Safe while nothing writes the
     # tables the roles come from (`PlanMetric`, `PlanStaffInput`, `Staff`) and then re-reads
     # roles in the same session — a save that starts doing so must drop this entry.
-    cache: dict[Any, Any] = db.info.setdefault('administrator_role_periods', {})
+    cache = request_cache(db, 'administrator_role_periods')
     cache_key = (start, end, tuple(sorted(int(company_id) for company_id in company_ids)))
     cached = cache.get(cache_key)
     if cached is not None:
@@ -125,11 +188,22 @@ async def administrator_role_periods_by_company(
 RolePeriods = tuple[list[tuple[date, date]], list[tuple[date, date]]]
 
 
+# The per-request caches whose answers come from the plan categories and positions, so a plan save makes them stale.
+# Left out on purpose: `admin_assigned_records` (its key carries the administrators, barbers and user ids, so other
+# roles mean another key), `admin_event_context`, `staff_schedule_coverage` (schedules and sync state, not roles),
+# `opz_events`, `company_timezone_names`, `reporting_windows`, `staff_positions` (nothing the plan writes).
+ROLE_DERIVED_CACHES = (
+    'administrator_role_periods',
+    'staff_role_periods',
+    'staff_opz_segments',
+    'current_month_administrator_keys',
+    'administrator_service_scopes',
+)
+
+
 def drop_role_period_caches(db: AsyncSession) -> None:
-    db.info.pop('administrator_role_periods', None)
-    db.info.pop('staff_role_periods', None)
-    db.info.pop('staff_opz_segments', None)
-    db.info.pop('current_month_administrator_keys', None)
+    for name in ROLE_DERIVED_CACHES:
+        db.info.pop(name, None)
 
 
 async def staff_role_periods_by_company(
@@ -146,7 +220,7 @@ async def staff_role_periods_by_company(
     writes `PlanMetric`/`PlanStaffInput` and then re-reads roles in the same session: a save that
     does so must drop `staff_role_periods`, as `save_plan_settings` does.
     """
-    cache: dict[Any, RolePeriods] = db.info.setdefault('staff_role_periods', {})
+    cache: dict[Any, RolePeriods] = request_cache(db, 'staff_role_periods')
     requested = {
         int(company_id): {int(staff_id): position for staff_id, position in current_positions.items()}
         for company_id, current_positions in positions_by_company.items()

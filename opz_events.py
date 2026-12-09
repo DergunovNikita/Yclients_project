@@ -30,6 +30,7 @@ from dashboard_filters import (
     company_timezone_names,
     local_event_moment,
     reporting_window_clause,
+    request_cache,
     staff_in,
 )
 from models import Appointment
@@ -233,7 +234,7 @@ async def fetch_opz_events(
     # branch row, and again for the baseline. Measured on the full history, 66 calls covered
     # 12 distinct scopes. Callers only read the list or filter it into a new one, and OpzEvent
     # is frozen, so the same list is safe to hand out.
-    cache: dict[tuple[Any, ...], list[OpzEvent]] = db.info.setdefault('opz_events', {})
+    cache: dict[tuple[Any, ...], list[OpzEvent]] = request_cache(db, 'opz_events')
     cache_key = (
         int(company_id),
         start,
