@@ -80,7 +80,7 @@
   же порядком). Варианты: принять окно и записать откат в приватный ранбук, либо выкатить `0065` отдельным релизом после ветки.
 - **PostgreSQL-джоб CI ни разу не запускался на GitHub** (сервис `postgres:16`, `TEST_DATABASE_URL`, `APP_ENV=test` в `deploy-vm.yml`): он гейтит
   деплой, поэтому первый реальный прогон — слияние в `main`. Прогнать один раз до слияния через PR или `workflow_dispatch` на ветке.
-- **Данные прода, на которые опираются удалённые «наследные» ветки** (коммит `44b924a`; на локальной копии прода — 0, на проде проверить):
+- **Данные прода, на которые опираются удалённые «наследные» ветки** (коммит `44b924a`; **проверено на проде 2026-12-09, чтение: все три счётчика 0, ревизия `0064`**; повторить перед самой выкладкой):
   `SELECT count(*) FROM companies WHERE external_id IS NULL;`, `... FROM groups WHERE external_id IS NULL;` и
   `SELECT count(*) FROM staff WHERE portal_user_id IS NOT NULL AND external_id IS NULL AND source_type IS DISTINCT FROM 'portal';` — все три должны быть 0.
   Без `external_id` строка компании теперь роняет цикл синка (`_company_external_id` без запасного `or company.id`), а строка `staff` без него
