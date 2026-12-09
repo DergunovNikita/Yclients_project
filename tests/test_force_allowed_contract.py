@@ -1,13 +1,15 @@
 """Every call into the branch-scoped services states `force_allowed`.
 
 `force_allowed` is what makes a portal principal's branch list final, even when it is empty. A call that forgets it
-(the parameter defaults to `False`) lets a missing list fall back to `branch_company_ids`: the `portal_branches` rows
-of every tenant, and every company when that table is empty. Nothing in the types or the routes notices, so the
-contract is read off the source: the functions that take the parameter are found by walking the production code, then
-each call to them is checked to pass it. A new function with the parameter joins the contract by itself.
+(on most of these functions the parameter defaults to `False`) lets a missing list fall back to `branch_company_ids`:
+the `portal_branches` rows of every tenant, and every company when that table is empty. Nothing in the types or the
+routes notices, so the contract is read off the source: the functions that take the parameter are found by walking the
+production code, then each call to them is checked to pass it. A new function with the parameter joins the contract
+by itself.
 
 The check is by name, not by type, and reads whether the flag is stated, not its value: an API-key caller states
-`force_allowed=False` and passes. Dynamic dispatch (`getattr`, a dict of callables) is out of its sight.
+`force_allowed=False` and passes. A function handed over as a value is counted (see `HANDED_OVER`); `getattr` and
+string dispatch are out of its sight.
 """
 
 import ast
@@ -31,14 +33,14 @@ SKIPPED_PREFIXES = {('alembic', 'versions')}
 FORCE_ALLOWED_EXCEPTIONS: dict[tuple[str, str, str], str] = {}
 
 # (file, name used in the call) -> the function it stands for. The editor routes hand a reader over as a value and
-# call it under another name; the walk checks those calls like direct ones.
+# call it under another name; the walk checks those calls like direct ones. Each name stands for either of the two
+# readers: the table only needs the position of the flag, and both take it at the same one.
 CALLED_UNDER_OTHER_NAMES = {
     ('dashboard_routes.py', 'fetch_fn'): 'fetch_manual_review_facts',
     ('manual_fact_editor.py', 'fetch_editor'): 'fetch_manual_review_facts',
 }
 # (file, function) -> how many times it is referenced without being called. A name walk cannot follow such a
-# reference to the call, so every one is counted: a new one fails the test and sends its author to
-# `CALLED_UNDER_OTHER_NAMES` above, whose calls the walk does check.
+# reference to the call, so every one is counted and a new one fails the test: see the message there for what to do.
 HANDED_OVER = Counter(
     {
         ('dashboard_routes.py', 'fetch_manual_review_facts'): 1,
@@ -49,7 +51,7 @@ HANDED_OVER = Counter(
 )
 
 # Floors, a little under what the code has today (17 functions, 34 calls): a renamed parameter or a restructured
-# walk must not turn the contract into a check of nothing. The anchors are services every route reaches.
+# walk must not turn the contract into a check of nothing. The anchors are the main branch-scoped services.
 MIN_FUNCTIONS = 15
 MIN_CALLS = 30
 ANCHOR_FUNCTIONS = {'fetch_branches', 'fetch_staff', 'fetch_plan_fact', 'save_plan_settings', 'save_manual_facts'}
@@ -90,7 +92,7 @@ def _production_trees() -> dict[str, ast.Module]:
         for name in names:
             if name.endswith('.py'):
                 relative = (relative_dir / name).as_posix()
-                trees[relative] = ast.parse((ROOT / relative).read_text(), filename=relative)
+                trees[relative] = ast.parse((ROOT / relative).read_text(encoding='utf-8'), filename=relative)
     return trees
 
 
@@ -197,6 +199,10 @@ def _handed_over(trees: dict[str, ast.Module], functions: dict[str, int | None])
     return found
 
 
+def _without_exceptions(omissions: list[Omission], exceptions: dict[tuple[str, str, str], str]) -> list[Omission]:
+    return [o for o in omissions if (o.file, o.enclosing, o.callee) not in exceptions]
+
+
 @pytest.fixture(scope='module')
 def production() -> Production:
     trees = _production_trees()
@@ -205,17 +211,14 @@ def production() -> Production:
 
 
 def test_every_call_into_a_branch_scoped_service_states_force_allowed(production):
-    forgotten = [
-        str(omission) for omission in production.scan.omissions
-        if (omission.file, omission.enclosing, omission.callee) not in FORCE_ALLOWED_EXCEPTIONS
-    ]
+    forgotten = [str(o) for o in _without_exceptions(production.scan.omissions, FORCE_ALLOWED_EXCEPTIONS)]
 
     assert not forgotten, f'state {FLAG} (a portal principal makes its branch list final with it): {forgotten}'
 
 
 def test_the_check_sees_what_it_is_meant_to_guard(production):
     assert len(production.functions) >= MIN_FUNCTIONS, sorted(production.functions)
-    assert ANCHOR_FUNCTIONS <= set(production.functions)
+    assert not ANCHOR_FUNCTIONS - set(production.functions), sorted(ANCHOR_FUNCTIONS - set(production.functions))
     assert len(production.scan.checked) >= MIN_CALLS
 
 
@@ -227,7 +230,8 @@ def test_the_exceptions_are_real_omissions(production):
 
 def test_the_calls_under_other_names_are_still_made(production):
     # A renamed receiving parameter would leave its call unchecked and this table silently stale.
-    assert all(function in production.functions for function in CALLED_UNDER_OTHER_NAMES.values())
+    unknown = set(CALLED_UNDER_OTHER_NAMES.values()) - set(production.functions)
+    assert not unknown, f'not functions taking {FLAG}: {sorted(unknown)}'
     unused = set(CALLED_UNDER_OTHER_NAMES) - production.scan.aliases_used
     assert not unused, f'no call under these names any more (renamed? then rename the entry): {sorted(unused)}'
 
@@ -238,12 +242,22 @@ def test_no_function_is_handed_over_without_being_listed(production):
     assert handed_over == HANDED_OVER, (
         f'handed over without being listed: {sorted((handed_over - HANDED_OVER).items())}; '
         f'listed but gone: {sorted((HANDED_OVER - handed_over).items())}. '
-        'List the name it is called under in CALLED_UNDER_OTHER_NAMES so that the call is checked.'
+        'Same receiver as a listed one: raise the count. A receiver that calls it under its own name: add that name to '
+        'CALLED_UNDER_OTHER_NAMES so the call is checked. Anything else (to_thread, partial, a dict value): check by '
+        'hand that the call states the flag, then raise the count. Gone: lower the count or delete the entry.'
     )
 
 
 def _source(code: str) -> dict[str, ast.Module]:
     return {'service.py': ast.parse(textwrap.dedent(code))}
+
+
+def test_an_exception_excuses_only_its_own_call():
+    omissions = [Omission('a.py', 3, 'route', 'fetch_branches'), Omission('a.py', 9, 'other_route', 'fetch_branches')]
+
+    left = _without_exceptions(omissions, {('a.py', 'route', 'fetch_branches'): 'no principal to ask'})
+
+    assert left == [omissions[1]]
 
 
 @pytest.mark.parametrize(
