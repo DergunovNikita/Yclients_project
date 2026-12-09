@@ -27,6 +27,8 @@ function renderPlanGroupRows(group, metrics, cells = null, { showBranch = false 
         ${
           index === 0
             ? `<th class="branch-cell" rowspan="${PLAN_ROW_TYPES.length}">${escapeHtml(group.title)}${
+              group.fired ? `<span class="branch-cell-sub">${escapeHtml(t('dash.staffFired'))}</span>` : ''
+            }${
               showBranch && group.company_title
                 ? `<span class="branch-cell-sub">${escapeHtml(group.company_title)}</span>`
                 : ''
@@ -179,7 +181,7 @@ export function renderSelectedStaffPlanTable(staffPlan) {
       <section class="plan-section">
         <div class="plan-section-title">
           <h3 data-fact-title="${escapeHtml(`${factTitle} · ${planScopeLabel(scope)}`)}">${escapeHtml(`${title} · ${planScopeLabel(scope)}`)}</h3>
-          <span class="meta">${escapeHtml(staffPlan.category_label || '')}</span>
+          <span class="meta">${escapeHtml([staffPlan.category_label, staffPlan.fired ? t('dash.staffFired') : ''].filter(Boolean).join(' · '))}</span>
         </div>
         ${planScopeHintHtml(scope)}
         <div class="table-scroll staff-plan-scroll">
@@ -258,6 +260,8 @@ export function renderPlanBoardSection(boardSection, isBranchView) {
   const title = t(STAFF_BLOCK_LABEL_KEYS[boardSection.key]);
   const columnTitle = (column) => (column.isTotal && isBranchView ? t('dash.planBoardTotal') : column.title);
   const columnHeadHtml = (column) => `${escapeHtml(columnTitle(column))}${
+    column.fired ? `<span class="branch-cell-sub">${escapeHtml(t('dash.staffFired'))}</span>` : ''
+  }${
     column.branch ? `<span class="branch-cell-sub">${escapeHtml(column.branch)}</span>` : ''
   }`;
   const cellClass = (column, extra = '') => `number${column.isTotal ? ' plan-board-total' : ''}${extra}`;
@@ -308,6 +312,11 @@ export function renderPlanBoardSection(boardSection, isBranchView) {
 // Chosen people with no plan and no visits in the period have no row; name them instead of dropping them silently.
 export function renderStaffWithoutRowsNote(people) {
   if (!people?.length) return '';
-  const names = people.map((person) => person.name || `#${person.staff_id}`).join(', ');
+  const names = people
+    .map((person) => {
+      const name = person.name || `#${person.staff_id}`;
+      return person.fired ? `${name} · ${t('dash.staffFired')}` : name;
+    })
+    .join(', ');
   return `<p class="plan-footnote">${escapeHtml(t('dash.staffWithoutRows', { names }))}</p>`;
 }

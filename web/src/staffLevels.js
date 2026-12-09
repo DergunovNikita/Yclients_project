@@ -1,12 +1,12 @@
-// Barber levels («ТОП-барбер», «ПРЕМИУМ-барбер») are YClients positions. One title can sit under several position
-// ids, so a level option stands for a SET of ids: its value is the sorted ids joined by commas, the very string
-// `staff_position_ids` carries to the API. The id set differs per scope (the network, one branch), so what the user
-// chose is remembered by the level `key`: the select carries it on each option as `data-key`. The select is multiple:
-// several chosen levels ask for the union of their id sets.
+// Roles of the «Роль» filter are YClients positions: the barber levels («ТОП-барбер», «ПРЕМИУМ-барбер») and the
+// administrator position. One title can sit under several position ids, so a level option stands for a SET of ids:
+// its value is the sorted ids joined by commas, the very string `staff_position_ids` carries to the API. The id set
+// differs per scope (the network, one branch), so what the user chose is remembered by the level `key`: the select
+// carries it on each option as `data-key`. The select is multiple: several chosen levels ask for the union of their
+// id sets.
 
 import { selectedValues } from './multiSelect.js';
 
-const LEVEL_CATEGORIES = new Set(['barber', 'mixed']);
 // Roles clamped to their own staff row: the server ignores a level for them (as it does a chosen colleague). The
 // administrator is not one of them: like a manager they pick any branch, person and level inside their own branches.
 const PERSONAL_ROLES = new Set(['barber']);
@@ -26,14 +26,16 @@ function dominantTitle(titles) {
 /**
  * Level options of a staff list (`/dashboard/staff` items), grouped by the normalized level key.
  *
- * @returns {{key: string, value: string, label: string}[]} Sorted by label. Items without a level, a position id, or with an
- *   administrator category are left out: only barbers have levels.
+ * @returns {{key: string, value: string, label: string}[]} Sorted by label. Items without a role or a position id, or
+ *   whose category does not fit the role (`level.kind`: `barber` or `administrator`), are left out.
  */
 export function levelOptions(staffItems = []) {
   const groups = new Map();
   staffItems.forEach((item) => {
     if (!item?.level?.key || item.position_id === null || item.position_id === undefined) return;
-    if (item.category && !LEVEL_CATEGORIES.has(item.category)) return;
+    // A role is for the people who work that chair: a barber level for barbers, the administrator position for
+    // administrators; a mixed person (both in the period) takes the one their position names.
+    if (item.category && ![item.level.kind || 'barber', 'mixed'].includes(item.category)) return;
     const group = groups.get(item.level.key) || { ids: new Set(), titles: [] };
     group.ids.add(Number(item.position_id));
     group.titles.push(item.level.title);

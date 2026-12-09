@@ -8,6 +8,8 @@ import pytest_asyncio
 import dashboard_filters
 import staff_roles
 from kpi_helpers import group_member, kpi_group
+from report_common import mark_dismissed_staff
+from report_helpers import table_rows
 from models import (
     Appointment,
     Client,
@@ -107,6 +109,26 @@ async def test_fired_barber_has_a_row_only_in_the_months_he_worked(http):
 
 
 @pytest.mark.asyncio
+async def test_a_fired_person_is_flagged_everywhere_the_page_lists_them(http):
+    """The page marks a dismissed person: a rehired one has several cards in a period, and only the flag tells them."""
+    data = await _plan_fact(http, JANUARY, company_id=1)
+    fired_by_name = {group['title']: group['fired'] for group in data['groups'] if group.get('staff_id') is not None}
+    assert fired_by_name['Left in spring'] is True
+    assert fired_by_name['Working'] is False
+    assert fired_by_name['Desk'] is False
+
+    selected = await _plan_fact(http, JANUARY, company_id=1, staff_id=2)
+    assert selected['selected_staff_plan']['fired'] is True
+    working = await _plan_fact(http, JANUARY, company_id=1, staff_id=1)
+    assert working['selected_staff_plan']['fired'] is False
+
+    response = await http.get('/dashboard/staff', params={'company_id': 1, **JANUARY})
+    active_by_name = {row['name']: row['is_active'] for row in response.json()['data']}
+    assert active_by_name['Left in spring'] is False
+    assert active_by_name['Working'] is True
+
+
+@pytest.mark.asyncio
 async def test_visits_of_a_fired_barber_are_assigned_to_the_administrator(http):
     data = await _plan_fact(http, JANUARY, company_id=1)
 
@@ -144,7 +166,72 @@ async def test_ratings_include_a_fired_barber_of_the_period(http):
     )
     assert response.status_code == 200
     table = next(table for table in response.json()['data']['tables'] if table['id'] == 'revenue_barber')
-    assert 'Left in spring' in {row['staff'] for row in table['rows']}
+    assert 'Left in spring · уволен(а)' in {row['staff'] for row in table['rows']}
+
+
+@pytest.mark.asyncio
+async def test_report_tables_mark_a_dismissed_person_and_only_once(http):
+    """A rehire leaves a dismissed card with the same name beside the live one: the tables tell them apart."""
+    ratings = (await http.get(
+        '/dashboard/reports/data', params={'report_id': 'staff_leaderboard', **JANUARY, 'company_id': 1}
+    )).json()['data']
+    ranking = next(table for table in ratings['tables'] if table['id'] == 'revenue_barber')
+    names = {row['staff'] for row in ranking['rows']}
+    assert names == {'Left in spring · уволен(а)', 'Working'}
+    # A ranking table's default metric keeps the same row objects in `rows` and `rows_by_metric`: marked once.
+    ranked = [table for table in ratings['tables'] if 'ranking' in table]
+    assert ranked
+    for table in ranked:
+        for rows in table['ranking']['rows_by_metric'].values():
+            assert all(row['staff'].count('уволен(а)') <= 1 for row in rows)
+
+    efficiency = (await http.get(
+        '/dashboard/reports/data', params={'report_id': 'staff_efficiency', **JANUARY, 'company_id': 1}
+    )).json()['data']
+    staff_names = {row['staff_name'] for row in table_rows(efficiency, 'staff')}
+    assert {'Left in spring · уволен(а)', 'Working'} <= staff_names
+    assert not any('уволен(а)' in name for name in staff_names if name.startswith('Working'))
+
+
+@pytest.mark.asyncio
+async def test_marking_skips_rows_without_a_person_and_people_who_work(async_session, january_data):
+    shared = {'staff': 'Left in spring', 'staff_id': 2}
+    payload = {
+        'tables': [
+            {
+                'id': 'ranking',
+                'columns': [{'key': 'staff'}],
+                'rows': [shared],
+                'ranking': {'rows_by_metric': {'a': [shared], 'b': [{'staff': 'Left in spring', 'staff_id': 2}]}},
+            },
+            {
+                'id': 'by_master',
+                'columns': [{'key': 'staff_name'}],
+                'rows': [
+                    {'staff_name': 'Working', 'staff_id': 1},
+                    {'staff_name': 'Без мастера', 'staff_id': None},
+                    {'staff_name': 'Нет такого', 'staff_id': 999},
+                ],
+            },
+            {'id': 'branches', 'columns': [{'key': 'title'}], 'rows': [{'title': 'Left in spring', 'staff_id': 2}]},
+        ],
+    }
+
+    await mark_dismissed_staff(async_session, payload)
+
+    ranking, by_master, branches = payload['tables']
+    assert ranking['rows'][0]['staff'] == 'Left in spring · уволен(а)'
+    assert ranking['ranking']['rows_by_metric']['a'][0]['staff'] == 'Left in spring · уволен(а)'
+    assert ranking['ranking']['rows_by_metric']['b'][0]['staff'] == 'Left in spring · уволен(а)'
+    assert [row['staff_name'] for row in by_master['rows']] == ['Working', 'Без мастера', 'Нет такого']
+    assert branches['rows'][0]['title'] == 'Left in spring'
+
+
+@pytest.mark.asyncio
+async def test_chosen_people_without_rows_say_whether_they_left(http):
+    data = await _plan_fact(http, FEBRUARY, company_id=1, staff_ids='1,3')
+    people = {person['name']: person['fired'] for person in data['staff_without_rows']}
+    assert people == {'Working': False, 'Never came': True}
 
 
 @pytest.mark.asyncio

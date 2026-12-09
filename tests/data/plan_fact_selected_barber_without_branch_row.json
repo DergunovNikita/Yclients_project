@@ -22,7 +22,8 @@
   "position_id": 100,
   "level": {
    "key": "барбер",
-   "title": "Барбер"
+   "title": "Барбер",
+   "kind": "barber"
   },
   "user_id": null,
   "company_id": 1,
@@ -35,6 +36,7 @@
   "staff_id": 1,
   "title": "Base barber",
   "position": "Барбер",
+  "fired": false,
   "category": "barber",
   "category_label": "Барберы",
   "metrics": [
@@ -505,6 +507,7 @@
    "staff_id": 1,
    "title": "Base barber",
    "position": "Барбер",
+   "fired": false,
    "scope": "staff",
    "category": "barber",
    "category_label": "Барберы",

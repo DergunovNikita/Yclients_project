@@ -325,6 +325,7 @@
    "staff_id": 4,
    "title": "Admin B",
    "position": "Барбер",
+   "fired": false,
    "scope": "staff",
    "category": "barber",
    "category_label": "Барберы",
@@ -454,6 +455,7 @@
    "staff_id": 1,
    "title": "Base barber",
    "position": "Барбер",
+   "fired": false,
    "scope": "staff",
    "category": "barber",
    "category_label": "Барберы",
@@ -583,6 +585,7 @@
    "staff_id": 6,
    "title": "Beta barber",
    "position": "ТОП Барбер",
+   "fired": false,
    "scope": "staff",
    "category": "barber",
    "category_label": "Барберы",
@@ -716,6 +719,7 @@
   "titles": [
    "Барбер",
    "ТОП Барбер"
-  ]
+  ],
+  "includes_administrators": false
  }
 }

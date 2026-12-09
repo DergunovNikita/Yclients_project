@@ -469,6 +469,7 @@ def selected_staff_plan_payload(
         'staff_id': staff_id,
         'title': group.get('title') or selected_staff.get('name'),
         'position': group.get('position') or selected_staff.get('position'),
+        'fired': bool(group.get('fired')),
         'category': group.get('category'),
         'category_label': group.get('category_label'),
         'metrics': metrics,

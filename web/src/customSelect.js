@@ -196,6 +196,7 @@ class CustomSelect {
     this.open = true;
     this.root.dataset.open = 'true';
     this.menu.hidden = false;
+    this.alignMenu();
     this.trigger.setAttribute('aria-expanded', 'true');
     this.updateSearchVisibility();
     this.resetSearch();
@@ -204,6 +205,19 @@ class CustomSelect {
 
     if (this.select.options.length > 0) {
       requestAnimationFrame(() => this.searchInput.focus());
+    }
+  }
+
+  // The menu is as wide as its longest option, so it can reach past the window's right edge: open it leftwards then,
+  // and if it is wider than the room left of the field's right edge (a phone), narrow it to that room.
+  alignMenu() {
+    const { menu } = this;
+    menu.classList.remove('custom-select__menu--end');
+    menu.style.maxWidth = '';
+    if (menu.getBoundingClientRect().right <= document.documentElement.clientWidth - 8) return;
+    menu.classList.add('custom-select__menu--end');
+    if (menu.getBoundingClientRect().left < 8) {
+      menu.style.maxWidth = `${this.root.getBoundingClientRect().right - 8}px`;
     }
   }
 

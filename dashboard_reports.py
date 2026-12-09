@@ -36,6 +36,7 @@ from dashboard_filters import DateRange, StaffSelection
 from dashboard_service import _appointment_company_ids
 from models import Company, Staff
 from payment_methods import DAILY_ENTRY_FROM
+from report_common import mark_dismissed_staff
 from report_payload import ReportInputError, ReportRequest
 
 REPORT_GRANULARITIES = {'day', 'week', 'month'}
@@ -677,7 +678,9 @@ async def _fetch_report_payload(
         for_comparison=for_comparison,
         staff_position_ids=staff_position_ids,
     )
-    return await definition.builder(request)
+    payload = await definition.builder(request)
+    await mark_dismissed_staff(db, payload)
+    return payload
 
 
 async def _report_calculation_scope(

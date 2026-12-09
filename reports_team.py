@@ -33,7 +33,7 @@ LEVEL_HIDDEN_TABLES = frozenset({
 GROUP_HIDDEN_TABLES = frozenset({'avg_check_plan_branch'})
 # Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
 # note is absent into one that passes for any reason.
-NOTE_LEVEL_FILTER = 'Рейтинги по ролям барберов'
+NOTE_LEVEL_FILTER = 'Рейтинги по выбранным ролям'
 NOTE_STAFF_GROUP = 'Рейтинги выбранных сотрудников'
 
 
@@ -117,12 +117,17 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
     revenue_barber = boards.get('revenue_barber', [])
     if level_filter is not None:
         titles = ', '.join(level_filter.get('titles') or [])
+        with_administrators = bool(level_filter.get('includes_administrators'))
         base['notes'].append({
             'kind': 'info',
             'title': NOTE_LEVEL_FILTER,
             'text': (
-                f'Показаны только мастера выбранных ролей{f": {titles}" if titles else ""}. '
-                'Рейтинги администраторов и итоги по барбершопам скрыты: у них нет роли.'
+                f'Показаны только сотрудники выбранных ролей{f": {titles}" if titles else ""}. '
+                + (
+                    'Итоги по барбершопам скрыты: они не про выбранные роли.'
+                    if with_administrators
+                    else 'Рейтинги администраторов и итоги по барбершопам скрыты: они не про выбранные роли.'
+                )
             ),
         })
     elif staff_filter is not None:
@@ -307,8 +312,10 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
         ),
     ]
     if level_filter is not None:
-        # Administrators have no level, and a branch total says nothing about one level of its barbers.
-        base['tables'] = [item for item in base['tables'] if item['id'] not in LEVEL_HIDDEN_TABLES]
+        # Administrator boards stay only when «Администратор» is among the chosen roles; a branch total says nothing
+        # about a few roles of its people either way.
+        hidden = GROUP_HIDDEN_TABLES if level_filter.get('includes_administrators') else LEVEL_HIDDEN_TABLES
+        base['tables'] = [item for item in base['tables'] if item['id'] not in hidden]
     elif staff_filter is not None:
         base['tables'] = [item for item in base['tables'] if item['id'] not in GROUP_HIDDEN_TABLES]
     return base

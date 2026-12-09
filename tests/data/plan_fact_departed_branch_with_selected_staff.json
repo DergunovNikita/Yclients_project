@@ -15,7 +15,8 @@
   "position_id": 100,
   "level": {
    "key": "барбер",
-   "title": "Барбер"
+   "title": "Барбер",
+   "kind": "barber"
   },
   "user_id": null,
   "company_id": 3,

@@ -115,6 +115,7 @@ async def build_nps_dashboard(req: ReportRequest) -> dict[str, Any]:
         {
             'id': row.id,
             'date': row.date.isoformat() if row.date else None,
+            'staff_id': row.master_id,
             'staff_name': row.staff_name or NO_MASTER,
             'company_title': row.company_title,
             'rating': float(row.rating),

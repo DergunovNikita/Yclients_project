@@ -325,6 +325,7 @@
    "staff_id": 2,
    "title": "Top barber",
    "position": "ТОП-барбер",
+   "fired": false,
    "scope": "staff",
    "category": "barber",
    "category_label": "Барберы",
@@ -456,7 +457,8 @@
   ],
   "titles": [
    "ТОП-барбер"
-  ]
+  ],
+  "includes_administrators": false
  },
  "staff_leaderboards": {
   "extra_services_barber_rankings": {

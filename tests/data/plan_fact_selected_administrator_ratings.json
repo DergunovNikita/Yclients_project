@@ -20,7 +20,11 @@
   "name": "Admin A",
   "position": "Администратор",
   "position_id": 300,
-  "level": null,
+  "level": {
+   "key": "администратор",
+   "title": "Администратор",
+   "kind": "administrator"
+  },
   "user_id": null,
   "company_id": 1,
   "company_title": "Alpha",
@@ -32,6 +36,7 @@
   "staff_id": 3,
   "title": "Admin A",
   "position": "Администратор",
+  "fired": false,
   "category": "administrator",
   "category_label": "Администраторы",
   "metrics": [
@@ -574,6 +579,7 @@
    "staff_id": 3,
    "title": "Admin A",
    "position": "Администратор",
+   "fired": false,
    "scope": "staff",
    "category": "administrator",
    "category_label": "Администраторы",

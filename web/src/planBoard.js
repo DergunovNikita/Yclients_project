@@ -42,6 +42,7 @@ function section(key, groups, codes, metricsByCode, { rules = null, ruleCodes = 
     title: groups[index].title,
     isTotal: groups[index].isTotal,
     branch: groups[index].branch,
+    fired: groups[index].fired,
   }));
   const shownRows = rows.map((row) => {
     const values = keep.map((index) => row.values[index]);
@@ -64,7 +65,13 @@ function section(key, groups, codes, metricsByCode, { rules = null, ruleCodes = 
 
 // `branch` — where the person works, only when the board spans several branches (a level over the network).
 function column(group, isTotal = false, withBranch = false) {
-  return { group, title: group.title, isTotal, branch: withBranch ? group.company_title || null : null };
+  return {
+    group,
+    title: group.title,
+    isTotal,
+    branch: withBranch ? group.company_title || null : null,
+    fired: Boolean(group.fired),
+  };
 }
 
 /**

@@ -26,6 +26,7 @@ from conftest import session_override
 FACTUAL_AT = datetime(2026, 1, 1, 12, 0)
 MARCH = (date(2025, 3, 1), date(2025, 3, 31))
 APRIL = (date(2025, 4, 1), date(2025, 4, 30))
+ADMINISTRATOR_ROLE = {'key': 'администратор', 'title': 'Администратор', 'kind': 'administrator'}
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +165,7 @@ async def _seed_branches(async_session):
     async_session.add_all([
         Staff(id=1, name='Base barber', position='Барбер', position_id=100, company_id=1),
         Staff(id=2, name='Top barber', position='ТОП-барбер', position_id=200, company_id=1),
-        # An administrator never matches, even when their position id is in the requested set.
+        # The administrator position is a role too, but a barber level never pulls the administrator in.
         Staff(id=3, name='Admin', position='Администратор', position_id=300, company_id=1),
         Staff(id=4, name='Top Beta', position='ТОП Барбер', position_id=201, company_id=2),
     ])
@@ -227,7 +228,8 @@ async def test_the_selector_level_is_the_latest_snapshot_up_to_the_period_end_mo
         listed = await dashboard_service.fetch_staff(async_session, start=MARCH[0], end=end)
         return {item['id']: (item['position_id'], item['level']) for item in listed}
 
-    base, top = (100, {'key': 'барбер', 'title': 'Барбер'}), (200, {'key': 'топбарбер', 'title': 'ТОП-барбер'})
+    base = (100, {'key': 'барбер', 'title': 'Барбер', 'kind': 'barber'})
+    top = (200, {'key': 'топбарбер', 'title': 'ТОП-барбер', 'kind': 'barber'})
     assert (await levels(MARCH[1]))[1] == base
     # A promotion counts from the month it was snapshotted, so a period ending in it reads the new level.
     assert (await levels(date(2025, 4, 1)))[1] == top
@@ -237,7 +239,7 @@ async def test_the_selector_level_is_the_latest_snapshot_up_to_the_period_end_mo
 
 
 @pytest.mark.asyncio
-async def test_fetch_staff_gives_barbers_and_mixed_a_level_and_administrators_none(async_session):
+async def test_fetch_staff_gives_a_level_to_barbers_and_the_administrator_position_to_administrators(async_session):
     await _seed_branches(async_session)
     async_session.add_all([
         Staff(id=5, name='No id', position='Барбер', company_id=1),
@@ -249,11 +251,11 @@ async def test_fetch_staff_gives_barbers_and_mixed_a_level_and_administrators_no
 
     by_id = {item['id']: item for item in await dashboard_service.fetch_staff(async_session)}
 
-    assert by_id[1]['level'] == {'key': 'барбер', 'title': 'Барбер'}
-    assert by_id[2]['level'] == {'key': 'топбарбер', 'title': 'ТОП-барбер'}
+    assert by_id[1]['level'] == {'key': 'барбер', 'title': 'Барбер', 'kind': 'barber'}
+    assert by_id[2]['level'] == {'key': 'топбарбер', 'title': 'ТОП-барбер', 'kind': 'barber'}
     assert by_id[2]['position_id'] == 200
-    assert by_id[3]['level'] is None and by_id[3]['position_id'] == 300
-    assert by_id[4]['level'] == {'key': 'топбарбер', 'title': 'ТОП Барбер'}
+    assert by_id[3]['level'] == ADMINISTRATOR_ROLE and by_id[3]['position_id'] == 300
+    assert by_id[4]['level'] == {'key': 'топбарбер', 'title': 'ТОП Барбер', 'kind': 'barber'}
     assert by_id[5]['level'] is None and by_id[5]['position_id'] is None
     assert by_id[6]['level'] is None and by_id[6]['position_id'] == 400
     assert by_id[1]['position'] == 'Барбер'
@@ -268,7 +270,7 @@ async def test_fetch_staff_gives_barbers_and_mixed_a_level_and_administrators_no
     listed = await dashboard_service.fetch_staff(async_session, start=MARCH[0], end=MARCH[1])
     periodic = {item['id']: item for item in listed}
     assert periodic[1]['position_id'] == 500
-    assert periodic[1]['level'] == {'key': 'премиумбарбер', 'title': 'ПРЕМИУМ-барбер'}
+    assert periodic[1]['level'] == {'key': 'премиумбарбер', 'title': 'ПРЕМИУМ-барбер', 'kind': 'barber'}
 
     # A person who worked the stand in March and the chair in April is `mixed` and still gets a level.
     async_session.add(_march_plan_role(2, 'administrator'))
@@ -277,11 +279,11 @@ async def test_fetch_staff_gives_barbers_and_mixed_a_level_and_administrators_no
     listed = await dashboard_service.fetch_staff(async_session, start=MARCH[0], end=APRIL[1])
     by_id = {item['id']: item for item in listed}
     assert by_id[2]['category'] == 'mixed'
-    assert by_id[2]['level'] == {'key': 'топбарбер', 'title': 'ТОП-барбер'}
+    assert by_id[2]['level'] == {'key': 'топбарбер', 'title': 'ТОП-барбер', 'kind': 'barber'}
 
 
 @pytest.mark.asyncio
-async def test_a_mixed_person_who_ends_the_period_as_an_administrator_has_no_level(async_session):
+async def test_a_mixed_person_gets_the_role_their_position_at_the_period_end_names(async_session):
     await _seed_branches(async_session)
     # Staff 3 is an «Администратор» (id 300) who sat in a barber chair in March.
     async_session.add(_march_plan_role(3, 'barber'))
@@ -290,10 +292,25 @@ async def test_a_mixed_person_who_ends_the_period_as_an_administrator_has_no_lev
     listed = await dashboard_service.fetch_staff(async_session, start=MARCH[0], end=APRIL[1])
     by_id = {item['id']: item for item in listed}
 
-    # It would otherwise offer a barber level named after the post.
+    # A barber level would be named after the post, so the person gets the administrator role instead.
     assert by_id[3]['category'] == 'mixed'
-    assert by_id[3]['level'] is None
-    assert by_id[2]['level'] == {'key': 'топбарбер', 'title': 'ТОП-барбер'}
+    assert by_id[3]['level'] == ADMINISTRATOR_ROLE
+    assert by_id[2]['level'] == {'key': 'топбарбер', 'title': 'ТОП-барбер', 'kind': 'barber'}
+
+
+@pytest.mark.asyncio
+async def test_a_barber_planned_as_an_administrator_has_no_administrator_role(async_session):
+    await _seed_branches(async_session)
+    # Staff 2 is a «ТОП-барбер» (id 200) the plan counts as an administrator for the whole period.
+    async_session.add(_march_plan_role(2, 'administrator'))
+    await async_session.commit()
+
+    listed = await dashboard_service.fetch_staff(async_session, start=MARCH[0], end=MARCH[1])
+    by_id = {item['id']: item for item in listed}
+
+    assert by_id[2]['category'] == 'administrator'
+    # His position reads as a barber level, and a level is only for people who work that chair.
+    assert by_id[2]['level'] is None
 
 
 # ---------------------------------------------------------------------------
@@ -309,19 +326,57 @@ async def test_single_branch_filter_keeps_matching_barbers_and_drops_branch_tota
     await _seed_branches(async_session)
 
     payload = await fetch_plan_fact(
-        async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT, staff_position_ids=frozenset({200, 300}),
+        async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT, staff_position_ids=frozenset({200, 999}),
     )
 
     assert _staff_ids(payload) == [2]
     assert 'parent_group' not in payload
     assert payload['diagnostics'] == []
     assert payload['view_scope'] == 'staff'
-    assert payload['level_filter'] == {'position_ids': [200, 300], 'titles': ['ТОП-барбер']}
+    assert payload['level_filter'] == {
+        'position_ids': [200, 999], 'titles': ['ТОП-барбер'], 'includes_administrators': False,
+    }
     assert 'plan_rules' in payload
     async_session.info.clear()
     unfiltered = await fetch_plan_fact(async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT)
     assert 'parent_group' in unfiltered and 'level_filter' not in unfiltered
     assert set(_staff_ids(unfiltered)) >= {1, 2}
+
+
+@pytest.mark.asyncio
+async def test_the_administrator_role_keeps_administrator_rows_and_a_barber_level_never_does(async_session):
+    await _seed_branches(async_session)
+
+    admins = await fetch_plan_fact(
+        async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT, staff_position_ids=frozenset({300}),
+    )
+    async_session.info.clear()
+    both = await fetch_plan_fact(
+        async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT, staff_position_ids=frozenset({200, 300}),
+    )
+    async_session.info.clear()
+    barbers = await fetch_plan_fact(
+        async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT, staff_position_ids=frozenset({200}),
+    )
+
+    assert _staff_ids(admins) == [3]
+    assert admins['level_filter'] == {
+        'position_ids': [300], 'titles': ['Администратор'], 'includes_administrators': True,
+    }
+    assert 'parent_group' not in admins and admins['view_scope'] == 'staff'
+    # Roles are a union: the chosen barber level and the administrators together.
+    assert sorted(_staff_ids(both)) == [2, 3]
+    assert both['level_filter']['titles'] == ['Администратор', 'ТОП-барбер']
+    assert _staff_ids(barbers) == [2] and barbers['level_filter']['includes_administrators'] is False
+
+    # A barber the plan counts as an administrator has a barber position: the administrator role skips him.
+    async_session.add(_march_plan_role(2, 'administrator'))
+    await async_session.commit()
+    async_session.info.clear()
+    planned = await fetch_plan_fact(
+        async_session, *MARCH, company_id=1, factual_at=FACTUAL_AT, staff_position_ids=frozenset({200, 300}),
+    )
+    assert _staff_ids(planned) == [3]
 
 
 @pytest.mark.asyncio
@@ -553,8 +608,41 @@ async def test_the_ratings_narrow_to_the_level_and_drop_administrator_and_branch
     assert note['kind'] == 'info'
     # The note names the chosen role as the person reads it, not as the position numbers sent in the request.
     assert 'ТОП-барбер' in note['text'] and '200' not in note['text']
+    assert 'Рейтинги администраторов' in note['text']
     assert ignored.status_code == 200
     assert bad.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_the_ratings_of_the_administrator_role_keep_the_administrator_boards(async_session):
+    await _seed_branches(async_session)
+    await _seed_march_revenue(async_session)
+    client = await _client(async_session)
+    params = {'report_id': 'staff_leaderboard', **PLAN_FACT_PARAMS}
+    try:
+        async with client:
+            everyone = await client.get('/dashboard/reports/data', params=params)
+            admins = await client.get('/dashboard/reports/data', params={**params, 'staff_position_ids': '300'})
+            barbers = await client.get('/dashboard/reports/data', params={**params, 'staff_position_ids': '200'})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert admins.status_code == 200 and barbers.status_code == 200
+    data, all_data, barber_data = admins.json()['data'], everyone.json()['data'], barbers.json()['data']
+    admin_boards = {'extra_services_admin', 'cosmo_admin', 'opz_admin', 'reviews_admin'}
+    shown = {table['id'] for table in data['tables']}
+    # What the unfiltered ratings show for administrators still shows, narrowed to the chosen people ...
+    assert 'reviews_admin' in {table['id'] for table in all_data['tables']}
+    assert 'reviews_admin' in shown
+    for board in admin_boards & shown:
+        assert _board_staff_ids(data, board) <= {3}, board
+    # ... while the barbers' boards hold nobody of the administrator role, and a branch total is never shown.
+    assert 'avg_check_plan_branch' not in shown
+    assert not _board_staff_ids(data, 'revenue_barber')
+    note = next(note for note in data['notes'] if note['title'] == 'Рейтинги по выбранным ролям')
+    assert 'Администратор' in note['text'] and 'Рейтинги администраторов' not in note['text']
+    # A barber level alone still drops the administrators' boards, as before.
+    assert not admin_boards & {table['id'] for table in barber_data['tables']}
 
 
 @pytest.mark.asyncio
@@ -691,7 +779,7 @@ async def _summary(async_session, staff, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_staff_ids_for_levels_picks_barbers_of_the_scope_only(async_session):
+async def test_staff_ids_for_levels_picks_the_people_of_the_scope_only(async_session):
     await _seed_overview(async_session)
     async_session.add_all([
         Staff(id=7, name='Лист ожидания', position='ТОП-барбер', position_id=200, company_id=1),
@@ -709,8 +797,11 @@ async def test_staff_ids_for_levels_picks_barbers_of_the_scope_only(async_sessio
     assert (await members(company_id=1))[0] == frozenset({2, 5, 6})
     assert (await members(allowed_company_ids=[2]))[0] == frozenset({4})
     assert (await members(company_id=2, allowed_company_ids=[1]))[0] == frozenset()
-    # An administrator never matches, even on a position id that is in the set.
-    assert await members(position_ids=frozenset({300})) == (frozenset(), [])
+    # The administrator position is a role of its own; a barber level never pulls an administrator in.
+    assert await members(position_ids=frozenset({300})) == (frozenset({3}), ['Администратор'])
+    assert await members(position_ids=frozenset({200, 300})) == (
+        frozenset({2, 3, 5, 6}), ['Администратор', 'ТОП-барбер'],
+    )
     assert await members(position_ids=frozenset({100, 200})) == (
         frozenset({1, 2, 5, 6}), ['Барбер', 'ТОП-барбер'],
     )
@@ -853,16 +944,23 @@ async def test_bundle_route_applies_the_level_and_echoes_it(async_session, no_up
         app.dependency_overrides.clear()
 
     data = grouped.json()['data']
-    assert data['summary']['level_filter'] == {'position_ids': [200, 201], 'titles': ['ТОП-барбер'], 'staff_count': 4}
+    assert data['summary']['level_filter'] == {
+        'position_ids': [200, 201], 'titles': ['ТОП-барбер'], 'staff_count': 4, 'includes_administrators': False,
+    }
     assert data['summary']['revenue']['appointments'] == 5
     assert [row['sold'] for row in data['top_services']] == [5]
     assert sum(day['appointments'] for day in data['revenue_daily']) == 5
 
-    for response in (nobody, admins):
-        empty = response.json()['data']
-        assert empty['summary']['level_filter']['staff_count'] == 0
-        assert empty['summary']['revenue']['appointments'] == 0 and empty['top_services'] == []
-    assert admins.json()['data']['summary']['level_filter']['titles'] == []
+    empty = nobody.json()['data']
+    assert empty['summary']['level_filter']['staff_count'] == 0
+    assert empty['summary']['revenue']['appointments'] == 0 and empty['top_services'] == []
+    # The administrator role is a group of people like any other; the Overview counts it by the master of a visit,
+    # and an administrator has no master visits of their own.
+    chosen = admins.json()['data']
+    assert chosen['summary']['level_filter'] == {
+        'position_ids': [300], 'titles': ['Администратор'], 'staff_count': 1, 'includes_administrators': True,
+    }
+    assert chosen['summary']['revenue']['appointments'] == 0 and chosen['top_services'] == []
 
     # A selected person wins; without the param nothing changes.
     assert 'level_filter' not in person.json()['data']['summary']

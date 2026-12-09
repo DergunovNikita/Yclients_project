@@ -330,10 +330,6 @@
       font-size: 12px;
     }
 
-    .plan-column-picker {
-      position: relative;
-    }
-
     .plan-column-toggle {
       display: inline-flex;
       align-items: center;
@@ -384,10 +380,9 @@
       margin-bottom: 10px;
     }
 
-    .toolbar .plan-column-menu button {
+    .plan-column-menu button {
       min-height: 32px;
       padding: 5px 8px;
-      grid-column: auto;
       font-size: 12px;
     }
 
@@ -1091,7 +1086,10 @@
       white-space: normal;
     }
 
+    /* The column menu hangs from the title row, right-aligned with the panel: it cannot run off the left edge
+       of a phone when the wrapped row puts its button at the start of a line. */
     .plan-title {
+      position: relative;
       flex-wrap: wrap;
     }
 
@@ -1843,14 +1841,6 @@
 
       .toolbar button {
         grid-column: 1 / -1;
-      }
-
-      .plan-column-picker {
-        grid-column: 1 / -1;
-      }
-
-      .plan-column-toggle {
-        width: 100%;
       }
 
       .kpi {
