@@ -50,8 +50,8 @@ def run_sync_job(
     warning_count = 0
     finished_status = 'failed'
     finished_message = 'Sync interrupted'
-    # Set once the run row exists: the notification below goes out only for a run that started.
-    run_started_at = None
+    # Set when a started run ends: the notification below goes out only for such a run.
+    finished_at = None
 
     def progress_callback(event: dict) -> None:
         try:
@@ -173,7 +173,7 @@ def run_sync_job(
         # comes before any notification work: nothing that can raise or hang stands between the end of the run and the
         # release (build_sync_message() once read run.started_at off an expired session; it now gets a value).
         control_db.close()
-        if run_started_at is not None:
+        if finished_at is not None:
             try:
                 message = build_sync_message(
                     mode=normalized_mode,

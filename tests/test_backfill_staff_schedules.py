@@ -112,12 +112,18 @@ def test_company_start_includes_previous_day_for_overnight_shift():
 
 
 def test_backfill_refuses_to_run_while_sync_lock_is_held(monkeypatch):
-    session = FakeSession()
+    # A branch exists, so a backfill that ignored the lock would go on to load credentials instead of exiting 1.
+    session = CompanySession()
     database = FakeDatabase(session)
     control = FakeControl(acquired=False)
     monkeypatch.setattr(backfill_staff_schedules, 'parse_args', _args)
     monkeypatch.setattr(backfill_staff_schedules, 'init_database', lambda *_args: database)
     monkeypatch.setattr(backfill_staff_schedules, 'SyncControlService', lambda: control)
+
+    def must_not_load(*_args):
+        raise AssertionError('the backfill went on although a sync holds the lock')
+
+    monkeypatch.setattr(backfill_staff_schedules, 'load_credentials_for_companies_sync', must_not_load)
 
     assert backfill_staff_schedules.main() == 1
     assert control.released is False

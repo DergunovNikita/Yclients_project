@@ -273,8 +273,9 @@ def test_held_lock_is_really_held_inside_and_really_free_after_every_kind_of_exi
         database.engine.dispose()
 
 
-def test_held_lock_leaves_a_lock_held_by_someone_else_alone():
-    """Asking for a lock that is taken yields False and must not unlock it on the way out."""
+def test_held_lock_reports_false_while_another_connection_holds_the_lock():
+    """The unit tests feed held_lock a canned answer; here PostgreSQL gives it: a lock held on another connection
+    yields False, on a normal exit and when the body raises (nothing to release either way)."""
     database = _bind_database_to_test_url()
     control = SyncControlService()
     holder = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
@@ -283,9 +284,11 @@ def test_held_lock_leaves_a_lock_held_by_someone_else_alone():
 
         with control.held_lock(database.engine) as acquired:
             assert acquired is False
+        with pytest.raises(RuntimeError, match='boom'):
+            with control.held_lock(database.engine) as acquired:
+                assert acquired is False
+                raise RuntimeError('boom')
 
-        with control.held_lock(database.engine) as still_refused:
-            assert still_refused is False, "held_lock's exit released the holder's lock"
         control.release_lock(holder)
     finally:
         holder.close()
