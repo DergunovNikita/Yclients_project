@@ -220,7 +220,7 @@ class _ProbeControl(SyncControlService):
         self.probed = 0
 
     @contextmanager
-    def probe_idle_lock(self, engine):
+    def held_lock(self, engine):
         self.probed += 1
         yield self.lock_free
 

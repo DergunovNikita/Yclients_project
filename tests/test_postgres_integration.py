@@ -426,6 +426,33 @@ def test_run_sync_job_frees_its_lock_on_the_failure_paths_too(monkeypatch, tmp_p
             database.engine.dispose()
 
 
+def test_worker_reaper_abandons_a_running_run_only_while_no_sync_holds_the_lock(pg_session_factory):
+    """The reaper's fakes (test_sync_worker) hand it a canned answer; here the answer comes from the real lock: a
+    'running' row of a live sync (lock held on another connection) must survive, an orphan (lock free) must not."""
+    database = _bind_database_to_test_url()  # the fixture has just built the schema
+    session = database.get_db()
+    live_sync = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+    control = SyncControlService()
+    try:
+        session.add(SyncRun(mode='full', trigger_type='queued', status='running', initiator='pytest',
+                            started_at=utcnow()))
+        session.commit()
+
+        assert control.acquire_lock(live_sync) is True
+        sync_worker.reap_orphans_if_no_sync_running(database, session, control, SyncJobService())
+        session.expire_all()
+        assert session.query(SyncRun).one().status == 'running', 'a live sync was declared dead'
+
+        control.release_lock(live_sync)
+        sync_worker.reap_orphans_if_no_sync_running(database, session, control, SyncJobService())
+        session.expire_all()
+        assert session.query(SyncRun).one().status == 'abandoned', 'an orphaned run was left running'
+    finally:
+        live_sync.close()
+        session.close()
+        database.engine.dispose()
+
+
 def test_worker_processes_queued_job(pg_session_factory, monkeypatch):
     service = SyncJobService()
     session = pg_session_factory()

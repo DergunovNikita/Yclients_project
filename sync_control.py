@@ -74,23 +74,6 @@ class SyncControlService:
         finally:
             lock_conn.close()
 
-    @contextmanager
-    def probe_idle_lock(self, engine):
-        """Yield True while holding the sync lock, i.e. when no sync is running anywhere.
-
-        A run that holds the lock is alive; one that does not is orphaned. Only code that got
-        True here may abandon 'running' rows. The lock gets its own AUTOCOMMIT connection for
-        the same reason run_sync_job's does (it is session-level), and is held only for the body.
-        """
-        with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as lock_conn:
-            if not self.acquire_lock(lock_conn):
-                yield False
-                return
-            try:
-                yield True
-            finally:
-                self.release_lock(lock_conn)
-
     def cleanup_stale_runs(self, db) -> int:
         """Mark every 'running' run abandoned. Call only while holding the sync lock."""
         stale = db.query(SyncRun).filter(SyncRun.status == 'running').all()

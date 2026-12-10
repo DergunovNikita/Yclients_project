@@ -1009,6 +1009,7 @@ def _lock_service(calls, *, acquired=True, acquire_error=None, release_error=Non
         return acquired
 
     def release(db):
+        assert not db.closed, 'the lock was released on a connection that was already closed'
         calls.append(('release', db))
         if release_error:
             raise release_error
@@ -1265,70 +1266,6 @@ def test_cleanup_stale_runs_abandons_only_running_rows_and_counts_them():
         assert abandoned == 1
         statuses = sorted(run.status for run in session.query(SyncRun).all())
         assert statuses == ['abandoned', 'success']
-
-
-def test_probe_idle_lock_releases_only_a_lock_it_took():
-    class Conn:
-        closed = False
-
-        def execution_options(self, **_kwargs):
-            return self
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            self.closed = True
-
-    class Engine:
-        def __init__(self):
-            self.conn = Conn()
-
-        def connect(self):
-            return self.conn
-
-    calls = []
-
-    def probe(lock_free):
-        service = SyncControlService()
-        service.acquire_lock = lambda db: lock_free
-        service.release_lock = lambda db: calls.append('release')
-        engine = Engine()
-        with service.probe_idle_lock(engine) as acquired:
-            calls.append(('inside', acquired))
-        assert engine.conn.closed
-
-    probe(True)
-    probe(False)
-
-    assert calls == [('inside', True), 'release', ('inside', False)]
-
-
-def test_probe_idle_lock_releases_when_the_body_raises():
-    class Conn:
-        def execution_options(self, **_kwargs):
-            return self
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    class Engine:
-        def connect(self):
-            return Conn()
-
-    released = []
-    service = SyncControlService()
-    service.acquire_lock = lambda db: True
-    service.release_lock = lambda db: released.append(True)
-
-    with pytest.raises(RuntimeError):
-        with service.probe_idle_lock(Engine()):
-            raise RuntimeError('boom')
-
-    assert released == [True]
 
 
 def test_has_running_job_sees_only_running_status():
