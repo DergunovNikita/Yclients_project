@@ -28,11 +28,9 @@ if (import.meta.env?.VITE_PUBLIC_REGISTRATION === 'true') {
   document.getElementById('register-link').hidden = false;
 }
 
-const DEMO_ORIGIN = import.meta.env?.VITE_DEMO_ORIGIN;
-const DEMO_AUTOLOGIN = import.meta.env?.VITE_DEMO_AUTOLOGIN;
 const demoBtn = document.getElementById('demo-login');
 
-async function runDemoLogin() {
+demoBtn?.addEventListener('click', async () => {
   clearAlert(errorEl);
   try {
     await withBusyButton(demoBtn, async () => {
@@ -44,23 +42,7 @@ async function runDemoLogin() {
   } catch (error) {
     showError(errorEl, error.message);
   }
-}
-
-// On the production site VITE_DEMO_ORIGIN points at the dedicated demo instance,
-// so the button sends the visitor there (that build auto-logs in via
-// VITE_DEMO_AUTOLOGIN). On the demo instance itself VITE_DEMO_ORIGIN is unset, so
-// the button performs the passwordless login same-origin.
-demoBtn?.addEventListener('click', () => {
-  if (DEMO_ORIGIN) {
-    window.location.href = DEMO_ORIGIN;
-    return;
-  }
-  runDemoLogin();
 });
-
-if (DEMO_AUTOLOGIN && !DEMO_ORIGIN) {
-  runDemoLogin();
-}
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();

@@ -279,6 +279,13 @@
 - Модель: email+пароль → JWT в httpOnly-cookie + refresh-токен с ротацией + CSRF (double-submit); роли и скоуп по филиалам
 - Дополнительно: глобальный `X-API-Key` (full-access) и `X-Sync-Token` для `/sync/*`
 - Публичная регистрация — через `AUTH_PUBLIC_REGISTRATION_ENABLED` (в prod выключена); ссылка на неё на странице входа скрыта, пока сборка фронта не получит `VITE_PUBLIC_REGISTRATION=true`
+- **Дашборд без входа в dev-сборке — `VITE_API_KEY`** (решение владельца 09.12.2026: режим оставлен). Это ключ API `X-API-Key` на фронте для `npm run dev` на
+  `127.0.0.1:5173`; бэкенду нужны тот же ключ в `API_KEY` (`.env`) и `AUTH_REQUIRE_LOGIN=false`. `web/src/dashboardApi.js` читает его только при
+  `import.meta.env.DEV` (`apiKey`; в боевой сборке всегда пусто, значение в бандл не попадает) и подставляет заголовок в каждый запрос. Пока `apiKey` непуст,
+  `startSession` (`main.js`) не запрашивает пользователя и не шлёт на вход: `currentUser` остаётся `null`, а доступ решает параметр `hasApiKey` у
+  «читателей доступа» — `viewAccess.js` (`hasSettingsAdminAccess`), `manualFactAccess.js`, `yandexPayAccess.js`, `branchPaymentsAccess.js`, `kpiGroups.js`
+  (`canEditKpiGroups`): «пользователя нет, но есть ключ» даёт всё, как `full_access` на сервере. Боевая сборка в эту ветку попасть не может; новый
+  читатель доступа обязан принимать `hasApiKey` и в тестах держать эту ветку (так сделаны все пять).
 - Конкретные значения токенов/ключей/cookie-доменов — только через `.env`; prod-настройки и операционный доступ держать в приватных доках
 - Не документировать в публичном репозитории реальные токены, публичные хосты, правила роутинга и обход аутентификации
 - **Адрес клиента — одна функция**: `client_ip(request)` (`auth_sessions.py`) кормит и лимитер входа, и `ip_hash` сессии. `X-Forwarded-For` ему

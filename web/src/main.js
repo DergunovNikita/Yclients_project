@@ -216,7 +216,6 @@ Chart.register(
 document.documentElement.lang = getLocale();
 applyTranslations();
 
-const DEMO_AUTOLOGIN = import.meta.env?.VITE_DEMO_AUTOLOGIN;
 let currentUser = null;
 
 const els = {
@@ -3234,37 +3233,12 @@ async function setupPlatformTenantSelector() {
   return true;
 }
 
-async function startDemoSession() {
-  setSelectedPortalAccountId('');
-  await authFetch('/auth/demo-login', { method: 'POST' });
-  setSelectedPortalAccountId('');
-}
-
-async function loadStartupUser() {
-  let me = null;
-  try {
-    me = await loadCurrentUserQuietly();
-  } catch (error) {
-    if (!DEMO_AUTOLOGIN) {
-      throw error;
-    }
-    await startDemoSession();
-    return loadCurrentUserQuietly();
-  }
-
-  if (DEMO_AUTOLOGIN && me?.data?.is_demo !== true) {
-    await startDemoSession();
-    return loadCurrentUserQuietly();
-  }
-  return me;
-}
-
 async function startSession() {
   clearError();
   if (!apiKey) {
     let me;
     try {
-      me = await acquireStartupSession(loadStartupUser);
+      me = await acquireStartupSession(loadCurrentUserQuietly);
     } catch (error) {
       if (requiresLogin(error)) {
         redirectToLogin();
