@@ -4,6 +4,7 @@ import os
 import random
 import subprocess
 import tarfile
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -76,8 +77,10 @@ def tool_path(tmp_path):
 @pytest.fixture
 def publish(web_root, tool_path):
     def run(release, archive=None):
+        # umask 077: the login umask of a hardened VM, which the script must not inherit.
         return subprocess.run(
-            ['bash', str(SCRIPT), str(web_root), release, str(web_root.parent)],
+            ['bash', '-c', 'umask 077; exec bash "$@"', 'ci',
+             str(SCRIPT), str(web_root), release, str(web_root.parent)],
             input=build_archive() if archive is None else archive,
             capture_output=True,
             env={'PATH': tool_path},
@@ -134,7 +137,7 @@ def test_current_moves_to_the_new_release_and_the_old_one_stays_for_a_rollback(w
     result = publish(new)
 
     assert result.returncode == 0, result.stderr
-    assert (web_root / 'current').is_symlink()
+    assert os.readlink(web_root / 'current') == f'releases/{new}'
     assert live_release(web_root) == new
     assert not (web_root / 'current.new').exists()
     assert (web_root / 'releases' / old / 'index.html').read_text() == f'old {old}'
@@ -142,6 +145,7 @@ def test_current_moves_to_the_new_release_and_the_old_one_stays_for_a_rollback(w
 
 def truncated_build():
     """The entry page unpacks, then the stream ends: what a dropped connection leaves behind."""
+    # Random bytes do not compress, so cutting the stream in half lands inside the second file.
     archive = build_archive({'index.html': '<html>cut</html>', 'assets/app.js': random.Random(0).randbytes(300_000)})
     return archive[: len(archive) // 2]
 
@@ -151,15 +155,15 @@ def truncated_build():
     [b'this is not a tarball', truncated_build(), build_archive({'assets/app.js': 'no entry page'})],
     ids=['unpack fails', 'stream cut off', 'no index.html'],
 )
-def test_a_broken_build_leaves_the_live_release_alone(web_root, publish, archive):
-    old, new = release_name(1), release_name(2)
-    make_site(web_root, [old], current=old)
+def test_a_broken_build_leaves_the_live_release_alone_and_rotates_nothing(web_root, publish, archive):
+    names = [release_name(n) for n in range(1, KEEP + 3)]
+    make_site(web_root, names, current=names[-1])
 
-    result = publish(new, archive)
+    result = publish(release_name(KEEP + 3), archive)
 
     assert result.returncode != 0
-    assert live_release(web_root) == old
-    assert releases(web_root) == [old]
+    assert live_release(web_root) == names[-1]
+    assert releases(web_root) == names
 
 
 def test_a_switch_left_half_done_by_a_crashed_run_does_not_block_the_next_one(web_root, publish):
@@ -195,11 +199,13 @@ def test_release_files_are_readable_by_nginx_whatever_modes_the_build_came_with(
     assert result.returncode == 0, result.stderr
     assert (web_root / 'current' / 'index.html').stat().st_mode & 0o044 == 0o044
     assert (web_root / 'current' / 'assets').stat().st_mode & 0o055 == 0o055
+    assert (web_root / 'releases').stat().st_mode & 0o055 == 0o055
 
 
 def test_a_vm_without_a_web_root_is_skipped_with_a_notice_and_the_sender_is_not_cut_off(web_root, tool_path):
     """CI pipes a tar into the script; a script that exits without reading it fails the sender's side of the pipe."""
     result = subprocess.run(
+        # 3 MB: far more than a pipe holds, so a script that stops reading is noticed by the writer.
         ['bash', '-c', 'set -o pipefail; head -c 3000000 /dev/zero | bash "$@"', 'ci', str(SCRIPT),
          str(web_root), release_name(1), str(web_root.parent)],
         capture_output=True,
@@ -211,6 +217,54 @@ def test_a_vm_without_a_web_root_is_skipped_with_a_notice_and_the_sender_is_not_
     assert not web_root.exists()
 
 
-def test_the_workflow_publishes_through_the_script():
-    assert SCRIPT.is_file()
-    assert 'deploy/vm/publish-frontend.sh' in WORKFLOW.read_text()
+def run_publish_step(tmp_path, tool_path, web_root, project_dir):
+    """The workflow's own `run:` block, with ssh replaced by a local `sh -c` the way sshd runs the remote command."""
+    step = WORKFLOW.read_text().split('- name: Publish frontend release on VM', 1)[1]
+    run_block = textwrap.dedent(step.split('run: |\n', 1)[1].split('\n      - name:', 1)[0])
+    stubs = tmp_path / 'stubs'
+    stubs.mkdir()
+    ssh = stubs / 'ssh'
+    ssh.write_text(
+        '#!/bin/sh\n'
+        'while [ "$1" = -o ] || [ "$1" = -i ] || [ "$1" = -p ]; do shift 2; done\n'
+        'shift\n'
+        'exec sh -c "$1"\n'
+    )
+    ssh.chmod(0o755)
+    build = tmp_path / 'work' / 'web-dist'
+    build.mkdir(parents=True)
+    (build / 'index.html').write_text('<html>from CI</html>')
+    return subprocess.run(
+        ['bash', '-c', run_block],
+        cwd=tmp_path / 'work',
+        capture_output=True,
+        env={
+            'PATH': f'{stubs}:{tool_path}',
+            'VM_SSH_PORT': '22',
+            'VM_USER': 'deploy',
+            'VM_HOST': 'vm.invalid',
+            'VM_PROJECT_DIR': str(project_dir),
+            'VM_WEB_ROOT': str(web_root),
+            'GITHUB_SHA': '0123456789abcdef0123456789abcdef01234567',
+        },
+    )
+
+
+def test_the_workflow_step_hands_the_script_its_arguments_and_the_build(tmp_path, tool_path, web_root):
+    web_root.mkdir()
+
+    result = run_publish_step(tmp_path, tool_path, web_root, project_dir=ROOT)
+
+    assert result.returncode == 0, result.stderr
+    assert live_release(web_root).endswith('-01234567')
+    assert (web_root / 'current' / 'index.html').read_text() == '<html>from CI</html>'
+
+
+def test_a_vm_checkout_without_the_script_fails_the_step_loudly(tmp_path, tool_path, web_root):
+    web_root.mkdir()
+
+    result = run_publish_step(tmp_path, tool_path, web_root, project_dir=tmp_path / 'no-checkout')
+
+    assert result.returncode != 0
+    assert b'::error::' in result.stdout
+    assert not (web_root / 'releases').exists()
