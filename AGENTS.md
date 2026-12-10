@@ -300,13 +300,17 @@ cd web && npm run dev
   навсегда; JIT на планах со стоимостью в миллионах тратит на LLVM больше времени, чем на выполнение. Не убирать без перемера 6-го подряд
   запроса (8 прогонов, не 1). Пулы под `max_connections=100`: API 15 + 15 overflow (`pool_timeout=10`), воркер до ~30, ad hoc 10; один
   uvicorn-процесс, пул API — потолок приложения; новый долгоживущий движок или `--workers` требуют пересчёта.
-- **Advisory lock синка живёт на отдельном соединении `lock_conn`** (`run_sync_job`, `AUTOCOMMIT`): сессионный замок привязан к физическому
-  соединению, а ORM-сессия возвращает его в пул на каждом `commit()` — unlock ушёл бы на другое соединение, замок застрял бы, и каждый
-  следующий прогон отвечал бы `already_running`. Любой выход из `run_sync_job` закрывает `lock_conn` и `control_db`; замок снимается раньше
-  уведомлений.
+- **Advisory lock синка берётся только через `SyncControlService.held_lock(engine)`** (контекстный менеджер; отдаёт `acquired: bool`; им
+  пользуются `run_sync_job`, холостой проход воркера и `scripts/backfill_staff_schedules.py` — руками `acquire_lock` / `release_lock` не
+  вызывать). Замок живёт на отдельном `AUTOCOMMIT`-соединении `lock_conn`: сессионный замок привязан к физическому соединению, а ORM-сессия
+  возвращает его в пул на каждом `commit()` — unlock ушёл бы на другое соединение, замок застрял бы, и каждый следующий прогон отвечал бы
+  `already_running`. Снятие замка (только если он взят) и `lock_conn.close()` стоят в `finally` менеджера, при любом выходе из тела и даже
+  если сам `release_lock` бросил; `run_sync_job` закрывает `control_db` отдельным `finally` вокруг блока, а уведомление идёт после выхода
+  из `with`, то есть уже после снятия замка. Новый выход из `run_sync_job` обязан остаться внутри `with`; всё, что может зависнуть или
+  упасть (Telegram, сборка сообщения), — после него.
 - **Worker queue**: polling sync_jobs таблицы, без Celery/Redis
 - **Advisory locks**: предотвращение параллельных sync. Брошенные `running`-строки (`sync_runs`, `sync_jobs`) закрывает холостой
-  проход воркера, и только пока лок свободен (`SyncControlService.probe_idle_lock`): живой sync, в том числе многочасовой
+  проход воркера, и только пока лок свободен (`SyncControlService.held_lock`): живой sync, в том числе многочасовой
   `full`, держит лок, поэтому по возрасту такие строки не рвутся. Один `Database` на воркер переиспользуется в `run_sync_job`.
 - **Ключи `system.sync_state`** — только то, что читает код: контрольные точки (`transactions_last_success_date:company:<id>`,
   `historical_source_coverage_v1:company:<id>`; ключи `transactional_state_key` / `historical_coverage_state_key` и имена
