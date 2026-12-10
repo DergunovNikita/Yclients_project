@@ -2,15 +2,11 @@ name: Tests on PostgreSQL
 
 # The whole suite on PostgreSQL 16 instead of in-memory SQLite (see "Testing" in AGENTS.md). It does not gate a PR or
 # a deploy: the regular `Test` job in deploy-vm.yml stays the gate. `schedule` runs only from the default branch.
+# Foreign keys stay off here (see TEST_ASYNC_PG_FK in AGENTS.md); the Checkov step fails a `workflow_dispatch` with inputs.
 on:
   schedule:
     - cron: '23 1 * * *'
   workflow_dispatch:
-    inputs:
-      foreign_keys:
-        description: Enforce foreign keys (most tests still insert rows production would reject)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -27,7 +23,6 @@ jobs:
       # Both drop the `public` and `system` schemas, so this is a throwaway service container (the name must end in `_test`).
       TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/yclients_ci_test
       TEST_ASYNC_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/yclients_ci_test
-      TEST_ASYNC_PG_FK: ${{ inputs.foreign_keys && '1' || '' }}
     services:
       postgres:
         image: postgres:16
