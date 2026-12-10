@@ -931,6 +931,8 @@ def test_run_sync_job_releases_the_lock_before_it_notifies(monkeypatch, tmp_path
     (message,) = built
     assert message['status'] == result['status']
     assert message['error_message'] == ('sync broke' if sync_raises else None)
+    assert (message['mode'], message['trigger_type'], message['warning_count']) == ('incremental', 'manual', 0)
+    assert message['log_path'] == result['log_path']
 
 
 def test_run_sync_job_with_broken_bookkeeping_still_releases_closes_and_alerts(monkeypatch, tmp_path):
