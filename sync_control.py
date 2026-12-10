@@ -55,6 +55,26 @@ class SyncControlService:
             print(f'⚠ pg_advisory_unlock({SYNC_LOCK_ID}) returned false — lock was not held on this connection')
 
     @contextmanager
+    def held_lock(self, engine):
+        """Yield True while holding the sync lock, False when another process holds it.
+
+        The lock is session-level, so it lives on a connection of its own: an ORM session returns its connection
+        to the pool on every commit(), the unlock would land elsewhere and the lock would stay held ('already_running'
+        on every later run). However the body ends, the lock is released (only when it was taken) and the
+        connection closed; close() runs even if acquire or release raises.
+        """
+        lock_conn = engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+        try:
+            acquired = self.acquire_lock(lock_conn)
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    self.release_lock(lock_conn)
+        finally:
+            lock_conn.close()
+
+    @contextmanager
     def probe_idle_lock(self, engine):
         """Yield True while holding the sync lock, i.e. when no sync is running anywhere.
 
