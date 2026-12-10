@@ -52,3 +52,6 @@
 **Делать вариант 1 (структурный тест) сейчас, 2–3 — не делать, пока нет вопросов к ключу API.** Вариант 1 стоит полдня, закрывает единственный реальный путь («забыл флаг в новом вызове») и ничего не меняет в поведении.
 Тест: все вызовы `fetch_branches`, `fetch_staff`, `save_plan_settings`, `fetch_plan_fact`, `save_manual_facts`, `save_yandex_pay*`, `_resolve_allowed_company_ids` и т. д. (список — функции с параметром `force_allowed`, строится тем же
 AST-обходом) в `dashboard_routes.py`/`reports_*`/`payment_methods.py`/`yandex_pay_daily.py` передают `force_allowed`. Если ключ API на проде не используется — отдельно закрыть его путь (вариант 3).
+
+## Решение владельца (2026-12-09)
+Вариант 1 сделан: `tests/test_force_allowed_contract.py` и абзац в AGENTS.md; ветка `claude/s2-12-force-allowed-test-69dc1a` (ревью 7,5 → 8,5), в `main` не влита. Варианты 2–3 не делались.
