@@ -1,0 +1,55 @@
+name: Tests on PostgreSQL
+
+# The whole suite on PostgreSQL 16 instead of in-memory SQLite (see "Testing" in AGENTS.md). It does not gate a PR or
+# a deploy: the regular `Test` job in deploy-vm.yml stays the gate. `schedule` runs only from the default branch.
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+    inputs:
+      foreign_keys:
+        description: Enforce foreign keys (most tests still insert rows production would reject)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      APP_ENV: test
+      # Not a secret: long enough that PyJWT does not warn about the key on every token the tests sign.
+      AUTH_JWT_SECRET: ci-tests-only-jwt-key-not-used-anywhere-else
+      # Both drop the `public` and `system` schemas, so this is a throwaway service container (the name must end in `_test`).
+      TEST_DATABASE_URL: postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/yclients_ci_test
+      TEST_ASYNC_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/yclients_ci_test
+      TEST_ASYNC_PG_FK: ${{ inputs.foreign_keys && '1' || '' }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: yclients_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q

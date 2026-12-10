@@ -379,7 +379,18 @@ pytest tests/test_plan_fact_characterization.py tests/test_summary_characterizat
 # база обязана быть локальной, без query-параметров в URL и оканчиваться на `_test` — иначе тесты откажутся запускаться; в CI переменную задаёт сервис PostgreSQL
 TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
   pytest tests/test_postgres_integration.py
+
+# Весь набор на PostgreSQL (opt-in; основной движок тестов по-прежнему SQLite in-memory, без переменной ничего не меняется).
+# Фикстура `async_session` с этой переменной дропает схемы `public` и `system` — защита базы та же, что у TEST_DATABASE_URL.
+# Не параллельно с другим прогоном на той же базе; ~5–10 минут. Ночной и ручной прогон — `.github/workflows/tests-postgres.yml`.
+TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
+TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_test \
+  pytest tests/
 ```
+В этом режиме внешние ключи по умолчанию выключены (`session_replication_role=replica` на соединениях): тесты кладут `Company(group_id=1)` без
+`Group`, чего прод не примет; `TEST_ASYNC_PG_FK=1` включает их, как в проде (очередь слоя 3 — «по мере касания» — в
+`tech_debt/stage2/S2-13-tests-on-postgres.md`). Явные `id` в тестах PostgreSQL-последовательность не видит: после каждого flush её выравнивает
+`realign_sequences` (`tests/conftest.py`); отсутствие таблицы схемы `system` через `DROP TABLE portal_branches` не подделать (`search_path` её не знает) — подменяйте функцию.
 
 ## Security
 Раздел «API Authentication» (сессии, `X-Proxy-Secret`, refresh-cookie) лежит в `docs/roles-and-access.md`, «Фронтенд на VM: nginx, same-origin» — в `docs/sync-and-infra.md`.
