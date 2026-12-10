@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy.engine import make_url
 
 import test_postgres_integration
-from conftest import assert_safe_test_database
+from conftest import ASYNC_DATABASE_URL_VARIABLE, assert_safe_test_database, async_postgres_url, postgres_engine
 
 
 @pytest.mark.parametrize(
@@ -12,6 +12,7 @@ from conftest import assert_safe_test_database
         'postgresql+psycopg2://postgres@127.0.0.1:5433/yclients_pg_test',
         'postgresql+psycopg2://postgres:pw@localhost/x_test',
         'postgresql+psycopg2://postgres@[::1]:5432/ci_test',
+        'postgresql+asyncpg://postgres@127.0.0.1:5433/yclients_pg_test',
     ],
 )
 def test_a_local_database_ending_in_test_is_allowed(url):
@@ -50,3 +51,37 @@ def test_the_postgres_tests_cannot_get_a_url_that_skips_the_check(monkeypatch, b
 
     with pytest.raises(RuntimeError):
         getattr(test_postgres_integration, bind)()
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'postgresql+asyncpg://postgres@127.0.0.1:5433/yclients_db',
+        'postgresql+asyncpg://postgres@db.example/yclients_pg_test',
+        'postgresql+asyncpg://postgres@127.0.0.1:5433/x_test?host=db.example',
+        'postgresql+asyncpg://postgres@127.0.0.1:5433/x_test?dbname=yclients_db',
+        'postgresql+asyncpg://postgres@/x_test?host=/tmp',
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_async_session_database_is_checked_before_a_schema_is_dropped(url):
+    with pytest.raises(RuntimeError):
+        await postgres_engine(url)
+
+
+@pytest.mark.asyncio
+async def test_the_async_session_refuses_the_application_database_whatever_its_name(monkeypatch):
+    monkeypatch.setattr('config.DB_NAME', 'main_test')
+
+    with pytest.raises(RuntimeError):
+        await postgres_engine('postgresql+asyncpg://postgres@127.0.0.1:5433/main_test')
+
+
+@pytest.mark.parametrize('value', [None, ''])
+def test_without_the_variable_the_async_session_stays_off_postgres(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv(ASYNC_DATABASE_URL_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(ASYNC_DATABASE_URL_VARIABLE, value)
+
+    assert async_postgres_url() is None
