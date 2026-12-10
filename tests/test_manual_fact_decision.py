@@ -28,6 +28,8 @@ def _stored(*values, key=KEY):
         pytest.param(5, 3, _stored(3), {KEY: (5, 3)}, id='edit_over_current_value'),
         pytest.param(None, 3, _stored(3), {KEY: (None, 3)}, id='clear_with_previous'),
         pytest.param(None, None, {}, {}, id='untouched_empty_row'),
+        # A null with no `previous_value` is an untouched empty cell, whatever is stored: clearing needs the field.
+        pytest.param(None, None, _stored(3), {}, id='null_without_previous_is_untouched_over_a_stored_value'),
         pytest.param(4, None, {}, {KEY: (4, None)}, id='fill_of_an_empty_cell'),
         pytest.param(4, None, _stored(3), ManualFactConflict, id='shown_empty_but_someone_filled_it'),
         pytest.param(5, 5, _stored(2.4, 2.6), {}, id='legacy_fraction_rounds_to_the_shown_sum'),
@@ -84,9 +86,7 @@ def test_rows_are_keyed_by_branch_and_staff_with_value_and_previous_value():
 
     # A row without the field reads as an explicit null: the editor showed an empty cell.
     assert rows == {(1, 10): (3, 1), (1, 11): (None, None), (2, 10): (4, None)}
-    assert parse_manual_items([_item(value=1)], None, None, 'reviews_qty') == (
-        parse_manual_items([_item(value=1, previous_value=None)], None, None, 'reviews_qty')
-    )
+    assert parse_manual_items([_item(value=1)], None, None, 'reviews_qty') == {(1, 10): (1, None)}
 
 
 def test_no_rows_parse_to_nothing():
