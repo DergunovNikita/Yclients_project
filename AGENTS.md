@@ -390,7 +390,7 @@ TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_t
 В этом режиме внешние ключи по умолчанию выключены (`session_replication_role=replica` на соединениях): тесты кладут `Company(group_id=1)` без
 `Group`, чего прод не примет; `TEST_ASYNC_PG_FK=1` включает их, как в проде (очередь слоя 3 — «по мере касания» — в
 `tech_debt/stage2/S2-13-tests-on-postgres.md`). Явные `id` в тестах PostgreSQL-последовательность не видит: после каждого flush её выравнивает
-`realign_sequences` (`tests/conftest.py`); отсутствие таблицы схемы `system` через `DROP TABLE portal_branches` не подделать (`search_path` её не знает) — подменяйте функцию.
+`realign_sequences` (`tests/conftest.py`); таблицу схемы `system` тест, который подделывает её отсутствие, дропает с указанием схемы (`DROP TABLE system.portal_branches`): без неё PostgreSQL таблицу не находит (`search_path`).
 
 ## Security
 Раздел «API Authentication» (сессии, `X-Proxy-Secret`, refresh-cookie) лежит в `docs/roles-and-access.md`, «Фронтенд на VM: nginx, same-origin» — в `docs/sync-and-infra.md`.
