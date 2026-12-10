@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from clock import utcnow
 import api
@@ -161,18 +161,21 @@ async def test_dashboard_branch_scope_applies_to_plan_settings_write(async_sessi
     assert forbidden_staff_input is None
 
 
+async def failing_branch_lookup(db):
+    raise RuntimeError('the portal_branches lookup failed')
+
+
 @pytest.mark.asyncio
-async def test_plan_settings_save_rejects_foreign_company_when_branch_company_ids_raises(async_session):
+async def test_plan_settings_save_rejects_foreign_company_when_branch_company_ids_raises(async_session, monkeypatch):
     """A full-access caller (no auth headers here) with no explicit scope falls back to
-    `branch_company_ids(db)` to learn which companies are configured portal branches. Drop
-    that table to make the lookup fail. The failure must propagate instead of being read as
-    "no restriction", or a company with no portal branch at all would silently accept this write.
+    `branch_company_ids(db)` to learn which companies are configured portal branches. Make
+    that lookup fail. The failure must propagate instead of being read as "no restriction",
+    or a company with no portal branch at all would silently accept this write.
     """
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='Foreign', group_id=1))
     await async_session.commit()
-    await async_session.execute(text('DROP TABLE portal_branches'))
-    await async_session.commit()
+    monkeypatch.setattr(branches, 'branch_company_ids', failing_branch_lookup)
 
     override_db = session_override(async_session)
 
@@ -195,7 +198,7 @@ async def test_plan_settings_save_rejects_foreign_company_when_branch_company_id
 
 
 @pytest.mark.asyncio
-async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids_raises(async_session):
+async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids_raises(async_session, monkeypatch):
     """Same fallback and the same forced failure as the plan/settings sibling test above, but
     through `_write_manual_facts`, the shared write path behind both the reviews and the extra
     OPZ editors.
@@ -204,8 +207,7 @@ async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids
     async_session.add(Company(id=1, title='Foreign', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
-    await async_session.execute(text('DROP TABLE portal_branches'))
-    await async_session.commit()
+    monkeypatch.setattr(branches, 'branch_company_ids', failing_branch_lookup)
 
     override_db = session_override(async_session)
 

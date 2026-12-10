@@ -21,7 +21,7 @@ import portal_staff_sync
 import yclients_credentials
 from api import app
 from auth_service import DUMMY_PASSWORD_HASH, verify_password
-from conftest import issue_access_token, session_override
+from conftest import REALIGN_SEQUENCES_MARKER, issue_access_token, session_override
 from helpers import cached_password_hash
 from data_sources import YClientsDataSourceAdapter, companies_claimed_elsewhere
 from models import (
@@ -90,7 +90,9 @@ def count_statements(session):
     statements: list[str] = []
 
     def record(conn, cursor, statement, *_):
-        statements.append(statement)
+        # The PostgreSQL mode of `async_session` realigns id sequences after each flush; that is not the code's SQL.
+        if REALIGN_SEQUENCES_MARKER not in statement:
+            statements.append(statement)
 
     engine = session.bind.sync_engine
     event.listen(engine, 'before_cursor_execute', record)
