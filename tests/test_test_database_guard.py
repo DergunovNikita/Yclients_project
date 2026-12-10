@@ -2,6 +2,7 @@
 import pytest
 from sqlalchemy.engine import make_url
 
+import conftest
 import test_postgres_integration
 from conftest import ASYNC_DATABASE_URL_VARIABLE, assert_safe_test_database, async_postgres_url, postgres_engine
 
@@ -53,6 +54,15 @@ def test_the_postgres_tests_cannot_get_a_url_that_skips_the_check(monkeypatch, b
         getattr(test_postgres_integration, bind)()
 
 
+@pytest.fixture
+def never_connect(monkeypatch):
+    """If the guard let a URL through, `postgres_engine` would go on to drop schemas there: fail before that."""
+    def refuse(*args, **kwargs):
+        raise AssertionError('a refused database URL must not be connected to')
+
+    monkeypatch.setattr(conftest, 'create_async_engine', refuse)
+
+
 @pytest.mark.parametrize(
     'url',
     [
@@ -64,13 +74,13 @@ def test_the_postgres_tests_cannot_get_a_url_that_skips_the_check(monkeypatch, b
     ],
 )
 @pytest.mark.asyncio
-async def test_the_async_session_database_is_checked_before_a_schema_is_dropped(url):
+async def test_the_async_session_database_is_checked_before_a_schema_is_dropped(never_connect, url):
     with pytest.raises(RuntimeError):
         await postgres_engine(url)
 
 
 @pytest.mark.asyncio
-async def test_the_async_session_refuses_the_application_database_whatever_its_name(monkeypatch):
+async def test_the_async_session_refuses_the_application_database_whatever_its_name(never_connect, monkeypatch):
     monkeypatch.setattr('config.DB_NAME', 'main_test')
 
     with pytest.raises(RuntimeError):
