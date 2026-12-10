@@ -536,17 +536,15 @@ def parse_manual_items(
     scoped_company_id: Optional[int],
     staff_id: Optional[StaffSelection],
     metric_code: str,
-) -> tuple[_ManualRows, set[tuple[int, int]]]:
+) -> _ManualRows:
     """Posted rows keyed by `(company_id, staff_id)` as `(value, previous_value)`.
 
-    The second result holds the keys of rows that carry no `previous_value` field at all
-    (an editor that predates it), which is not the same as an explicit null.
+    A row without `previous_value` is a row whose editor showed an empty cell.
 
     Raises:
         ValueError: a row without ids, outside the selected branch or staff, repeated, or with a bad number.
     """
     normalized_items: _ManualRows = {}
-    unversioned: set[tuple[int, int]] = set()
     for item in items:
         try:
             item_company_id = int(item.get('company_id'))
@@ -563,14 +561,11 @@ def parse_manual_items(
             parse_manual_value(item.get('value'), metric_code, item_staff_id),
             parse_manual_value(item.get('previous_value'), metric_code, item_staff_id),
         )
-        if 'previous_value' not in item:
-            unversioned.add((item_company_id, item_staff_id))
-    return normalized_items, unversioned
+    return normalized_items
 
 
 def select_changed_rows(
     normalized_items: _ManualRows,
-    unversioned: set[tuple[int, int]],
     stored: dict[tuple[int, int], list[ManualFactMetric]],
 ) -> _ManualRows:
     """The rows of a save that are real edits, as `(value, previous_value)`; the rest write nothing.
@@ -590,15 +585,8 @@ def select_changed_rows(
     changed_items: _ManualRows = {}
     for key, (value, previous) in normalized_items.items():
         if value == previous:
-            # An editor that predates `previous_value` clears a cell with null, which here would
-            # read as "untouched" and drop the clear without a word.
-            if key in unversioned and _stored_manual_value(stored, key) is not None:
-                raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
             continue
         current = _stored_manual_value(stored, key)
-        # The same client posts the rows it did not touch with their stored value; that is no edit.
-        if key in unversioned and value == current:
-            continue
         if current != previous:
             raise ManualFactConflict(MANUAL_FACT_CONFLICT_DETAIL)
         changed_items[key] = (value, previous)
@@ -665,7 +653,7 @@ async def _write_manual_facts(
     """
     target = parse_manual_day(day)
     month_start, _ = month_window(target, target)
-    normalized_items, unversioned = parse_manual_items(
+    normalized_items = parse_manual_items(
         items, int(company_id) if company_id is not None else None, staff_id, metric_code
     )
     if not normalized_items:
@@ -713,7 +701,7 @@ async def _write_manual_facts(
                 f'staff {foreign_staff_id} in company {foreign_company_id} is not editable by this user'
             )
 
-    changed_items = select_changed_rows(normalized_items, unversioned, stored)
+    changed_items = select_changed_rows(normalized_items, stored)
     if not changed_items:
         return
 
