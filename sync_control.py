@@ -105,15 +105,12 @@ class SyncControlService:
 
         The log files of the deleted runs go too (best-effort, only inside SYNC_LOG_DIR).
 
-        Why that matters is NOT "most runs are referenced" — measured on a copy of production,
-        969 sync_runs, 778 of them stale, and exactly ONE referenced by a job (4 sync_jobs
-        exist in total, 3 of those with run_id already NULL). Most runs never went through the
-        queue at all. The reason is worse than volume: that single reference is enough to abort
-        the whole bulk DELETE on a foreign-key violation, and purge_old_runs_if_due commits the
-        throttle key BEFORE calling this, so the sweep would then back off a full interval and
-        fail the same way on every subsequent run — retention dead permanently, silently, with
-        the table growing behind it. Nulling first is what keeps one stray reference from
-        costing the whole sweep.
+        Few runs are referenced (most never went through the queue), but one is enough: a single
+        reference aborts the whole bulk DELETE on a foreign-key violation, and
+        purge_old_runs_if_due commits the throttle key BEFORE calling this, so the sweep would
+        then back off a full interval and fail the same way on every subsequent run — retention
+        dead permanently, silently, with the table growing behind it. Nulling first is what
+        keeps one stray reference from costing the whole sweep.
         """
         if retention_days <= 0:
             return 0

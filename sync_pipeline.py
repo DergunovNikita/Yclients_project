@@ -460,9 +460,8 @@ def purge_source_window(db, model, company_id: int, start_date: str, end_date: s
     """Drop one source's rows for a company inside the full-refresh window.
 
     Must be called from inside the transaction that reloads the same source. Deleting
-    in a transaction of its own is what emptied the financial tables: the delete was
-    committed, the reload then aborted on an id overflow, and the branch was left with
-    no data at all.
+    in a transaction of its own would commit the delete before the reload: if the reload
+    then aborts, the branch is left with no data at all.
 
     Datetime bounds are used for date-only columns too; a date compares equal to the
     start of its day, so the window semantics are unchanged.
