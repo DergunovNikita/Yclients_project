@@ -13,7 +13,8 @@ What is read is the dependency chain and nothing else:
 - a role narrowing inside a route body (`_require_settings_admin`, `_require_visibility_admin`, `_require_owner` and the
   like) is not seen: `dashboard` and the onboarding routes read `any ...` here and are narrowed further in the code;
 - the wiring is pinned, not what a gate does once it runs: that `require_roles` refuses a role outside its set is for
-  the behavioural tests (`test_auth_admin_users.py` and the like);
+  the behavioural tests (`test_auth_admin_users.py` and the like), and which roles `require_sync_roles` lets through
+  (it takes no arguments, so there is nothing to read) is `test_sync_routes_access.py`;
 - the demo account's read-only rule is `test_demo_write_contract.py`, the report gates `test_report_access_contract.py`;
 - the access context (branch scope, money visibility) is not a gate at all.
 """
@@ -26,7 +27,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from fastapi.routing import APIRoute
 
 from api import app, require_api_key, require_sync_token
-from auth_deps import get_current_user, get_dashboard_access, require_roles
+from auth_deps import get_current_user, get_dashboard_access, require_roles, require_sync_roles
 from open_paths import OPEN_PATHS
 
 # What a request has to be, beyond the app-wide `require_api_key` that stands on every route.
@@ -34,7 +35,9 @@ OPEN = 'open'  # no authentication: the path is in OPEN_PATHS
 ANY_USER = 'any signed-in user'  # `get_current_user`: a session of a portal user of any role; an API key is refused
 DASHBOARD = 'any dashboard principal (the body may narrow it)'  # `get_dashboard_access`: any role or the API key
 ANY_PRINCIPAL = 'any authenticated principal'  # nothing per route: whatever passes `require_api_key`
-SYNC = f'{ANY_PRINCIPAL} + sync token'  # `require_sync_token`
+SYNC_TOKEN = ' + sync token'  # `require_sync_token`
+SYNC_USERS = ' (a user: credential admin only)'  # `require_sync_roles`; the API key passes as it is
+SYNC = ANY_PRINCIPAL + SYNC_USERS + SYNC_TOKEN
 
 
 def roles(*names: str) -> str:
@@ -187,7 +190,8 @@ def access_of(route: APIRoute) -> str:
     if route.path in OPEN_PATHS:
         # `require_api_key` waves the path through, so a check on it would be a login that can never succeed.
         principal = OPEN if principal == ANY_PRINCIPAL else f'open path, but {principal}'
-    return principal + (' + sync token' if require_sync_token in calls else '')
+    sync_users = SYNC_USERS if require_sync_roles in calls else ''
+    return principal + sync_users + (SYNC_TOKEN if require_sync_token in calls else '')
 
 
 def _contract_path(path: str) -> str:
@@ -365,11 +369,18 @@ def _case(name, endpoint, expected, *, path='/probe', app=(), include=(), router
         _case('a dashboard context', _a_dashboard_context, DASHBOARD),
         _case('a user and a dashboard context', _a_user_and_a_dashboard_context, ANY_USER),
         _case('nothing per route', _bare, ANY_PRINCIPAL),
-        _case('a sync token', _bare, SYNC, route=[Depends(require_sync_token)]),
+        _case('a sync token', _bare, ANY_PRINCIPAL + SYNC_TOKEN, route=[Depends(require_sync_token)]),
+        _case('a sync role gate', _bare, ANY_PRINCIPAL + SYNC_USERS, route=[Depends(require_sync_roles)]),
+        _case(
+            'a sync token with its role gate',
+            _bare,
+            SYNC,
+            route=[Depends(require_sync_token), Depends(require_sync_roles)],
+        ),
         _case(
             'a sync token beside roles',
             _bare,
-            roles('owner') + ' + sync token',
+            roles('owner') + SYNC_TOKEN,
             route=[Depends(require_sync_token), Depends(require_roles('owner'))],
         ),
         _case('an open path', _bare, OPEN, path='/health'),
