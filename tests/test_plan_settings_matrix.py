@@ -19,7 +19,6 @@ import dashboard_service
 import manual_fact_editor
 import plan_settings
 import staff_roles
-from conftest import async_postgres_url
 from plan_settings import save_plan_settings
 from kpi_helpers import kpi_group
 from models import (
@@ -287,6 +286,38 @@ def _one_staff_edited(at):
     )
 
 
+# Sheet rows filed under the other category than the saved one (10 is saved as a barber, 20 as an administrator), one
+# of a person the save will not be given at all, and one of the administrator filed under the other branch.
+SAVED_WITH_SHEET_ROWS_OF_ANOTHER_CATEGORY = _merge(
+    _saved_settings_and_inputs([BARBER_10, ADMIN_20]),
+    _tables(metrics=[
+        _metric(1, 10, 'administrator', 'extra_services_qty', 222, source=SHEET, at=SEEDED),
+        _metric(1, 20, 'barber', 'revenue', 900, source=SHEET, at=SEEDED),
+        _metric(1, 11, 'administrator', 'revenue', 333, source=SHEET, at=SEEDED),
+        _metric(2, 20, 'barber', 'revenue', 777, source=SHEET, at=SEEDED),
+    ]),
+)
+
+
+def _sheet_rows_follow_the_saved_category(at):
+    return _tables(
+        metrics=[
+            *_metrics(1, 10, 'barber', _barber_values(BARBER_10), at=at),
+            # The value stays, only the category is the saved one: the month never names two for one person.
+            _metric(1, 10, 'barber', 'extra_services_qty', 222, source=SHEET, at=SEEDED),
+            *_metrics(1, 20, 'administrator', _admin_values(ADMIN_20), at=at),
+            _metric(1, 20, 'administrator', 'revenue', 900, source=SHEET, at=SEEDED),
+            # Not in the request: nothing gives this person a category, the row is kept as it was.
+            _metric(1, 11, 'administrator', 'revenue', 333, source=SHEET, at=SEEDED),
+            # Another branch than the one the person's input is filed under: no reader counts it for him.
+            _metric(2, 20, 'barber', 'revenue', 777, source=SHEET, at=SEEDED),
+            *_metrics(1, None, None, _branch_values([_barber_values(BARBER_10)], reviews=5), at=at),
+        ],
+        inputs=[_input(staff, at) for staff in (BARBER_10, ADMIN_20)],
+        settings=[_setting(BRANCH_1, at), _setting(BRANCH_2, at)],
+    )
+
+
 SAVED_WITH_FIRED_STAFF = _merge(
     _saved_settings_and_inputs([BARBER_10, BARBER_11, ADMIN_20, BARBER_30, FIRED_12, MIRROR_13]),
     _tables(metrics=[
@@ -469,6 +500,10 @@ SCENARIOS = {
         seed=SHEET_ONLY_MONTH,
         steps=[Step(*SHEET_ONLY_PAYLOAD, _sheet_only_month_saved, [1], [[1, 11]])],
     ),
+    'a sheet row of another category than the saved one is kept with the saved category': Scenario(
+        seed=SAVED_WITH_SHEET_ROWS_OF_ANOTHER_CATEGORY,
+        steps=[Step([BRANCH_1, BRANCH_2], [BARBER_10, ADMIN_20], _sheet_rows_follow_the_saved_category, [], [])],
+    ),
     'a fired staff member with a plan is carried over, a portal account is not': Scenario(
         seed=SAVED_WITH_FIRED_STAFF,
         steps=[Step(*FULL_PAYLOAD, _fired_staff_carried_over, [], [])],
@@ -625,12 +660,6 @@ async def test_a_save_leaves_no_role_of_the_month_cached_from_before_it(async_se
     assert (await read_roles(async_session, START, END, [1]))[1][20] == [(START, END)]
 
 
-@pytest.mark.xfail(
-    async_postgres_url() is not None,
-    strict=True,
-    reason='S2-13: staff_roles.admin_staff_ids_by_company lets the last row of an unordered DISTINCT win when a '
-    'sheet row and a saved row disagree on the category; SQLite returns the saved row last, PostgreSQL the sheet row',
-)
 @pytest.mark.asyncio
 async def test_saving_a_plan_refreshes_the_roles_the_same_session_already_read(async_session, freeze_now):
     """Catches a save leaving behind an answer about who is an administrator that the session already read: each
