@@ -61,8 +61,9 @@ manual_fact_merge.py — перенос ручных фактов с зерка�
 sync.sh             — разовый прогон через `docker compose run --rm sync` (`./sync.sh <mode> <trigger> <initiator>`)
 seed_fake_data.py   — генератор синтетики; scripts/seed_demo.py — демо-стенд
 scripts/            — служебные: `set_reporting_window` (окно отчётности филиала, см. «Окно отчётности филиала»), `seed_demo`,
-                      `merge_mirror_manual_facts` (см. «admin и barber»), `backfill_staff_schedules`, `provision_staff_accounts` (как и
-                      `provision-accounts` API, требует доставляемой почты; в вывод идут только id и счётчики), `local-db-refresh.sh`, `check_schema_drift.py` (сверка моделей с мигрированной схемой), `preflight.sh`,
+                      `merge_mirror_manual_facts` (см. «admin и barber»), `backfill_staff_schedules`, `provision_staff_accounts`
+                      (как и `provision-accounts` API, требует доставляемой почты; в вывод идут только id и счётчики),
+                      `local-db-refresh.sh`, `check_schema_drift.py` (сверка моделей с мигрированной схемой), `preflight.sh`,
                       `security-check.sh`, `check.sh` (полный локальный прогон: ruff, pytest, `npm test`, сборка), `dev-env.sh` (окружение `.venv`), `nginx-allowlist.mjs` (`deploy/nginx/routes.mjs` →
                       `deploy/nginx/api-allowlist.conf`), `enqueue-sync.py` (задача через `/sync/trigger`), `sync-log-summary.py`
                       (сводка `sync_*.log`), `report_payload_snapshot.py` (золотой diff ответов отчётов до/после правки),
