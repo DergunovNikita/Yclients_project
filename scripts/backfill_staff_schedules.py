@@ -120,6 +120,11 @@ def main() -> int:
             failed = 0
             completed = 0
             for company in companies:
+                if company.external_id is None:
+                    print(f'[{company.id}] skipped: no YClients external_id')
+                    failed += 1
+                    continue
+
                 credential = forced or credential_by_company.get(int(company.id))
                 if credential is None:
                     print(f'[{company.id}] skipped: no active YClients credentials')
@@ -141,7 +146,7 @@ def main() -> int:
                     print(f'[{company.id}] skipped: start {start} is after end {args.end}')
                     continue
 
-                external_id = int(company.external_id or company.id)
+                external_id = int(company.external_id)
                 label = (company.title or '').strip() or str(company.id)
                 print(f'\n[{company.id}] {label}: {start} .. {args.end}')
                 company_ok = True
