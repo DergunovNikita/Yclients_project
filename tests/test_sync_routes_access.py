@@ -1,24 +1,27 @@
 """Who may call `/sync/*`: the sync token, and for a signed-in portal user a role that manages YClients credentials.
 
-The sync timers and `scripts/enqueue-sync.py` call with the API key and the token and no user: that has to keep working.
+`scripts/enqueue-sync.py` calls with the API key and the token and no user: that has to keep working.
 """
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
 
+from clock import utcnow
 import api
 import auth_deps
 from conftest import issue_access_token
 from helpers import cached_password_hash
 from models import PORTAL_ROLES, PortalUser, SyncJob
-from clock import utcnow
 
 SYNC_TOKEN = 'test-sync-token'
-API_KEY = 'timer-api-key'
+API_KEY = 'automation-api-key'
 
 # Literals on purpose: a role added to or dropped from the allowed set must be a decision made here.
 SYNC_ROLES = ('platform_admin', 'owner')
 REFUSED_ROLES = ('branch_admin', 'manager', 'admin', 'barber')
+# Ids of the users `auth_db` (owner 1, manager 2, branch admin 3) and `two_tenants` (platform admin 53) seed,
+# plus the two `sync_ready` adds.
+USER_IDS = {'platform_admin': 53, 'owner': 1, 'branch_admin': 3, 'manager': 2, 'admin': 4, 'barber': 5}
 ROUTES = [
     pytest.param('POST', '/sync/trigger', {'json': {'mode': 'incremental', 'global_sync': True}}, id='trigger'),
     pytest.param('GET', '/sync/status', {}, id='status'),
@@ -50,9 +53,6 @@ async def sync_ready(two_tenants, monkeypatch):
         ))
     await two_tenants.commit()
     return two_tenants
-
-
-USER_IDS = {'platform_admin': 53, 'owner': 1, 'branch_admin': 3, 'manager': 2, 'admin': 4, 'barber': 5}
 
 
 async def _as(db, role, token: str | None = SYNC_TOKEN) -> dict[str, str]:
@@ -109,7 +109,7 @@ async def test_the_platform_admin_queues_a_sync_for_the_tenant_they_name_and_rea
 async def test_the_api_key_with_the_token_and_no_user_still_passes(
     sync_ready, client, monkeypatch, method, path, kwargs
 ):
-    """The timers and `scripts/enqueue-sync.py` come this way: a role check that needs a user would stop every sync."""
+    """`scripts/enqueue-sync.py` comes this way: a role check that needs a user would stop it."""
     monkeypatch.setattr(auth_deps, 'API_KEY', API_KEY)
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
 

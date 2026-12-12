@@ -214,8 +214,9 @@ async def forbid_demo(request: Request) -> None:
 async def require_sync_roles(request: Request) -> None:
     """Let a signed-in portal user into `/sync/*` only in a role that manages YClients credentials.
 
-    Soft like `forbid_demo`, and for the same reason: the API key (the sync timers, `scripts/enqueue-sync.py`) carries
-    no user and keeps working, which the stricter `require_roles` would break. Runs after the sync token check.
+    Soft like `forbid_demo`, and for the same reason: the API key (`scripts/enqueue-sync.py` and other key-plus-token
+    automation) carries no user and keeps working, which the stricter `require_roles` would break. Runs after the
+    sync token check.
     """
     user = getattr(request.state, 'portal_user', None)
     if user is not None and user.role not in CREDENTIAL_ADMIN_ROLES:

@@ -277,11 +277,11 @@
 
 ### API Authentication
 - Модель: email+пароль → JWT в httpOnly-cookie + refresh-токен с ротацией + CSRF (double-submit); роли и скоуп по филиалам
-- Дополнительно: глобальный `X-API-Key` (full-access) — вместо сессии на любом маршруте.
+- Дополнительно: глобальный `X-API-Key` (full-access) — вместо сессии на маршрутах, которым не нужен пользователь (за `get_current_user` он отклоняется).
 - **`/sync/*` (`POST /sync/trigger`, `GET /sync/status`) требуют два условия сразу**: общий вход (сессия или ключ API) **и** токен синка
   `X-Sync-Token`; сессионному пользователю — ещё и роль из `CREDENTIAL_ADMIN_ROLES` (платформенный админ, владелец: синк идёт по кредам YClients,
   а ими управляют ровно эти роли), иначе 403 `Insufficient permissions`. Роль проверяет `require_sync_roles` (`auth_deps.py`) — мягкая зависимость,
-  как `forbid_demo`: ключ API и вызов без пользователя проходят (так ходят таймеры синка и `scripts/enqueue-sync.py`: ключ + токен, без пользователя),
+  как `forbid_demo`: ключ API и вызов без пользователя проходят (так ходит `scripts/enqueue-sync.py` и любая автоматика «ключ + токен»; таймеры systemd идут не по HTTP, а через `sync.sh`),
   поэтому `require_roles` здесь ставить нельзя — он отклонил бы ключ. Порядок ответов задан порядком `dependencies=[…]` маршрута: демо (403
   `Demo account is read-only`, только у `trigger`) → токен (401 `Invalid sync token`, для любой роли одинаково) → роль. Тенантный скоуп владельца и
   выбор тенанта платформенным админом (`X-Portal-Account-Id`) — прежние, в теле `trigger_sync`. SPA токен не шлёт, nginx пути `/sync/*` не
