@@ -35,6 +35,20 @@ GROUPS = '/dashboard/kpi-groups'
 SERVICES = '/dashboard/services'
 NOW = datetime(2026, 1, 1)
 
+# Midday UTC, so the branch's business day is the same date in Moscow.
+TODAY_MOMENT = datetime(2026, 6, 10, 12, 0)
+TODAY = TODAY_MOMENT.date()
+DAY = timedelta(days=1)
+# 01:30 on the 11th in Moscow: the business day has already turned while UTC is still on the 10th.
+PAST_MIDNIGHT_IN_MOSCOW = datetime(2026, 6, 10, 22, 30)
+
+
+async def _set_window(session, company_id, start, end):
+    branch = await session.get(Company, company_id)
+    branch.reporting_start_date, branch.reporting_end_date = start, end
+    await session.commit()
+    session.info.clear()
+
 
 @pytest.fixture(autouse=True)
 def login_required(monkeypatch):
@@ -185,28 +199,13 @@ async def test_the_unreviewed_count_ignores_filters_and_branches_that_left(clien
     assert all(row['company_id'] not in (3, 40) for row in everything['rows'])
 
 
-# Midday UTC, so the branch's business day is the same date in Moscow.
-TODAY_MOMENT = datetime(2026, 6, 10, 12, 0)
-TODAY = TODAY_MOMENT.date()
-DAY = timedelta(days=1)
-# 01:30 on the 11th in Moscow: the business day has already turned while UTC is still on the 10th.
-PAST_MIDNIGHT_IN_MOSCOW = datetime(2026, 6, 10, 22, 30)
-
-
-async def _set_window(session, company_id, start, end):
-    branch = await session.get(Company, company_id)
-    branch.reporting_start_date, branch.reporting_end_date = start, end
-    await session.commit()
-    session.info.clear()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize('now, start, end, listed', [
-    (TODAY_MOMENT, TODAY, None, True),  # the opening day is the first day the branch is ours
-    (TODAY_MOMENT, TODAY + DAY, None, False),  # not opened yet
-    (TODAY_MOMENT, None, TODAY, True),  # the window's last day is still ours
-    (TODAY_MOMENT, None, TODAY - DAY, False),  # left yesterday
-    (PAST_MIDNIGHT_IN_MOSCOW, None, TODAY, False),  # the branch's day, not UTC's, decides
+    pytest.param(TODAY_MOMENT, TODAY, None, True, id='opening day'),
+    pytest.param(TODAY_MOMENT, TODAY + DAY, None, False, id='not opened yet'),
+    pytest.param(TODAY_MOMENT, None, TODAY, True, id='last day'),
+    pytest.param(TODAY_MOMENT, None, TODAY - DAY, False, id='left yesterday'),
+    pytest.param(PAST_MIDNIGHT_IN_MOSCOW, None, TODAY, False, id='last day, turned in Moscow'),
 ])
 async def test_the_listing_shows_a_branch_on_every_day_of_its_window_and_only_then(
     client, seeded, freeze_now, now, start, end, listed
@@ -216,9 +215,11 @@ async def test_the_listing_shows_a_branch_on_every_day_of_its_window_and_only_th
     freeze_now(now)
     await _set_window(seeded, 2, start, end)
 
-    rows = _keys(await _listed(client, company_id=2))
+    data = await _listed(client)
 
-    assert bool(rows) is listed
+    assert ((2, 10) in _keys(data)) is listed
+    # Branch 2's unreviewed service counts toward the backlog only while the branch is listed.
+    assert data['unreviewed_count'] == (2 if listed else 1)
 
 
 @pytest.mark.asyncio
@@ -376,9 +377,9 @@ async def test_a_branch_that_left_or_is_not_the_callers_is_refused(client):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('now, end, allowed', [
-    (TODAY_MOMENT, TODAY, True),
-    (TODAY_MOMENT, TODAY - DAY, False),
-    (PAST_MIDNIGHT_IN_MOSCOW, TODAY, False),
+    pytest.param(TODAY_MOMENT, TODAY, True, id='last day'),
+    pytest.param(TODAY_MOMENT, TODAY - DAY, False, id='left yesterday'),
+    pytest.param(PAST_MIDNIGHT_IN_MOSCOW, TODAY, False, id='last day, turned in Moscow'),
 ])
 async def test_a_branch_can_still_be_regrouped_on_the_last_day_of_its_window(
     client, seeded, freeze_now, now, end, allowed
