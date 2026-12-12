@@ -110,7 +110,7 @@ plan_fact_payload.py — чистая сборка ответа План/фак�
                       (`staff_leaderboards_payload`), плитка «KPI товаров», округление (`round_half_up_int`, `round_metric_value`);
                       нижний слой: округление плана и ручных фактов берут из него, сам он `dashboard_service` не импортирует
 staff_roles.py      — кто администратор, а кто барбер в каком месяце (`administrator_role_periods_by_company`,
-                      `staff_role_periods_by_company` / `_by_staff`, `staff_role_segments`, `staff_row_category`, порядок строк плана — `plan_row_recency` / `newest_plan_categories`) и кто относится к периоду
+                      `staff_role_periods_by_company` / `_by_staff`, `staff_role_segments`, `staff_row_category`, порядок строк плана — `plan_row_recency` / `newest_plan_row` / `newest_plan_categories`) и кто относится к периоду
                       (`period_relevant_staff_clause`, `counts_as_staff`, `admin_staff_ids_by_company`); единый вход для строк
                       План/факта, «Текущих ОПЗ» и Обзора администратора — `BranchStaffContext` и генератор `role_segments_with_events`
                       (`RoleSegment`); нижний слой, `dashboard_service` не импортирует; кэши ролей в `db.info` (`ROLE_DERIVED_CACHES`)
@@ -178,7 +178,7 @@ deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршру�
 Сквозные инварианты, которые нарушают чаще всего:
 - Окно отчётности филиала стоит на **каждом** пути, считающем факты; новый запрос по фактам обязан добавить и его.
 - Правило с SQL- и Python-близнецом правится в обоих местах сразу.
-- Категория сотрудника за месяц читается одним порядком строк плана (`plan_row_recency`), а не «последней пришедшей» из запроса без `ORDER BY`; сохранение плана не оставляет в месяце две категории одного человека (`docs/opz-and-staff-attribution.md`).
+- Категория сотрудника за месяц читается одним порядком строк плана (`plan_row_recency`), а не «последней пришедшей» из запроса без `ORDER BY`; сохранение плана не оставляет две категории у человека, которого оно получило (`docs/opz-and-staff-attribution.md`).
 - Английские `detail` ошибок, на которые ветвится фронт (KPI-группы, редакторы ввода), — контракт: SPA печатает их дословно, правка строки требует правки `web/`.
 - Роль не должна получить то, что скрыто, — лишнее вычищается на сервере, а не прячется на клиенте.
 - Ручные факты и Яндекс Пэй пишутся с оптимистичной блокировкой: чужое значение — 409 на весь пакет, ничего не пишется (План сохраняется без неё: побеждает последнее сохранение).

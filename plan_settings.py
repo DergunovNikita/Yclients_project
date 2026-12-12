@@ -97,6 +97,11 @@ def _payload_staff_input(staff: dict[str, Any], item: PlanStaffInput | None) -> 
     }
 
 
+def _category_vote(row: PlanMetric) -> tuple[bool, Any, int]:
+    """Which of a staff member's plan rows names his category for the editor: one with a category, then the newest."""
+    return (row.staff_category in STAFF_CATEGORIES, *plan_row_recency(row))
+
+
 async def _plan_settings_snapshot(
     db: AsyncSession,
     period_start: date,
@@ -144,7 +149,7 @@ async def _plan_settings_snapshot(
             continue
         legacy_values.setdefault(staff_id, {})[row.metric_code] = float(row.value)
         current = legacy_meta.get(staff_id)
-        if current is None or plan_row_recency(row) > plan_row_recency(current):
+        if current is None or _category_vote(row) > _category_vote(current):
             legacy_meta[staff_id] = row
     position_by_staff = {
         int(row.id): row.position
@@ -405,6 +410,28 @@ def _plan_row_edited(
     return (company_id, staff_id) in edited_staff_keys
 
 
+def _adopt_foreign_category(
+    normalized_staff: list[dict[str, Any]],
+    saved_staff_inputs: dict[int, PlanStaffInput],
+    legacy_plan_values: list[dict[str, Any]],
+    edited_staff_keys: set[tuple[int, int]],
+) -> None:
+    """A new staff row with nothing typed decides nothing: it takes the category the foreign rows of its month give.
+
+    Its category is the editor's default from the position, and filing it over a sheet row that says otherwise would
+    turn that person into the other one in every report. A row with values typed (every submitted row under
+    `replace_existing_plan`) or with an input already saved decides its category itself.
+    """
+    foreign_category: dict[tuple[int, int], str] = {}
+    for row in legacy_plan_values:  # oldest first, so the newest wins
+        if row['staff_id'] is not None and row['staff_category'] in STAFF_CATEGORIES:
+            foreign_category[(row['company_id'], row['staff_id'])] = row['staff_category']
+    for row in normalized_staff:
+        key = (int(row['company_id']), int(row['staff_id']))
+        if key[1] not in saved_staff_inputs and key not in edited_staff_keys and key in foreign_category:
+            row['staff_category'] = foreign_category[key]
+
+
 def _in_submitted_category(row: dict[str, Any], category_by_staff: dict[tuple[int, int], str]) -> dict[str, Any]:
     """A foreign row kept for a staff member the save was given, filed under the category the save gives them.
 
@@ -588,7 +615,8 @@ async def _foreign_plan_metrics(
 ) -> list[dict[str, Any]]:
     """Plan rows of the month written by anything but this editor (the imported sheet), as plain dicts.
 
-    Dicts, read before the month's rows are deleted: ORM objects would expire with the delete.
+    Dicts, read before the month's rows are deleted: ORM objects would expire with the delete. Oldest first
+    (`plan_row_recency`), so that the last row of an employee is the one the readers go by.
     """
     rows = (
         await db.execute(
@@ -600,7 +628,7 @@ async def _foreign_plan_metrics(
                     PlanMetric.source.is_(None),
                     PlanMetric.source != PLAN_SETTINGS_SOURCE,
                 ),
-            )
+            ).order_by(PlanMetric.updated_at, PlanMetric.id)
         )
     ).scalars().all()
     return [
@@ -686,6 +714,7 @@ async def save_plan_settings(
     await _validate_plan_staff(db, normalized_staff, saved_staff_inputs, period_start, period_end)
     # Before the deletes below: afterwards there is nothing left to read.
     legacy_plan_values = await _foreign_plan_metrics(db, period_start, period_end, branch_ids)
+    _adopt_foreign_category(normalized_staff, saved_staff_inputs, legacy_plan_values, edited_staff_keys)
     # factual_now(), not datetime.now(): updated_at feeds the newest-wins tie-break that
     # decides a staff member's category (admin vs barber), and must use the same clock
     # as the rest of the dashboard rather than the host's local time.

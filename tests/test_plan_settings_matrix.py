@@ -295,6 +295,8 @@ SAVED_WITH_SHEET_ROWS_OF_ANOTHER_CATEGORY = _merge(
         _metric(1, 20, 'barber', 'revenue', 900, source=SHEET, at=SEEDED),
         _metric(1, 11, 'administrator', 'revenue', 333, source=SHEET, at=SEEDED),
         _metric(2, 20, 'barber', 'revenue', 777, source=SHEET, at=SEEDED),
+        # Names no category: nothing to file under another one, it stays as it is.
+        _metric(1, 20, None, 'cosmo_qty', 5, source=SHEET, at=SEEDED),
     ]),
 )
 
@@ -311,6 +313,7 @@ def _sheet_rows_follow_the_saved_category(at):
             _metric(1, 11, 'administrator', 'revenue', 333, source=SHEET, at=SEEDED),
             # Another branch than the one the person's input is filed under: no reader counts it for him.
             _metric(2, 20, 'barber', 'revenue', 777, source=SHEET, at=SEEDED),
+            _metric(1, 20, None, 'cosmo_qty', 5, source=SHEET, at=SEEDED),
             *_metrics(1, None, None, _branch_values([_barber_values(BARBER_10)], reviews=5), at=at),
         ],
         inputs=[_input(staff, at) for staff in (BARBER_10, ADMIN_20)],

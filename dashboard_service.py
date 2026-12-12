@@ -3240,6 +3240,7 @@ async def _plan_metric_components_by_staff(
     stmt = (
         select(
             PlanMetric.id,
+            PlanMetric.company_id,
             PlanMetric.staff_id,
             PlanMetric.staff_category,
             PlanMetric.metric_code,
@@ -3302,7 +3303,7 @@ async def _plan_metric_components_by_staff(
         if row.staff_id is None:
             continue
         out.setdefault(int(row.staff_id), {})[row.metric_code] = float(row.value or 0)
-    categories = newest_plan_categories(input_rows, rows)
+    categories = {staff_id: category for (_, staff_id), category in newest_plan_categories(input_rows, rows).items()}
     return {
         staff_id: derive_metric_values(
             values if categories.get(staff_id) == 'administrator' else _with_derived_extras_plan(values, catalog),

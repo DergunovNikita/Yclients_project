@@ -73,7 +73,8 @@
   (`administrator`), побеждает та, что пришла последней: SQLite отдаёт сохранённую последней, PostgreSQL — по порядку хеша/сортировки, то есть строку таблицы.
   Тогда редакторы ручных фактов и `/auth/me` не считают его администратором, хотя `administrator_role_periods_by_company` (там порядок явный) считает.
   Тест `test_saving_a_plan_refreshes_the_roles_the_same_session_already_read` в режиме PostgreSQL помечен `xfail(strict=True)`: когда порядок
-  зафиксируют, тест сам потребует снять метку.
+  зафиксируют, тест сам потребует снять метку. **Исправлено (A1, 2026-12-12, ветка `claude/debt-a1-roles-order-837ada`):** порядок чтения общий
+  (`plan_row_recency`), сохранение не оставляет у человека две категории; метка снята, тест проходит и на PostgreSQL.
 - **Очередь слоя 3 («по мере касания»; число упавших и ошибок фикстур при `TEST_ASYNC_PG_FK=1` из числа тестов файла).** Причины: `Company(group_id=1)` без
   `Group` (`companies_group_id_fkey`, 839 из 1231 трейсбека), `Company(portal_account_id=1)` без `PortalAccount` (217), затем `clients`/`appointments`/`account_catalog`
   без филиала (74/50/19), `sync_jobs`, `plan_metrics`, `groups`, `yclients_credentials` без владельца или сотрудника (11/8/5/4). Правка — в хелперах

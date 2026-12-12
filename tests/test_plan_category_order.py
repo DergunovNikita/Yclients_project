@@ -8,6 +8,8 @@ no order. Rows that disagree get there from outside the editor (the old sheet): 
 
 from datetime import date, datetime
 
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select
 
@@ -160,7 +162,7 @@ async def test_the_editor_gives_a_sheet_only_month_the_category_of_the_same_winn
     save then pins on the employee, so it must be the category every reader sees for these rows."""
     await _seed_people(async_session)
     for number, (category, at) in enumerate(rows):
-        # Codes of the editor's inputs, the later row's first in the index order: a tie must go by the id.
+        # Codes of the editor's inputs; the unit test below pins the tie for every order the rows can arrive in.
         async_session.add(_metric_row(10, category, at, ('avg_check_total', 'clients')[number]))
         await async_session.flush()
     await async_session.commit()
@@ -169,3 +171,156 @@ async def test_the_editor_gives_a_sheet_only_month_the_category_of_the_same_winn
 
     assert inputs[10].staff_category == expected
     assert (await _readers_say_administrator(async_session, 10)) == _everyone(expected == 'administrator')
+
+
+def _plan_row(identifier, category, at, *, staff_id=10, company_id=1):
+    return SimpleNamespace(
+        id=identifier, company_id=company_id, staff_id=staff_id, staff_category=category, updated_at=at
+    )
+
+
+@pytest.mark.parametrize('arrival', ['stored order', 'reversed'])
+@pytest.mark.parametrize(
+    ('metric_rows', 'input_rows', 'expected'),
+    [
+        # Newest `updated_at`, whatever the id.
+        ([_plan_row(2, 'barber', OLDER), _plan_row(1, 'administrator', NEWER)], [], 'administrator'),
+        # At one moment the higher id.
+        ([_plan_row(1, 'administrator', NEWER), _plan_row(2, 'barber', NEWER)], [], 'barber'),
+        # A plan row beats an input row, whichever is newer.
+        ([_plan_row(1, 'barber', OLDER)], [_plan_row(9, 'administrator', NEWER)], 'barber'),
+        # A row without a category, or with one the plan does not know, names nobody.
+        ([_plan_row(3, None, NEWER), _plan_row(4, 'unknown', NEWER), _plan_row(1, 'barber', OLDER)], [], 'barber'),
+    ],
+    ids=['newest moment', 'later id on a tie', 'plan row over input row', 'rows without a category do not vote'],
+)
+def test_the_category_of_the_month_does_not_depend_on_the_order_the_rows_arrive_in(
+    arrival, metric_rows, input_rows, expected
+):
+    """Catches a reader that takes the first or the last row it is handed: SQLite hands rows back in the order they
+    were stored, so only a test that feeds the rows in both orders tells the id from the arrival."""
+    if arrival == 'reversed':
+        metric_rows, input_rows = metric_rows[::-1], input_rows[::-1]
+
+    assert staff_roles.newest_plan_categories(input_rows, metric_rows) == {(1, 10): expected}
+
+
+def test_a_plan_row_filed_under_another_branch_names_nobody_in_this_one():
+    """Catches the category of an employee read from a row of another branch (a mis-filed sheet row): the roles key
+    plan rows by branch too, and two readers must not disagree about whose row it is."""
+    stray = _plan_row(1, 'administrator', NEWER, company_id=2)
+
+    assert staff_roles.newest_plan_categories([], [stray, _plan_row(2, 'barber', OLDER)]) == {
+        (1, 10): 'barber', (2, 10): 'administrator',
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_stray_row_of_another_branch_does_not_make_the_editors_see_an_administrator(async_session):
+    """Catches the editors' administrator set counting a plan row filed under another branch: the monthly roles
+    ignore it, so the same person would be an administrator in the editor and not in the report."""
+    await _seed_people(async_session)
+    async_session.add(Company(id=2, title='B', group_id=1, portal_account_id=1))
+    await async_session.flush()
+    async_session.add(PlanMetric(
+        period_start=START, period_end=END, company_id=2, staff_id=10, staff_category='administrator',
+        metric_code='clients', value=10.0, source=SHEET, updated_at=NEWER,
+    ))
+    await async_session.commit()
+
+    editors = await staff_roles.admin_staff_ids_by_company(async_session, START, END, [1, 2])
+    roles = await staff_roles.administrator_role_periods_by_company(async_session, START, END, [1, 2])
+
+    assert 10 not in editors[1]
+    assert 10 not in roles[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sheet', ['administrator', 'barber'])
+async def test_a_new_staff_row_with_nothing_typed_keeps_the_category_the_sheet_gave(async_session, freeze_now, sheet):
+    """Catches a save turning a person into the other category because the editor offered the default of his
+    position: with no input saved there is no decision of the dashboard to override the sheet with, and every report
+    would change who is an administrator."""
+    person = STAFF_PAYLOAD[OTHER[sheet]]  # the position says the opposite of the sheet
+    staff_id = person['staff_id']
+    await _seed_people(async_session)
+    async_session.add(_metric_row(staff_id, sheet, OLDER, code='revenue'))
+    await async_session.commit()
+    before = await _readers_say_administrator(async_session, staff_id)
+    assert before == _everyone(sheet == 'administrator')
+    freeze_now(SAVED_AT)
+
+    await save_plan_settings(async_session, MONTH, [BRANCH], [person], actor_user_id=None, portal_account_id=None)
+
+    async_session.expire_all()
+    saved_input = (await async_session.execute(
+        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == staff_id)
+    )).scalar_one()
+    sheet_row = (await async_session.execute(
+        select(PlanMetric.staff_category, PlanMetric.value).where(
+            PlanMetric.staff_id == staff_id, PlanMetric.metric_code == 'revenue'
+        )
+    )).one()
+    assert saved_input == sheet_row.staff_category == sheet
+    assert await _readers_say_administrator(async_session, staff_id) == before
+
+
+@pytest.mark.asyncio
+async def test_a_new_staff_row_with_values_typed_decides_the_category_itself(async_session, freeze_now):
+    """Catches the sheet category overriding a row the save writes values for: that row replaces the sheet rows
+    of the person, so the category typed with it is the one every reader sees afterwards."""
+    typed = {**STAFF_PAYLOAD['barber'], 'clients': 100, 'avg_check_total': 1000}
+    await _seed_people(async_session)
+    async_session.add(_metric_row(10, 'administrator', OLDER, code='revenue'))
+    await async_session.commit()
+    freeze_now(SAVED_AT)
+
+    await save_plan_settings(async_session, MONTH, [BRANCH], [typed], actor_user_id=None, portal_account_id=None)
+
+    async_session.expire_all()
+    categories = await async_session.execute(select(PlanMetric.staff_category).where(PlanMetric.staff_id == 10))
+    assert set(categories.scalars()) == {'barber'}
+    assert await _readers_say_administrator(async_session, 10) == _everyone(False)
+
+
+@pytest.mark.asyncio
+async def test_the_editor_ignores_a_sheet_row_without_a_category_when_it_picks_one(async_session):
+    """Catches a newer sheet row that names no category hiding the one that does: the roles and the editors skip
+    it, so the editor would show the position's default where the reports say otherwise."""
+    await _seed_people(async_session)
+    async_session.add_all([
+        _metric_row(10, 'administrator', OLDER, code='avg_check_total'),
+        _metric_row(10, None, NEWER, code='clients'),
+    ])
+    await async_session.commit()
+
+    _, inputs, _ = await plan_settings._plan_settings_snapshot(async_session, START, END, [1])
+
+    assert inputs[10].staff_category == 'administrator'
+    assert await _readers_say_administrator(async_session, 10) == _everyone(True)
+
+
+@pytest.mark.asyncio
+async def test_a_new_staff_row_with_nothing_typed_takes_the_newest_sheet_category(async_session, freeze_now):
+    """Catches the oldest of the sheet rows deciding: the readers go by the newest, and the save must leave the
+    month as they read it, every row under that one category."""
+    person = STAFF_PAYLOAD['administrator']  # the default of the position, against the newest sheet row
+    await _seed_people(async_session)
+    async_session.add_all([
+        _metric_row(20, 'administrator', OLDER, code='revenue'),
+        _metric_row(20, 'barber', NEWER, code='opz_qty'),
+    ])
+    await async_session.commit()
+    freeze_now(SAVED_AT)
+
+    await save_plan_settings(async_session, MONTH, [BRANCH], [person], actor_user_id=None, portal_account_id=None)
+
+    async_session.expire_all()
+    rows = (await async_session.execute(
+        select(PlanMetric.staff_category).where(PlanMetric.staff_id == 20)
+    )).scalars().all()
+    saved_input = (await async_session.execute(
+        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 20)
+    )).scalar_one()
+    assert set(rows) == {saved_input} == {'barber'}
+    assert await _readers_say_administrator(async_session, 20) == _everyone(False)

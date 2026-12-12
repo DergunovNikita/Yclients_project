@@ -137,20 +137,27 @@ def plan_row_recency(row: Any) -> tuple[Any, int]:
     return row.updated_at, row.id
 
 
-def newest_plan_categories(input_rows: Iterable[Any], metric_rows: Iterable[Any]) -> dict[int, str]:
-    """The category the plan of one month gives each employee; nobody named only by a row without a category.
+def newest_plan_row(rows: Iterable[Any]) -> Any | None:
+    """The row of `rows` that wins by `plan_row_recency`, or `None` for no rows."""
+    return max(rows, key=plan_row_recency, default=None)
+
+
+def newest_plan_categories(input_rows: Iterable[Any], metric_rows: Iterable[Any]) -> dict[tuple[int, int], str]:
+    """The category the plan of one month gives each employee, by `(company_id, staff_id)`; no entry for one named
+    only by rows without a category.
 
     A `PlanMetric` row beats a `PlanStaffInput` row, as in `_resolve_staff_role_periods`; among rows of a kind the
-    newest wins (`plan_row_recency`). Rows carry `id`, `staff_id`, `staff_category` and `updated_at`.
+    newest wins (`plan_row_recency`). A row filed under another branch than the employee's does not count for him
+    (the key says so). Rows carry `id`, `company_id`, `staff_id`, `staff_category` and `updated_at`.
     """
-    categories: dict[int, str] = {}
+    categories: dict[tuple[int, int], str] = {}
     for rows in (input_rows, metric_rows):
-        by_staff: dict[int, list[Any]] = defaultdict(list)
+        by_staff: dict[tuple[int, int], list[Any]] = defaultdict(list)
         for row in rows:
             if row.staff_category in STAFF_CATEGORIES:
-                by_staff[int(row.staff_id)].append(row)
+                by_staff[(int(row.company_id), int(row.staff_id))].append(row)
         categories.update({
-            staff_id: max(staff_rows, key=plan_row_recency).staff_category for staff_id, staff_rows in by_staff.items()
+            key: newest_plan_row(staff_rows).staff_category for key, staff_rows in by_staff.items()
         })
     return categories
 
@@ -409,7 +416,7 @@ async def _resolve_staff_role_periods(
                     if row.period_start <= slice_end and row.period_end >= slice_start
                 ]
                 candidates = metric_candidates or input_candidates
-                selected = max(candidates, key=plan_row_recency, default=None)
+                selected = newest_plan_row(candidates)
                 category = selected.staff_category if selected is not None else fallback
                 if (
                     categorized
@@ -476,7 +483,13 @@ async def admin_staff_ids_by_company(
     plan_metric_codes = {metric['code'] for metric in (await metric_catalog(db, company_ids)).metrics}
     plan_rows = (
         await db.execute(
-            select(PlanMetric.id, PlanMetric.staff_id, PlanMetric.staff_category, PlanMetric.updated_at).where(
+            select(
+                PlanMetric.id,
+                PlanMetric.company_id,
+                PlanMetric.staff_id,
+                PlanMetric.staff_category,
+                PlanMetric.updated_at,
+            ).where(
                 PlanMetric.period_start == plan_start,
                 PlanMetric.period_end == plan_end,
                 PlanMetric.company_id.in_(company_ids),
@@ -488,7 +501,11 @@ async def admin_staff_ids_by_company(
     input_rows = (
         await db.execute(
             select(
-                PlanStaffInput.id, PlanStaffInput.staff_id, PlanStaffInput.staff_category, PlanStaffInput.updated_at
+                PlanStaffInput.id,
+                PlanStaffInput.company_id,
+                PlanStaffInput.staff_id,
+                PlanStaffInput.staff_category,
+                PlanStaffInput.updated_at,
             ).where(
                 PlanStaffInput.period_start == plan_start,
                 PlanStaffInput.period_end == plan_end,
@@ -503,7 +520,7 @@ async def admin_staff_ids_by_company(
     for row in staff_rows:
         if is_service_staff_name(row.name):
             continue
-        if staff_row_category(row, plan_category_by_staff.get(int(row.id))) != 'administrator':
+        if staff_row_category(row, plan_category_by_staff.get((int(row.company_id), int(row.id)))) != 'administrator':
             continue
         out.setdefault(int(row.company_id), []).append(int(row.id))
     return {company_id: sorted(staff_ids) for company_id, staff_ids in out.items()}
