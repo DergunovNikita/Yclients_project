@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 from sqlalchemy import and_, exists, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,8 +36,10 @@ from models import (
     StaffSchedule,
     is_service_staff_name,
 )
-from opz_events import OpzEvent
 from plan_config import STAFF_CATEGORIES, normalize_staff_category
+
+if TYPE_CHECKING:
+    from opz_events import OpzEvent
 
 
 # Months asked per query of `fired_staff_active_months`: every month binds its own dates and branch ids, and one
