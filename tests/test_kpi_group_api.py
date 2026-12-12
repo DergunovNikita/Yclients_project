@@ -220,6 +220,8 @@ async def test_the_listing_shows_a_branch_on_every_day_of_its_window_and_only_th
     assert ((2, 10) in _keys(data)) is listed
     # Branch 2's unreviewed service counts toward the backlog only while the branch is listed.
     assert data['unreviewed_count'] == (2 if listed else 1)
+    # Picking the branch in the filter does not bring a branch outside its window back.
+    assert ((2, 10) in _keys(await _listed(client, company_id=2))) is listed
 
 
 @pytest.mark.asyncio
