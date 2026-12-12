@@ -410,6 +410,8 @@ TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
 ### Добавление нового endpoint
 1. Портальные/дашборд-эндпоинты — в `auth_routes.py` (сессии) / `auth_admin_routes.py` (админка) / `dashboard_routes.py` / `onboarding_routes.py`
    с зависимостями доступа (`get_dashboard_access`, роли); модель в `models.py` и тест рядом, `api.py` не трогаем (новый роутер — другое дело: его монтирует `api.py` под обоими префиксами, `/auth` и `/dashboard/auth` (или `/onboarding` и `/dashboard/onboarding`), иначе на сайте он отвечает 404 — симметрию держит `test_every_portal_route_is_served_under_both_prefixes`). На мутации навешивать `forbid_demo` (демо read-only).
+   Кто может войти на маршрут, назван в таблице `ACCESS_CONTRACT` (`tests/test_route_access_contract.py`): новый маршрут вносится туда осознанно, роли — литералами;
+   тест читает цепочку зависимостей, поэтому сужение роли внутри тела маршрута (`_require_settings_admin`, `_require_owner`) он не видит.
    Все скалярные id в query/path/header/телах — `Int32Id` из `api_types.py` (весь диапазон int32, иначе 422: номер вне него упал бы на
    int32-колонке 500-кой; знак не проверяется — id демо-тенанта отрицательные); списки в телах — не длиннее `MAX_BODY_ITEMS`.
    Настройки тенанта (`/dashboard/metric-visibility`, `/dashboard/branch-order` — через `_require_visibility_portal_account_id`): у ключа API и
