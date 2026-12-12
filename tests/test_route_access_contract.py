@@ -12,6 +12,8 @@ that constant when it is widened, which is the very change this test is here to 
 What is read is the dependency chain and nothing else:
 - a role narrowing inside a route body (`_require_settings_admin`, `_require_visibility_admin`, `_require_owner` and the
   like) is not seen: `dashboard` and the onboarding routes read `any ...` here and are narrowed further in the code;
+- the wiring is pinned, not what a gate does once it runs: that `require_roles` refuses a role outside its set is for
+  the behavioural tests (`test_auth_admin_users.py` and the like);
 - the demo account's read-only rule is `test_demo_write_contract.py`, the report gates `test_report_access_contract.py`;
 - the access context (branch scope, money visibility) is not a gate at all.
 """
@@ -30,7 +32,7 @@ from open_paths import OPEN_PATHS
 # What a request has to be, beyond the app-wide `require_api_key` that stands on every route.
 OPEN = 'open'  # no authentication: the path is in OPEN_PATHS
 ANY_USER = 'any signed-in user'  # `get_current_user`: a session of a portal user of any role; an API key is refused
-DASHBOARD = 'any dashboard principal'  # `get_dashboard_access`: any role or the API key; the context narrows the data
+DASHBOARD = 'any dashboard principal (the body may narrow it)'  # `get_dashboard_access`: any role or the API key
 ANY_PRINCIPAL = 'any authenticated principal'  # nothing per route: whatever passes `require_api_key`
 SYNC = f'{ANY_PRINCIPAL} + sync token'  # `require_sync_token`
 
@@ -45,8 +47,8 @@ PLATFORM_ADMIN = roles('platform_admin')
 
 # access -> the routes that have it, 'METHOD path'. The portal routers served under two prefixes are named once, by the
 # bare prefix (`/auth`, `/onboarding`); the copy under `/dashboard` is held to the same entry, checked copy by copy.
-ACCESS_CONTRACT: dict[str, tuple[str, ...]] = {
-    OPEN: (
+ACCESS_CONTRACT: list[tuple[str, tuple[str, ...]]] = [
+    (OPEN, (
         'GET /health',
         'HEAD /health',
         'GET /health/ready',
@@ -58,8 +60,8 @@ ACCESS_CONTRACT: dict[str, tuple[str, ...]] = {
         'POST /auth/verify-email',
         'POST /auth/forgot-password',
         'POST /auth/reset-password',
-    ),
-    ANY_USER: (
+    )),
+    (ANY_USER, (
         'GET /auth/me',
         'GET /auth/sessions',
         'DELETE /auth/sessions/{session_id}',
@@ -69,9 +71,9 @@ ACCESS_CONTRACT: dict[str, tuple[str, ...]] = {
         'GET /onboarding/state',
         'POST /onboarding/credentials',
         'POST /onboarding/branches',
-    ),
-    PLATFORM_ADMIN: ('GET /auth/portal-accounts',),
-    ADMINS: (
+    )),
+    (PLATFORM_ADMIN, ('GET /auth/portal-accounts',)),
+    (ADMINS, (
         'GET /auth/admin/meta',
         'GET /auth/admin/initial-passwords',
         'GET /auth/admin/users',
@@ -84,23 +86,24 @@ ACCESS_CONTRACT: dict[str, tuple[str, ...]] = {
         'POST /auth/admin/provision-accounts',
         'POST /auth/admin/staff/{staff_id}/create-account',
         'POST /auth/admin/distribute-credentials',
-    ),
-    CREDENTIAL_ADMINS: (
+    )),
+    (CREDENTIAL_ADMINS, (
         'GET /auth/admin/yclients-credentials',
         'POST /auth/admin/yclients-credentials',
         'POST /auth/admin/yclients-credentials/test',
         'PATCH /auth/admin/yclients-credentials/{credential_id}',
         'DELETE /auth/admin/yclients-credentials/{credential_id}',
         'POST /auth/admin/yclients-credentials/{credential_id}/test',
-    ),
-    SYNC: (
+    )),
+    (SYNC, (
         'GET /sync/status',
         'POST /sync/trigger',
-    ),
-    # Every dashboard route takes any principal and narrows in its body: the settings routes to settings admins
-    # (`_require_settings_admin`) or to the tenant owner (`_require_visibility_admin`), the editors to the rows the
-    # caller owns, the reports to the ones their role may open. None of that is visible to a dependency walk.
-    DASHBOARD: (
+    )),
+    # Every dashboard route takes any principal; the access context scopes its data, and some narrow further in the
+    # body: the settings ones to `_require_settings_admin` (platform admin, owner, branch admin or the API key) or to
+    # `_require_visibility_admin` (platform admin, owner or the API key), the editors to the rows the caller owns, the
+    # reports to the ones their role may open. None of that is visible to a dependency walk.
+    (DASHBOARD, (
         'GET /dashboard/branches',
         'GET /dashboard/staff',
         'GET /dashboard/bundle',
@@ -127,17 +130,17 @@ ACCESS_CONTRACT: dict[str, tuple[str, ...]] = {
         'POST /dashboard/payments/yandex_pay',
         'GET /dashboard/payments/yandex_pay_daily',
         'POST /dashboard/payments/yandex_pay_daily',
-    ),
-}
+    )),
+]
 
 MIRRORED_PREFIXES = ('/dashboard/auth/', '/dashboard/onboarding/')
 # FastAPI's own documentation routes: plain Starlette routes with no dependencies to read, absent in production.
 DOCUMENTATION_PATHS = {'/openapi.json', '/docs', '/docs/oauth2-redirect', '/redoc'}
 
-# Floors, a little under what the app has today (101 route methods, 3 role sets): a restructured dependency chain must
-# not turn the contract into a check of nothing.
+# Floors, under what the app has today (101 route methods, 3 role sets): a restructured dependency chain must not turn
+# the contract into a check of nothing, and merging two role sets on purpose must not trip them.
 MIN_ROUTE_METHODS = 90
-MIN_ROLE_SETS = 3
+MIN_ROLE_SETS = 2
 
 # Every closure `require_roles` returns shares one code object; `None` if it stops returning a plain function.
 _REQUIRE_ROLES_CODE = getattr(require_roles(), '__code__', None)
@@ -191,10 +194,10 @@ def _contract_path(path: str) -> str:
     return path.removeprefix('/dashboard') if path.startswith(MIRRORED_PREFIXES) else path
 
 
-def _flat(contract: dict[str, tuple[str, ...]]) -> dict[tuple[str, str], str]:
+def _flat(contract: list[tuple[str, tuple[str, ...]]]) -> dict[tuple[str, str], str]:
     return {
         (method, path): access
-        for access, routes in contract.items()
+        for access, routes in contract
         for method, path in (line.split(' ', 1) for line in routes)
     }
 
@@ -233,7 +236,7 @@ def drift(actual) -> Drift:
 def test_a_new_route_is_named_in_the_access_contract(drift):
     assert not drift.unlisted, (
         f'routes with no entry in ACCESS_CONTRACT: {drift.unlisted}. Add each to the access that is meant, '
-        'on purpose: this is where who may call a route is decided, not an afterthought of the handler.'
+        'on purpose: this is where who may enter a route is named, not an afterthought of the handler.'
     )
 
 
@@ -249,7 +252,7 @@ def test_the_contract_names_only_routes_the_app_has(drift):
 
 
 def test_the_contract_names_each_route_once():
-    lines = Counter(line for routes in ACCESS_CONTRACT.values() for line in routes)
+    lines = Counter(line for _, routes in ACCESS_CONTRACT for line in routes)
 
     assert not [line for line, times in lines.items() if times > 1]
 
@@ -294,192 +297,100 @@ def test_the_walk_sees_what_it_is_meant_to_guard(actual):
 # --- the walk itself, on small apps of every shape a dependency takes -------------------------------------------
 
 
-def _single_route(application: FastAPI) -> APIRoute:
+async def _bare(): ...
+
+
+async def _owner_gate(user=Depends(require_roles('owner'))):
+    return user
+
+
+async def _whoever(user=Depends(get_current_user)):
+    return user
+
+
+async def _roles_as_a_parameter(user=Depends(require_roles('owner', 'branch_admin'))): ...
+
+
+async def _roles_behind_another_dependency(user=Depends(_owner_gate)): ...
+
+
+async def _roles_beside_another_check(user=Depends(require_roles('branch_admin', 'manager'))): ...
+
+
+async def _a_signed_in_user(user=Depends(get_current_user)): ...
+
+
+async def _a_user_behind_another_dependency(user=Depends(_whoever)): ...
+
+
+async def _a_dashboard_context(ctx=Depends(get_dashboard_access)): ...
+
+
+async def _a_user_and_a_dashboard_context(user=Depends(get_current_user), ctx=Depends(get_dashboard_access)): ...
+
+
+def _single_route(endpoint, path, app_dependencies, include_dependencies, router_dependencies, route_dependencies):
+    router = APIRouter(dependencies=router_dependencies)
+    router.add_api_route(path, endpoint, methods=['GET'], dependencies=route_dependencies)
+    application = FastAPI(dependencies=app_dependencies)
+    application.include_router(router, dependencies=include_dependencies)
     [route] = [route for route in application.routes if isinstance(route, APIRoute)]
     return route
 
 
-def _roles_as_a_parameter() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(user=Depends(require_roles('owner', 'branch_admin'))): ...
-
-    return application
-
-
-def _roles_in_the_decorator() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe', dependencies=[Depends(require_roles('owner'))])
-    async def probe(): ...
-
-    return application
-
-
-def _roles_on_the_router() -> FastAPI:
-    router = APIRouter(dependencies=[Depends(require_roles('owner', 'manager'))])
-
-    @router.get('/probe')
-    async def probe(): ...
-
-    application = FastAPI()
-    application.include_router(router, prefix='/mounted')
-    return application
-
-
-def _roles_on_the_app() -> FastAPI:
-    application = FastAPI(dependencies=[Depends(require_roles('platform_admin'))])
-
-    @application.get('/probe')
-    async def probe(): ...
-
-    return application
-
-
-def _roles_inside_another_dependency() -> FastAPI:
-    async def owner_gate(user=Depends(require_roles('owner'))):
-        return user
-
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(user=Depends(owner_gate)): ...
-
-    return application
-
-
-def _roles_stacked() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe', dependencies=[Depends(require_roles('owner', 'branch_admin'))])
-    async def probe(user=Depends(require_roles('branch_admin', 'manager'))): ...
-
-    return application
-
-
-def _signed_in_user() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(user=Depends(get_current_user)): ...
-
-    return application
-
-
-def _user_behind_another_dependency() -> FastAPI:
-    async def whoever(user=Depends(get_current_user)):
-        return user
-
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(user=Depends(whoever)): ...
-
-    return application
-
-
-def _dashboard_context() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(ctx=Depends(get_dashboard_access)): ...
-
-    return application
-
-
-def _a_user_and_a_dashboard_context() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(user=Depends(get_current_user), ctx=Depends(get_dashboard_access)): ...
-
-    return application
-
-
-def _nothing_per_route() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe')
-    async def probe(): ...
-
-    return application
-
-
-def _sync_token() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe', dependencies=[Depends(require_sync_token)])
-    async def probe(): ...
-
-    return application
-
-
-def _sync_token_and_roles() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/probe', dependencies=[Depends(require_sync_token)])
-    async def probe(user=Depends(require_roles('owner'))): ...
-
-    return application
-
-
-def _open_path() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/health')
-    async def probe(): ...
-
-    return application
-
-
-def _open_path_with_a_check() -> FastAPI:
-    application = FastAPI()
-
-    @application.get('/health')
-    async def probe(user=Depends(get_current_user)): ...
-
-    return application
+def _case(name, endpoint, expected, *, path='/probe', app=(), include=(), router=(), route=()):
+    shape = (endpoint, path, list(app), list(include), list(router), list(route))
+    return pytest.param(shape, expected, id=name)
 
 
 @pytest.mark.parametrize(
-    ('build', 'expected'),
+    ('shape', 'expected'),
     [
-        (_roles_as_a_parameter, roles('owner', 'branch_admin')),
-        (_roles_in_the_decorator, roles('owner')),
-        (_roles_on_the_router, roles('owner', 'manager')),
-        (_roles_on_the_app, roles('platform_admin')),
-        (_roles_inside_another_dependency, roles('owner')),
-        (_roles_stacked, roles('branch_admin')),
-        (_signed_in_user, ANY_USER),
-        (_user_behind_another_dependency, ANY_USER),
-        (_dashboard_context, DASHBOARD),
-        (_a_user_and_a_dashboard_context, ANY_USER),
-        (_nothing_per_route, ANY_PRINCIPAL),
-        (_sync_token, SYNC),
-        (_sync_token_and_roles, roles('owner') + ' + sync token'),
-        (_open_path, OPEN),
-        (_open_path_with_a_check, f'open path, but {ANY_USER}'),
+        _case('roles as a parameter', _roles_as_a_parameter, roles('owner', 'branch_admin')),
+        _case('roles in the decorator', _bare, roles('owner'), route=[Depends(require_roles('owner'))]),
+        _case(
+            'roles on the router', _bare, roles('manager', 'owner'), router=[Depends(require_roles('owner', 'manager'))]
+        ),
+        _case('roles on include_router', _bare, roles('owner'), include=[Depends(require_roles('owner'))]),
+        _case('roles on the app', _bare, roles('platform_admin'), app=[Depends(require_roles('platform_admin'))]),
+        _case('roles behind another dependency', _roles_behind_another_dependency, roles('owner')),
+        _case(
+            'stacked roles leave the ones all allow',
+            _roles_beside_another_check,
+            roles('branch_admin'),
+            route=[Depends(require_roles('owner', 'branch_admin'))],
+        ),
+        _case('a signed-in user', _a_signed_in_user, ANY_USER),
+        _case('a user behind another dependency', _a_user_behind_another_dependency, ANY_USER),
+        _case('a dashboard context', _a_dashboard_context, DASHBOARD),
+        _case('a user and a dashboard context', _a_user_and_a_dashboard_context, ANY_USER),
+        _case('nothing per route', _bare, ANY_PRINCIPAL),
+        _case('a sync token', _bare, SYNC, route=[Depends(require_sync_token)]),
+        _case(
+            'a sync token beside roles',
+            _bare,
+            roles('owner') + ' + sync token',
+            route=[Depends(require_sync_token), Depends(require_roles('owner'))],
+        ),
+        _case('an open path', _bare, OPEN, path='/health'),
+        _case('an open path with a check', _a_signed_in_user, f'open path, but {ANY_USER}', path='/health'),
     ],
 )
-def test_the_walk_reads_the_access_of_every_shape_a_dependency_takes(build, expected):
-    assert access_of(_single_route(build())) == expected
-
-
-def test_the_roles_are_compared_as_a_set():
-    assert roles('owner', 'platform_admin') == roles('platform_admin', 'owner')
+def test_the_walk_reads_the_access_of_every_shape_a_dependency_takes(shape, expected):
+    assert access_of(_single_route(*shape)) == expected
 
 
 def test_the_walk_tells_a_route_the_contract_does_not_name_from_a_changed_and_a_missing_one():
+    wide, narrow = roles('owner', 'branch_admin'), roles('owner')
     contract = {
-        ('GET', '/admin/users'): ADMINS,
-        ('GET', '/admin/credentials'): CREDENTIAL_ADMINS,
+        ('GET', '/admin/users'): wide,
+        ('GET', '/admin/credentials'): narrow,
         ('GET', '/me'): ANY_USER,
         ('GET', '/removed'): OPEN,
     }
     actual = [
-        ('GET', '/admin/users', ADMINS),  # as named
-        ('GET', '/admin/credentials', ADMINS),  # widened
+        ('GET', '/admin/users', wide),  # as named
+        ('GET', '/admin/credentials', wide),  # widened
         ('GET', '/me', ANY_PRINCIPAL),  # its check is gone
         ('GET', '/brand-new', OPEN),  # nobody named it
     ]
@@ -492,9 +403,9 @@ def test_the_walk_tells_a_route_the_contract_does_not_name_from_a_changed_and_a_
 
 
 def test_both_copies_of_a_mirrored_router_are_held_to_the_one_entry():
-    contract = {('POST', '/auth/admin/users'): ADMINS}
+    contract = {('POST', '/auth/admin/users'): roles('owner')}
     actual = [
-        ('POST', '/auth/admin/users', ADMINS),
+        ('POST', '/auth/admin/users', roles('owner')),
         ('POST', '/dashboard/auth/admin/users', ANY_USER),
     ]
 
