@@ -146,10 +146,9 @@ export function createManualEntryEditor(config, host) {
       if (host.isSupersededRequest(error) || !request.isCurrent()) return;
       host.showError(error.message, { retry: () => editor.load() });
     } finally {
-      if (request.isCurrent()) {
-        host.setFilterLoading(filter, false);
-        request.finish();
-      }
+      // Same rule as runViewLoad: a load cancelled by a tab switch has no successor to enable the button again.
+      if (!request.hasSuccessor()) host.setFilterLoading(filter, false);
+      if (request.isCurrent()) request.finish();
     }
   };
 

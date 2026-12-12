@@ -394,6 +394,54 @@ test('review: a failed load offers a retry; an empty answer leaves nothing to sa
   assert.equal(errors(env).length, shown);
 });
 
+// The refresh button is held by the newest load, which gives it back however it ends; a replaced load leaves it alone.
+const loadingStates = (env) => env.log.filter((entry) => entry[0] === 'setFilterLoading').map((entry) => entry[2]);
+
+test('review: a load cancelled by leaving the tab gives the refresh button back and raises no error', async () => {
+  // Nothing replaces a cancelled load, so no newer load will ever enable the button it disabled.
+  const { env } = page(REVIEW);
+  env.stale.add(env.requestCount + 1);
+  env.script(REVIEW.get, fail('gone', 0, 'superseded'));
+  await REVIEW.filter(env).load.dispatch('click');
+  assert.deepEqual(loadingStates(env), [true, false]);
+  assert.equal(errors(env).length, 0);
+});
+
+test('review: a load cancelled after it drew, while it waits for the sync status, still gives the button back', async () => {
+  let openGate;
+  const gate = new Promise((resolve) => { openGate = resolve; });
+  const { env } = page(REVIEW, { loadSyncStatus: () => gate });
+  env.script(REVIEW.get, ok(REVIEW.rows));
+  const load = REVIEW.filter(env).load.dispatch('click');
+  await tick();
+  assert.deepEqual(loadingStates(env), [true]);
+
+  env.stale.add(env.requestCount);
+  openGate();
+  await load;
+  assert.deepEqual(loadingStates(env), [true, false]);
+});
+
+test('review: a load replaced by a newer one leaves the button busy until the newer one ends', async () => {
+  let openGate;
+  const gate = new Promise((resolve) => { openGate = resolve; });
+  const { env } = page(REVIEW, { loadSyncStatus: () => gate });
+  env.script(REVIEW.get, ok(REVIEW.rows), { hold: true });
+  const filter = REVIEW.filter(env);
+  const older = filter.load.dispatch('click');
+  await tick();
+  env.stale.add(env.requestCount);
+  const newer = filter.load.dispatch('click');
+  await tick();
+
+  openGate();
+  await older;
+  assert.deepEqual(loadingStates(env), [true, true], 'the older load ended; the newer one still holds the button');
+  env.release(REVIEW.get, ok(REVIEW.rows));
+  await newer;
+  assert.deepEqual(loadingStates(env), [true, true, false]);
+});
+
 test('review: discarding restores the loaded values and pickers, and does nothing before the first load', async () => {
   const idle = page(REVIEW);
   idle.impl.setActiveView(REVIEW.view);
