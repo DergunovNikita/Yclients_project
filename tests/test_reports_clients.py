@@ -267,6 +267,22 @@ async def test_only_mature_clients_with_no_return_are_churned(async_session):
 
 
 @pytest.mark.asyncio
+async def test_the_pending_note_starts_the_day_after_the_last_day_a_client_could_have_left(async_session):
+    """Churn cutoff is 2025-10-17: a window ending on it is complete, one day later it has clients still able to return.
+
+    A note one day early would warn about a window that has no recent clients; one day late would stay silent
+    about the first day that has them.
+    """
+    await _base(async_session)
+
+    on_cutoff = await build_revenue_at_risk(request(async_session, date(2025, 10, 1), date(2025, 10, 17)))
+    day_after = await build_revenue_at_risk(request(async_session, date(2025, 10, 1), date(2025, 10, 18)))
+
+    assert NOTE_RECENT_CLIENTS_PENDING not in note_titles(on_cutoff)
+    assert NOTE_RECENT_CLIENTS_PENDING in note_titles(day_after)
+
+
+@pytest.mark.asyncio
 async def test_churn_window_opened_at_the_dawn_of_the_calendar_does_not_overflow(async_session):
     await _base(async_session)
     seed = Seed()
