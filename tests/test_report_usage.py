@@ -195,7 +195,8 @@ async def test_failures_are_recorded_with_their_status(async_session, usage_app,
 
     assert (bad.status_code, unavailable.status_code, crashed.status_code, defect.status_code) == (400, 503, 500, 500)
     rows = await _events(async_session)
-    assert [row.status_code for row in rows] == [400, 503, 500, 500]
+    # Each event is written by its own task: on PostgreSQL the ids do not follow the order of the requests.
+    assert sorted(row.status_code for row in rows) == [400, 500, 500, 503]
     assert all(row.source_status is None for row in rows)
 
 
