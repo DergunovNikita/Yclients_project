@@ -405,6 +405,18 @@ def _plan_row_edited(
     return (company_id, staff_id) in edited_staff_keys
 
 
+def _in_submitted_category(row: dict[str, Any], category_by_staff: dict[tuple[int, int], str]) -> dict[str, Any]:
+    """A foreign row kept for a staff member the save was given, filed under the category the save gives them.
+
+    The value stays; only a different category is replaced, so that one month never names two categories for one
+    employee: the plan rows come out the same in every reader, whichever of them it meets first.
+    """
+    category = category_by_staff.get((row['company_id'], row['staff_id']))
+    if category is None or row['staff_category'] not in STAFF_CATEGORIES or row['staff_category'] == category:
+        return row
+    return {**row, 'staff_category': category}
+
+
 def _generated_plan_rows(
     *,
     normalized_branches: list[dict[str, Any]],
@@ -470,12 +482,15 @@ def _generated_plan_rows(
             })
 
     if not replace_existing_plan:
+        category_by_staff = {
+            (int(row['company_id']), int(row['staff_id'])): row['staff_category'] for row in normalized_staff
+        }
         for row in legacy_plan_values:
             key = (row['company_id'], row['staff_id'], row['metric_code'])
             if key not in generated_metric_keys and not _plan_row_edited(
                 row['company_id'], row['staff_id'], edited_branch_ids, edited_staff_keys
             ):
-                rows.append(row)
+                rows.append(_in_submitted_category(row, category_by_staff))
     return rows
 
 

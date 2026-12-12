@@ -10,7 +10,7 @@ so a plan save leaves no stale role anywhere.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, NamedTuple, Optional
@@ -125,6 +125,34 @@ def role_segments_with_events(
             barber_ids=barber_ids or None,
             events=[event for event in opz_events if segment_start <= event.event_date <= segment_end],
         )
+
+
+def plan_row_recency(row: Any) -> tuple[Any, int]:
+    """The order of the plan rows that name a staff category: the newest `updated_at` wins, the later row on a tie.
+
+    One order for every reader of the plan category (the monthly roles, the editors' administrator set, the Plan/fact
+    rows): SQL gives no order, so what a reader sees last must never decide. A save writes all its rows with one
+    `updated_at`, so the tie only separates rows of one save when the data was put there by hand.
+    """
+    return row.updated_at, row.id
+
+
+def newest_plan_categories(input_rows: Iterable[Any], metric_rows: Iterable[Any]) -> dict[int, str]:
+    """The category the plan of one month gives each employee; nobody named only by a row without a category.
+
+    A `PlanMetric` row beats a `PlanStaffInput` row, as in `_resolve_staff_role_periods`; among rows of a kind the
+    newest wins (`plan_row_recency`). Rows carry `id`, `staff_id`, `staff_category` and `updated_at`.
+    """
+    categories: dict[int, str] = {}
+    for rows in (input_rows, metric_rows):
+        by_staff: dict[int, list[Any]] = defaultdict(list)
+        for row in rows:
+            if row.staff_category in STAFF_CATEGORIES:
+                by_staff[int(row.staff_id)].append(row)
+        categories.update({
+            staff_id: max(staff_rows, key=plan_row_recency).staff_category for staff_id, staff_rows in by_staff.items()
+        })
+    return categories
 
 
 async def administrator_role_periods_by_company(
@@ -316,6 +344,7 @@ async def _resolve_staff_role_periods(
     input_rows = (
         await db.execute(
             select(
+                PlanStaffInput.id,
                 PlanStaffInput.company_id,
                 PlanStaffInput.staff_id,
                 PlanStaffInput.period_start,
@@ -333,6 +362,7 @@ async def _resolve_staff_role_periods(
     metric_rows = (
         await db.execute(
             select(
+                PlanMetric.id,
                 PlanMetric.company_id,
                 PlanMetric.staff_id,
                 PlanMetric.period_start,
@@ -379,11 +409,7 @@ async def _resolve_staff_role_periods(
                     if row.period_start <= slice_end and row.period_end >= slice_start
                 ]
                 candidates = metric_candidates or input_candidates
-                selected = max(
-                    candidates,
-                    key=lambda row: row.updated_at,
-                    default=None,
-                )
+                selected = max(candidates, key=plan_row_recency, default=None)
                 category = selected.staff_category if selected is not None else fallback
                 if (
                     categorized
@@ -450,20 +476,20 @@ async def admin_staff_ids_by_company(
     plan_metric_codes = {metric['code'] for metric in (await metric_catalog(db, company_ids)).metrics}
     plan_rows = (
         await db.execute(
-            select(PlanMetric.staff_id, PlanMetric.staff_category)
-            .where(
+            select(PlanMetric.id, PlanMetric.staff_id, PlanMetric.staff_category, PlanMetric.updated_at).where(
                 PlanMetric.period_start == plan_start,
                 PlanMetric.period_end == plan_end,
                 PlanMetric.company_id.in_(company_ids),
                 PlanMetric.staff_id.is_not(None),
                 PlanMetric.metric_code.in_(plan_metric_codes),
             )
-            .distinct()
         )
     ).all()
     input_rows = (
         await db.execute(
-            select(PlanStaffInput.staff_id, PlanStaffInput.staff_category).where(
+            select(
+                PlanStaffInput.id, PlanStaffInput.staff_id, PlanStaffInput.staff_category, PlanStaffInput.updated_at
+            ).where(
                 PlanStaffInput.period_start == plan_start,
                 PlanStaffInput.period_end == plan_end,
                 PlanStaffInput.company_id.in_(company_ids),
@@ -471,16 +497,7 @@ async def admin_staff_ids_by_company(
             )
         )
     ).all()
-    plan_category_by_staff = {
-        int(row.staff_id): row.staff_category
-        for row in input_rows
-        if row.staff_category in STAFF_CATEGORIES
-    }
-    plan_category_by_staff.update({
-        int(row.staff_id): row.staff_category
-        for row in plan_rows
-        if row.staff_category in STAFF_CATEGORIES
-    })
+    plan_category_by_staff = newest_plan_categories(input_rows, plan_rows)
 
     out: dict[int, list[int]] = {int(company_id): [] for company_id in company_ids}
     for row in staff_rows:
