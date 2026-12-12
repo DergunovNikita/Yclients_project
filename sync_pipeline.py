@@ -203,7 +203,7 @@ def _upsert_catalog(db, model, company_id: int, rows: list[dict], key_column, ro
             _apply_fields(obj, fields)
 
 
-def _sync_catalog(db, company_id: int, title: str, fetch, model, key_column, row_key, to_fields) -> bool:
+def _sync_catalog(db, company_id: int, title: str, *, fetch, model, key_column, row_key, to_fields) -> bool:
     """Shared body of the catalog steps: header, fetch, upsert and commit, one log shape for all of them.
 
     `fetch` runs outside the try on purpose: an error there is left to `run_sync_step`, which records it as a raise.
@@ -872,11 +872,11 @@ def sync_service_categories(api: YClientsAPI, db, company_id: str, *, db_company
         db,
         db_company_id,
         'Категории услуг',
-        lambda: api.get_service_categories(company_id),
-        ServiceCategoryCatalog,
-        ServiceCategoryCatalog.category_id,
-        lambda c: c.get('id'),
-        lambda c: {'title': c.get('title', ''), 'weight': c.get('weight'), 'api_id': c.get('api_id')},
+        fetch=lambda: api.get_service_categories(company_id),
+        model=ServiceCategoryCatalog,
+        key_column=ServiceCategoryCatalog.category_id,
+        row_key=lambda c: c.get('id'),
+        to_fields=lambda c: {'title': c.get('title', ''), 'weight': c.get('weight'), 'api_id': c.get('api_id')},
     )
 
 
@@ -1154,11 +1154,11 @@ def sync_accounts(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         db,
         db_company_id,
         'Кассы',
-        lambda: api.get_accounts(company_id),
-        AccountCatalog,
-        AccountCatalog.account_id,
-        lambda a: a.get('id'),
-        lambda a: {'title': a.get('title', ''), 'type': a.get('type'), 'comment': a.get('comment')},
+        fetch=lambda: api.get_accounts(company_id),
+        model=AccountCatalog,
+        key_column=AccountCatalog.account_id,
+        row_key=lambda a: a.get('id'),
+        to_fields=lambda a: {'title': a.get('title', ''), 'type': a.get('type'), 'comment': a.get('comment')},
     )
 
 
@@ -1169,11 +1169,11 @@ def sync_good_categories(api: YClientsAPI, db, company_id: str, *, db_company_id
         db,
         db_company_id,
         'Категории товаров',
-        lambda: api.get_good_categories(company_id),
-        GoodCategoryCatalog,
-        GoodCategoryCatalog.category_id,
-        lambda c: c.get('id'),
-        lambda c: {'title': c.get('title', ''), 'parent_category_id': c.get('parent_category_id')},
+        fetch=lambda: api.get_good_categories(company_id),
+        model=GoodCategoryCatalog,
+        key_column=GoodCategoryCatalog.category_id,
+        row_key=lambda c: c.get('id'),
+        to_fields=lambda c: {'title': c.get('title', ''), 'parent_category_id': c.get('parent_category_id')},
     )
 
 
@@ -1184,11 +1184,11 @@ def sync_goods(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         db,
         db_company_id,
         'Товары',
-        lambda: api.get_goods(company_id),
-        GoodCatalog,
-        GoodCatalog.good_id,
-        lambda g: g.get('good_id') or g.get('id') or None,
-        lambda g: {
+        fetch=lambda: api.get_goods(company_id),
+        model=GoodCatalog,
+        key_column=GoodCatalog.good_id,
+        row_key=lambda g: g.get('good_id') or g.get('id') or None,
+        to_fields=lambda g: {
             'title': g.get('title', ''),
             'cost': g.get('cost'),
             'actual_cost': g.get('actual_cost'),
