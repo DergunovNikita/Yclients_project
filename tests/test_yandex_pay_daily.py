@@ -884,6 +884,37 @@ async def test_the_periods_table_and_charts_run_on_a_full_axis_and_compare(clien
 
 
 @pytest.mark.asyncio
+async def test_a_sum_for_a_day_without_a_shift_is_flagged_only_when_there_is_one(client, seeded):
+    """A "check the shift schedule" warning that names nobody sends the owner after a mistake that is not there."""
+    seeded.add_all([_pay(1, 9, 100.0), _shift(ADMIN_A, 10, 22), _entry(DAY, ADMIN_A, 25)])
+    await seeded.commit()
+
+    def by_admin(data):
+        rows = next(item for item in data['tables'] if item['id'] == 'by_admin')['rows']
+        return {row['staff_id']: row for row in rows}
+
+    on_shift = await _shifts_report(client)
+
+    assert NOTE_OFF_SHIFT not in note_titles(on_shift)
+    row = by_admin(on_shift)[ADMIN_A]
+    assert (row['off_shift'], row['yandex_pay'], row['yandex_pay_in_share']) == (0.0, 25.0, 25.0)
+
+    # The same administrator types a sum for the 5th, which they do not work: now there is something to flag.
+    seeded.add(_entry(date(2026, 12, 5), ADMIN_A, 30))
+    await seeded.commit()
+    seeded.info.clear()
+
+    off_shift = await _shifts_report(client)
+
+    (note,) = notes_titled(off_shift, NOTE_OFF_SHIFT)
+    assert note['kind'] == 'warning'
+    row = by_admin(off_shift)[ADMIN_A]
+    assert (row['off_shift'], row['yandex_pay'], row['yandex_pay_in_share'], row['share_pct']) == (
+        30.0, 55.0, 25.0, 25.0
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_shift_that_took_no_payment_is_still_a_shift(client, seeded):
     # B works the 4th without a single cashless payment of their own: entering a sum that day is not "no shift".
     day = date(2026, 12, 4)
