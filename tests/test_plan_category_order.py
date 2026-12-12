@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 
 import dashboard_service
+import plan_settings
 import staff_roles
 from models import Company, Group, PlanMetric, PlanStaffInput, Staff
 from plan_settings import save_plan_settings
@@ -141,3 +142,30 @@ async def test_a_save_leaves_the_plan_naming_one_category_whatever_a_sheet_row_s
     assert {row.staff_category for row in rows} == {saved}
     assert (saved, 'revenue', SHEET) in {tuple(row) for row in rows}
     assert await _readers_say_administrator(async_session, staff_id) == _everyone(saved == 'administrator')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('rows', 'expected'),
+    [
+        ([('administrator', NEWER), ('barber', OLDER)], 'administrator'),
+        ([('barber', NEWER), ('administrator', NEWER)], 'administrator'),
+        ([('administrator', NEWER), ('barber', NEWER)], 'barber'),
+    ],
+    ids=['the newest row wins though it was stored first', 'at one moment the row stored later wins (administrator)',
+         'at one moment the row stored later wins (barber)'],
+)
+async def test_the_editor_gives_a_sheet_only_month_the_category_of_the_same_winner(async_session, rows, expected):
+    """Catches the editor choosing the category of a sheet-only month by the order the rows came in: it is what the
+    save then pins on the employee, so it must be the category every reader sees for these rows."""
+    await _seed_people(async_session)
+    for number, (category, at) in enumerate(rows):
+        # Codes of the editor's inputs, the later row's first in the index order: a tie must go by the id.
+        async_session.add(_metric_row(10, category, at, ('avg_check_total', 'clients')[number]))
+        await async_session.flush()
+    await async_session.commit()
+
+    _, inputs, _ = await plan_settings._plan_settings_snapshot(async_session, START, END, [1])
+
+    assert inputs[10].staff_category == expected
+    assert (await _readers_say_administrator(async_session, 10)) == _everyone(expected == 'administrator')

@@ -47,7 +47,7 @@ from plan_values import (
     setting_has_values,
 )
 from portal_audit import log_portal_audit
-from staff_roles import drop_role_period_caches, period_relevant_staff_clause
+from staff_roles import drop_role_period_caches, period_relevant_staff_clause, plan_row_recency
 
 
 def _payload_branch_setting(
@@ -144,7 +144,7 @@ async def _plan_settings_snapshot(
             continue
         legacy_values.setdefault(staff_id, {})[row.metric_code] = float(row.value)
         current = legacy_meta.get(staff_id)
-        if current is None or row.updated_at > current.updated_at:
+        if current is None or plan_row_recency(row) > plan_row_recency(current):
             legacy_meta[staff_id] = row
     position_by_staff = {
         int(row.id): row.position
