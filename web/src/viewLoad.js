@@ -8,8 +8,8 @@
  * @param {(request: object) => Promise<{data: *}>} load.fetch must pass `request.signal` to the transport
  * @param {(data: *) => void} load.render draws the payload; whatever else must precede the loader lifting goes here
  * @param {() => *} load.retry offered next to the error message
- * @param {object} host `beginViewRequest`, `clearError`, `loadSyncStatus`, `markViewLoaded`, `showError`,
- *   `isSupersededRequest`
+ * @param {object} host `beginViewRequest` (a latest-request handle: `signal`, `isCurrent`, `hasSuccessor`, `finish`),
+ *   `clearError`, `loadSyncStatus`, `markViewLoaded`, `showError`, `isSupersededRequest`
  * @returns {Promise<boolean>} whether this call drew its payload
  */
 export async function runViewLoad({ view, setLoading, fetch, render, retry }, host) {
@@ -33,10 +33,9 @@ export async function runViewLoad({ view, setLoading, fetch, render, retry }, ho
     host.showError(error.message, { retry });
     return false;
   } finally {
-    // A superseded request must neither re-enable the button nor stop the loader its successor just started.
-    if (request.isCurrent()) {
-      setLoading(false);
-      request.finish();
-    }
+    // The newest request owns the button, however it ends: a cancelled one (tab switch, session end) has no successor
+    // to enable it. A replaced request leaves it to the newer one, and only the current request stops the loader.
+    if (!request.hasSuccessor()) setLoading(false);
+    if (request.isCurrent()) request.finish();
   }
 }
