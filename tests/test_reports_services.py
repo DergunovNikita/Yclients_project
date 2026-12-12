@@ -9,7 +9,7 @@ import pytest_asyncio
 import dashboard_reports
 import dashboard_service
 import reports_services
-from report_helpers import cards as _cards, note_titles, table as _table
+from report_helpers import cards as _cards, note_titles, notes_titled, table as _table
 from report_payload import ReportRequest
 from models import Appointment, Company, FinancialTransaction, Group, ServiceCatalog, Staff, Transaction
 
@@ -315,7 +315,8 @@ async def test_combos_table_exactly_at_the_cap_does_not_claim_to_be_cut(async_se
     over_the_cap = await _report(async_session, 'service_combos')
 
     assert len(_table(over_the_cap, 'combos')['rows']) == 3
-    assert reports_services.NOTE_PAIRS_CAPPED in note_titles(over_the_cap)
+    (capped,) = notes_titled(over_the_cap, reports_services.NOTE_PAIRS_CAPPED)
+    assert capped['kind'] == 'info'  # the cut is a fact about the table, not a fault of the data
 
 
 @pytest.mark.asyncio
