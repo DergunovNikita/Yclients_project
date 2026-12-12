@@ -7,7 +7,6 @@ no order. Rows that disagree get there from outside the editor (the old sheet): 
 """
 
 from datetime import date, datetime
-
 from types import SimpleNamespace
 
 import pytest
@@ -324,3 +323,103 @@ async def test_a_new_staff_row_with_nothing_typed_takes_the_newest_sheet_categor
     )).scalar_one()
     assert set(rows) == {saved_input} == {'barber'}
     assert await _readers_say_administrator(async_session, 20) == _everyone(False)
+
+
+@pytest.mark.asyncio
+async def test_the_newest_sheet_category_is_the_one_adopted_whatever_order_the_rows_were_stored_in(
+    async_session, freeze_now
+):
+    """Catches the foreign rows being read in no order: the adopted category would be the last row the database
+    returned, not the newest, and the older row stored later is the one that wins on a plain read of the table."""
+    person = STAFF_PAYLOAD['administrator']
+    await _seed_people(async_session)
+    async_session.add(_metric_row(20, 'barber', NEWER, code='revenue'))
+    await async_session.flush()
+    async_session.add(_metric_row(20, 'administrator', OLDER, code='opz_qty'))
+    await async_session.commit()
+    freeze_now(SAVED_AT)
+
+    await save_plan_settings(async_session, MONTH, [BRANCH], [person], actor_user_id=None, portal_account_id=None)
+
+    async_session.expire_all()
+    saved_input = (await async_session.execute(
+        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 20)
+    )).scalar_one()
+    assert saved_input == 'barber'
+
+
+@pytest.mark.asyncio
+async def test_a_sheet_row_without_a_category_is_not_adopted(async_session, freeze_now):
+    """Catches the newest sheet row naming no category being adopted as the category of the person: the column
+    takes none, and the save would fail instead of keeping the category the older rows give."""
+    person = STAFF_PAYLOAD['administrator']
+    await _seed_people(async_session)
+    async_session.add_all([
+        _metric_row(20, 'barber', OLDER, code='revenue'),
+        _metric_row(20, None, NEWER, code='opz_qty'),
+    ])
+    await async_session.commit()
+    freeze_now(SAVED_AT)
+
+    await save_plan_settings(async_session, MONTH, [BRANCH], [person], actor_user_id=None, portal_account_id=None)
+
+    async_session.expire_all()
+    saved_input = (await async_session.execute(
+        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 20)
+    )).scalar_one()
+    assert saved_input == 'barber'
+
+
+@pytest.mark.asyncio
+async def test_a_sheet_row_of_another_branch_is_not_adopted(async_session, freeze_now):
+    """Catches a plan row filed under another branch deciding the category of an employee of this one: no reader
+    counts it for him, so a new empty row must keep the default of his position."""
+    person = STAFF_PAYLOAD['barber']
+    await _seed_people(async_session)
+    async_session.add(Company(id=2, title='B', group_id=1, portal_account_id=1))
+    await async_session.flush()
+    async_session.add(PlanMetric(
+        period_start=START, period_end=END, company_id=2, staff_id=10, staff_category='administrator',
+        metric_code='revenue', value=10.0, source=SHEET, updated_at=NEWER,
+    ))
+    await async_session.commit()
+    freeze_now(SAVED_AT)
+
+    await save_plan_settings(
+        async_session, MONTH, [BRANCH, {'company_id': 2, 'group_pcts': {}}], [person],
+        actor_user_id=None, portal_account_id=None,
+    )
+
+    async_session.expire_all()
+    saved_input = (await async_session.execute(
+        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 10)
+    )).scalar_one()
+    assert saved_input == 'barber'
+
+
+@pytest.mark.asyncio
+async def test_an_input_built_from_sheet_rows_decides_nothing_against_the_sheet(async_session, freeze_now):
+    """Catches a plain save turning a person into the other category when the editor's own category came from
+    sheet rows that name none (the position's default instead): the roles and the editors go by the newest sheet row
+    that does, and the save must leave them as they were."""
+    await _seed_people(async_session)
+    async_session.add_all([
+        # An input code, but no category: the editor falls back to the position and offers a barber.
+        _metric_row(10, None, OLDER, code='reviews_qty'),
+        _metric_row(10, 'administrator', NEWER, code='revenue'),
+    ])
+    await async_session.commit()
+    before = await _readers_say_administrator(async_session, 10)
+    assert before == _everyone(True)
+    freeze_now(SAVED_AT)
+    _, inputs, _ = await plan_settings._plan_settings_snapshot(async_session, START, END, [1])
+    shown = {
+        'company_id': 1, 'staff_id': 10, 'staff_category': inputs[10].staff_category,
+        'reviews_qty': inputs[10].reviews_qty,
+    }
+    assert shown['staff_category'] == 'barber'
+
+    await save_plan_settings(async_session, MONTH, [BRANCH], [shown], actor_user_id=None, portal_account_id=None)
+
+    async_session.expire_all()
+    assert await _readers_say_administrator(async_session, 10) == before

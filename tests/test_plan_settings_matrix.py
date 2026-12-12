@@ -507,6 +507,20 @@ SCENARIOS = {
         seed=SAVED_WITH_SHEET_ROWS_OF_ANOTHER_CATEGORY,
         steps=[Step([BRANCH_1, BRANCH_2], [BARBER_10, ADMIN_20], _sheet_rows_follow_the_saved_category, [], [])],
     ),
+    'a sheet row of a carried-over fired staff member follows his saved category too': Scenario(
+        seed=_merge(
+            SAVED_WITH_FIRED_STAFF,
+            _tables(metrics=[_metric(1, 12, 'administrator', 'extra_services_qty', 222, source=SHEET, at=SEEDED)]),
+        ),
+        steps=[Step(
+            *FULL_PAYLOAD,
+            lambda at: _merge(
+                _fired_staff_carried_over(at),
+                _tables(metrics=[_metric(1, 12, 'barber', 'extra_services_qty', 222, source=SHEET, at=SEEDED)]),
+            ),
+            [], [],
+        )],
+    ),
     'a fired staff member with a plan is carried over, a portal account is not': Scenario(
         seed=SAVED_WITH_FIRED_STAFF,
         steps=[Step(*FULL_PAYLOAD, _fired_staff_carried_over, [], [])],

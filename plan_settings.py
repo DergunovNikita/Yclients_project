@@ -416,11 +416,12 @@ def _adopt_foreign_category(
     legacy_plan_values: list[dict[str, Any]],
     edited_staff_keys: set[tuple[int, int]],
 ) -> None:
-    """A new staff row with nothing typed decides nothing: it takes the category the foreign rows of its month give.
+    """A staff row with nothing typed and no input stored decides nothing: it takes the category the foreign rows give.
 
-    Its category is the editor's default from the position, and filing it over a sheet row that says otherwise would
-    turn that person into the other one in every report. A row with values typed (every submitted row under
-    `replace_existing_plan`) or with an input already saved decides its category itself.
+    Its category is the editor's default (the position, or the sheet rows of the input fields), and filing it over a
+    sheet row that says otherwise would turn that person into the other one in every report. A row with values typed
+    (every submitted row under `replace_existing_plan`) or with a stored input decides its category itself. An input
+    the snapshot builds out of sheet rows has no `id`: it is not stored, so it decides nothing either.
     """
     foreign_category: dict[tuple[int, int], str] = {}
     for row in legacy_plan_values:  # oldest first, so the newest wins
@@ -428,7 +429,8 @@ def _adopt_foreign_category(
             foreign_category[(row['company_id'], row['staff_id'])] = row['staff_category']
     for row in normalized_staff:
         key = (int(row['company_id']), int(row['staff_id']))
-        if key[1] not in saved_staff_inputs and key not in edited_staff_keys and key in foreign_category:
+        stored = saved_staff_inputs.get(key[1])
+        if (stored is None or stored.id is None) and key not in edited_staff_keys and key in foreign_category:
             row['staff_category'] = foreign_category[key]
 
 
