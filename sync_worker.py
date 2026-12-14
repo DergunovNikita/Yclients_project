@@ -105,7 +105,7 @@ def reap_orphans_if_no_sync_running(database: Database, db, control: SyncControl
     """
     if control.get_running_run(db) is None and not jobs.has_running_job(db):
         return
-    with control.probe_idle_lock(database.engine) as no_sync_running:
+    with control.held_lock(database.engine) as no_sync_running:
         if not no_sync_running:
             return
         abandoned = control.cleanup_stale_runs(db)

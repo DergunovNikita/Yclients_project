@@ -1,7 +1,10 @@
 from argparse import Namespace
 from datetime import date
 
+import pytest
+
 from scripts import backfill_staff_schedules
+from sync_control import SyncControlService
 
 
 class FakeQuery:
@@ -61,7 +64,9 @@ class FakeDatabase:
         return self.session
 
 
-class FakeControl:
+class FakeControl(SyncControlService):
+    """The real held_lock over a lock that is a recording: pg_try_advisory_lock does not exist on SQLite."""
+
     def __init__(self, acquired):
         self.acquired = acquired
         self.released = False
@@ -107,12 +112,18 @@ def test_company_start_includes_previous_day_for_overnight_shift():
 
 
 def test_backfill_refuses_to_run_while_sync_lock_is_held(monkeypatch):
-    session = FakeSession()
+    # A branch exists, so a backfill that ignored the lock would go on to load credentials instead of exiting 1.
+    session = CompanySession()
     database = FakeDatabase(session)
     control = FakeControl(acquired=False)
     monkeypatch.setattr(backfill_staff_schedules, 'parse_args', _args)
     monkeypatch.setattr(backfill_staff_schedules, 'init_database', lambda *_args: database)
     monkeypatch.setattr(backfill_staff_schedules, 'SyncControlService', lambda: control)
+
+    def must_not_load(*_args):
+        raise AssertionError('the backfill went on although a sync holds the lock')
+
+    monkeypatch.setattr(backfill_staff_schedules, 'load_credentials_for_companies_sync', must_not_load)
 
     assert backfill_staff_schedules.main() == 1
     assert control.released is False
@@ -197,6 +208,41 @@ def _patch_main(monkeypatch, session, **args):
     monkeypatch.setattr(backfill_staff_schedules, 'init_database', lambda *_args: database)
     monkeypatch.setattr(backfill_staff_schedules, 'SyncControlService', lambda: control)
     return control
+
+
+def test_backfill_releases_the_lock_and_closes_everything_when_the_run_crashes(monkeypatch):
+    """A crash mid-run (YClients down, a DB error) must not leave the sync lock held: every later sync would
+    answer 'already_running' until someone restarted a pooled connection."""
+    session = CompanySession()
+    control = _patch_main(monkeypatch, session)
+
+    def crash(*_args):
+        raise RuntimeError('YClients is down')
+
+    monkeypatch.setattr(backfill_staff_schedules, 'load_credentials_for_companies_sync', crash)
+
+    with pytest.raises(RuntimeError, match='YClients is down'):
+        backfill_staff_schedules.main()
+
+    assert control.released is True
+    assert control.acquired_on.closed is True
+    assert session.closed is True
+
+
+def test_backfill_closes_the_session_and_the_lock_connection_when_the_release_fails(monkeypatch):
+    session = FakeSession()
+    control = _patch_main(monkeypatch, session)
+
+    def failing_release(db):
+        raise RuntimeError('unlock failed')
+
+    control.release_lock = failing_release
+
+    with pytest.raises(RuntimeError, match='unlock failed'):
+        backfill_staff_schedules.main()
+
+    assert control.acquired_on.closed is True
+    assert session.closed is True
 
 
 def test_backfill_refuses_a_credential_id_that_is_not_stored_and_active(monkeypatch):

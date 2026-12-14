@@ -119,7 +119,7 @@ class SyncJobService:
         phantom run in the dashboard. Only jobs whose start is older than max_running_minutes are
         reaped, so a job actively processed by a live worker is never touched.
 
-        Call only while holding the sync lock (SyncControlService.probe_idle_lock): a long first
+        Call only while holding the sync lock (SyncControlService.held_lock): a long first
         `full` legitimately runs for hours, and while the lock is held its job is alive.
         """
         if max_running_minutes <= 0:

@@ -55,8 +55,10 @@ def load_migration(filename, module_name):
 class FakeConnection:
     def __init__(self):
         self.closed = False
+        self.options = {}
 
-    def execution_options(self, **_kwargs):
+    def execution_options(self, **kwargs):
+        self.options.update(kwargs)
         return self
 
     def close(self):

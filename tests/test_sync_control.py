@@ -526,7 +526,8 @@ def test_run_sync_job_reports_whether_the_run_was_scoped(monkeypatch, tmp_path, 
         monkeypatch.setattr(sync_orchestrator.SyncJobService, 'record_event', lambda *a, **k: None)
         monkeypatch.setattr(sync_orchestrator.SyncJobService, 'update_progress', lambda *a, **k: None)
         monkeypatch.setattr(sync_orchestrator, 'execute_sync', lambda **kwargs: {'success': True, 'step_results': []})
-        monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', lambda self, message: None)
+        sent = []
+        monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', lambda self, message: sent.append(message))
         monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
 
         result = sync_orchestrator.run_sync_job(
@@ -535,6 +536,9 @@ def test_run_sync_job_reports_whether_the_run_was_scoped(monkeypatch, tmp_path, 
 
         state = control_cls().get_state_values(session, ['last_successful_sync_at', UNSCOPED_SUCCESS_STATE_KEY])
         assert result['status'] == 'success'
+        # The message is built after control_db is closed, from what was read while the session was alive; read off
+        # the expired run it would raise, be swallowed as best-effort, and the owner would never hear of the run.
+        assert len(sent) == 1
         assert state['last_successful_sync_at'] is not None
         assert (state[UNSCOPED_SUCCESS_STATE_KEY] is not None) is (not expected_scoped)
 
@@ -699,11 +703,9 @@ def test_run_sync_job_closes_connections_when_acquire_lock_itself_raises(monkeyp
 
 def test_run_sync_job_closes_connections_when_release_lock_raises_after_create_run_failure(monkeypatch, tmp_path):
     """release_lock() itself can raise (lock_conn going stale is exactly the failure mode
-    it exists to guard against). The except-block after create_run()/build_log_path()
-    failure calls release_lock() then lock_conn.close()/control_db.close() as bare
-    sequential statements -- if release_lock() raises, both close() calls are skipped and
-    lock_conn leaks, the same failure mode this whole dedicated-connection fix targets,
-    just reached through a third trigger.
+    it exists to guard against). The release sits in held_lock's finally, so a failing
+    release() must not skip lock_conn.close() -- a leaked lock_conn is the failure mode the
+    dedicated-connection fix targets -- nor control_db.close().
     """
     import sync_orchestrator
 
@@ -744,8 +746,8 @@ def test_run_sync_job_closes_connections_when_release_lock_raises_after_create_r
 
 
 def test_run_sync_job_closes_connections_when_release_lock_raises_at_normal_finish(monkeypatch, tmp_path):
-    """Same gap as above, at the far more common site: the final finally block that runs
-    after every sync, success or failure. lock_conn sits idle -- unused -- for the run's
+    """Same as above, at the far more common site: the end of every sync, success or failure.
+    lock_conn sits idle -- unused -- for the run's
     whole duration, which for `full` mode is hours (see docs/sync-and-infra.md), so a network
     middlebox dropping an idle connection before release_lock() runs is a realistic way
     to hit this, not just a contrived one.
@@ -802,11 +804,10 @@ def test_run_sync_job_releases_lock_even_when_notification_building_raises(monke
     was left aborted by an earlier failure (e.g. finish_run's own multi-statement commit
     sequence failing partway through), that SELECT raised too -- directly inside `finally`,
     before the release/close block, leaking the lock exactly like the windows already
-    closed elsewhere in this function. This test does not need to reproduce that exact
-    poisoned-session trigger (proven separately, against real PostgreSQL, in
-    tests/test_postgres_integration.py and by hand in this review); it pins the observable
-    behaviour that must hold regardless of *why* notification building fails: build_sync_message
-    raising for any reason must not prevent the release, and must not escape run_sync_job.
+    closed elsewhere in this function. This test does not reproduce that exact poisoned-session
+    trigger; it pins the observable behaviour that must hold regardless of *why* notification
+    building fails: build_sync_message raising for any reason must not prevent the release, and
+    must not escape run_sync_job.
     """
     import sync_orchestrator
 
@@ -857,6 +858,273 @@ def test_run_sync_job_releases_lock_even_when_notification_building_raises(monke
         'build_sync_message() raised and lock_conn was never closed'
     )
     assert database.control_db.closed, 'build_sync_message() raised and control_db was never closed'
+
+
+def _stub_locked_run(monkeypatch, tmp_path, *, execute_sync=None, finish_run=None, release_lock=None,
+                     acquired=True, create_run=None):
+    """run_sync_job with everything except the lock lifecycle stubbed; returns (database, events).
+
+    `events` lists, in order, the lock calls ('acquire', 'release') and the notification ('notify', with the state
+    of the lock connection at that moment); `built` collects the arguments the message was built from.
+    """
+    import sync_orchestrator
+
+    database = FakeDatabase()
+    events = []
+    built = []
+    real_connect = database.engine.connect
+
+    def tracking_connect():
+        database.lock_conn = real_connect()
+        return database.lock_conn
+
+    def notify(_self, _message):
+        events.append(('notify', {'lock_conn_closed': database.lock_conn.closed}))
+
+    def default_execute_sync(**_kwargs):
+        return {'success': True, 'step_results': [], 'window_start': None, 'window_end': None, 'companies_count': 0}
+
+    def default_release(_self, _db):
+        events.append('release')
+
+    control_cls = sync_orchestrator.SyncControlService
+    monkeypatch.setattr(database.engine, 'connect', tracking_connect)
+    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
+    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
+    monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
+    monkeypatch.setattr(control_cls, 'acquire_lock', lambda self, db: events.append('acquire') or acquired)
+    monkeypatch.setattr(control_cls, 'release_lock', release_lock or default_release)
+    monkeypatch.setattr(control_cls, 'cleanup_stale_runs', lambda self, db: None)
+    monkeypatch.setattr(control_cls, 'create_run',
+                        create_run or (lambda self, db, *a, **k: SyncRun(id=1, started_at=utcnow())))
+    monkeypatch.setattr(control_cls, 'finish_run', finish_run or (lambda self, *a, **k: None))
+    monkeypatch.setattr(control_cls, 'get_status_payload', lambda self, db: {'running': True})
+    monkeypatch.setattr(sync_orchestrator, 'execute_sync', execute_sync or default_execute_sync)
+    monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', notify)
+    monkeypatch.setattr(sync_orchestrator, 'build_sync_message', lambda **kwargs: built.append(kwargs) or 'message')
+    return database, events, built
+
+
+def _raise(message):
+    def raiser(*_args, **_kwargs):
+        raise RuntimeError(message)
+
+    return raiser
+
+
+@pytest.mark.parametrize('sync_raises', [False, True], ids=['sync_succeeds', 'sync_raises'])
+def test_run_sync_job_releases_the_lock_before_it_notifies(monkeypatch, tmp_path, sync_raises):
+    """Nothing that can hang or raise (Telegram, message building) may stand between the end of the run and the
+    release: a slow notification would otherwise keep every other sync 'already_running' while it waits."""
+    import sync_orchestrator
+
+    database, events, built = _stub_locked_run(
+        monkeypatch, tmp_path, execute_sync=_raise('sync broke') if sync_raises else None,
+    )
+
+    result = sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    assert result['status'] == ('failed' if sync_raises else 'success')
+    assert events == ['acquire', 'release', ('notify', {'lock_conn_closed': True})]
+    assert database.control_db.closed
+    # The message says what really happened to the run, not a fixed outcome.
+    (message,) = built
+    assert message['status'] == result['status']
+    assert message['error_message'] == ('sync broke' if sync_raises else None)
+    assert (message['mode'], message['trigger_type'], message['warning_count']) == ('incremental', 'manual', 0)
+    assert message['log_path'] == result['log_path']
+
+
+def test_run_sync_job_with_broken_bookkeeping_still_releases_closes_and_alerts(monkeypatch, tmp_path):
+    """The sync fails and then finish_run fails too (control_db poisoned): the lock is still released, both
+    connections still go back, the exception reaches the caller, and the owner is still told the run failed."""
+    import sync_orchestrator
+
+    database, events, built = _stub_locked_run(
+        monkeypatch, tmp_path, execute_sync=_raise('sync broke'), finish_run=_raise('control_db is poisoned'),
+    )
+
+    with pytest.raises(RuntimeError, match='control_db is poisoned'):
+        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    assert events == ['acquire', 'release', ('notify', {'lock_conn_closed': True})]
+    assert database.control_db.closed
+    (message,) = built
+    assert message['status'] == 'failed'
+    assert message['error_message'] == 'sync broke'
+
+
+def test_run_sync_job_still_alerts_about_a_finished_run_when_the_release_fails(monkeypatch, tmp_path):
+    """The run finished and only the unlock failed: the exception reaches the caller (it is the loud part), and the
+    owner is still told how the run itself ended instead of hearing nothing."""
+    import sync_orchestrator
+
+    database, events, built = _stub_locked_run(monkeypatch, tmp_path, release_lock=_raise('unlock failed'))
+
+    with pytest.raises(RuntimeError, match='unlock failed'):
+        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    assert events == ['acquire', ('notify', {'lock_conn_closed': True})]
+    assert [message['status'] for message in built] == ['success']
+    assert database.control_db.closed
+
+
+def test_run_sync_job_when_the_lock_is_held_elsewhere_releases_nothing_and_closes_both(monkeypatch, tmp_path):
+    """Unlocking a lock this process never took would do nothing useful (and log a false warning); the run
+    reports 'already_running' with the status payload and gives both connections back."""
+    import sync_orchestrator
+
+    database, events, built = _stub_locked_run(monkeypatch, tmp_path, acquired=False)
+
+    result = sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    assert result == {'started': False, 'status': 'already_running', 'detail': {'running': True}}
+    assert events == ['acquire']
+    assert built == []
+    assert database.lock_conn.closed
+    assert database.control_db.closed
+
+
+def test_run_sync_job_keeps_the_original_error_when_the_release_fails_too(monkeypatch, tmp_path):
+    """create_run fails, then the release fails on a stale connection: the caller sees the release error, and the
+    error that started it all stays on its chain instead of vanishing."""
+    import sync_orchestrator
+
+    database, _events, _built = _stub_locked_run(
+        monkeypatch, tmp_path, create_run=_raise('create_run failed'), release_lock=_raise('unlock failed'),
+    )
+
+    with pytest.raises(RuntimeError, match='unlock failed') as raised:
+        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    assert str(raised.value.__context__) == 'create_run failed'
+    assert database.lock_conn.closed
+    assert database.control_db.closed
+
+
+def test_run_sync_job_does_not_notify_about_a_run_that_never_started(monkeypatch, tmp_path):
+    """create_run failed: there is no run to report, so no message goes out (the exception is the report)."""
+    import sync_orchestrator
+
+    database, events, built = _stub_locked_run(monkeypatch, tmp_path, create_run=_raise('create_run failed'))
+
+    with pytest.raises(RuntimeError, match='create_run failed'):
+        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    assert events == ['acquire', 'release']
+    assert built == []
+    assert database.lock_conn.closed
+    assert database.control_db.closed
+
+
+class _RecordingEngine(FakeEngine):
+    """Hands out FakeConnections and remembers them."""
+
+    def __init__(self):
+        self.connections = []
+
+    def connect(self):
+        self.connections.append(super().connect())
+        return self.connections[-1]
+
+
+def _lock_service(calls, *, acquired=True, acquire_error=None, release_error=None):
+    service = SyncControlService()
+
+    def acquire(db):
+        calls.append(('acquire', db))
+        if acquire_error:
+            raise acquire_error
+        return acquired
+
+    def release(db):
+        assert not db.closed, 'the lock was released on a connection that was already closed'
+        calls.append(('release', db))
+        if release_error:
+            raise release_error
+
+    service.acquire_lock = acquire
+    service.release_lock = release
+    return service
+
+
+def test_held_lock_holds_the_lock_on_its_own_connection_for_the_body_only():
+    calls, engine = [], _RecordingEngine()
+    service = _lock_service(calls)
+
+    with service.held_lock(engine) as acquired:
+        assert acquired is True
+        assert [name for name, _ in calls] == ['acquire']
+        assert not engine.connections[0].closed
+
+    (conn,) = engine.connections
+    assert calls == [('acquire', conn), ('release', conn)]
+    assert conn.closed
+    assert conn.options.get('isolation_level') == 'AUTOCOMMIT', (
+        'the lock connection must not sit in an open transaction for the whole run'
+    )
+
+
+def test_held_lock_releases_and_closes_when_the_body_raises():
+    calls, engine = [], _RecordingEngine()
+    service = _lock_service(calls)
+
+    with pytest.raises(RuntimeError, match='boom'):
+        with service.held_lock(engine):
+            raise RuntimeError('boom')
+
+    assert [name for name, _ in calls] == ['acquire', 'release']
+    assert engine.connections[0].closed
+
+
+def test_held_lock_takes_nothing_it_does_not_hold():
+    """A lock held elsewhere is not ours to unlock, whether the body ends normally or raises."""
+    calls, engine = [], _RecordingEngine()
+    service = _lock_service(calls, acquired=False)
+
+    with service.held_lock(engine) as acquired:
+        assert acquired is False
+    with pytest.raises(RuntimeError, match='boom'):
+        with service.held_lock(engine):
+            raise RuntimeError('boom')
+
+    assert [name for name, _ in calls] == ['acquire', 'acquire']
+    assert all(conn.closed for conn in engine.connections) and len(engine.connections) == 2
+
+
+def test_held_lock_closes_its_connection_when_acquiring_raises():
+    calls, engine = [], _RecordingEngine()
+    service = _lock_service(calls, acquire_error=RuntimeError('connection dropped'))
+
+    with pytest.raises(RuntimeError, match='connection dropped'):
+        with service.held_lock(engine):
+            pytest.fail('the body must not run when the lock could not even be asked for')
+
+    assert [name for name, _ in calls] == ['acquire']
+    assert engine.connections[0].closed
+
+
+def test_held_lock_closes_its_connection_when_the_release_raises():
+    calls, engine = [], _RecordingEngine()
+    service = _lock_service(calls, release_error=RuntimeError('unlock failed'))
+
+    with pytest.raises(RuntimeError, match='unlock failed'):
+        with service.held_lock(engine):
+            pass
+
+    assert engine.connections[0].closed
+
+
+def test_held_lock_keeps_the_body_error_on_the_chain_when_the_release_raises_too():
+    calls, engine = [], _RecordingEngine()
+    service = _lock_service(calls, release_error=RuntimeError('unlock failed'))
+
+    with pytest.raises(RuntimeError, match='unlock failed') as raised:
+        with service.held_lock(engine):
+            raise RuntimeError('body failed')
+
+    assert str(raised.value.__context__) == 'body failed'
+    assert engine.connections[0].closed
 
 
 def _job(job_id, status, activity_at, *, portal_account_id=1, requested_at=None):
@@ -1030,70 +1298,6 @@ def test_cleanup_stale_runs_abandons_only_running_rows_and_counts_them():
         assert abandoned == 1
         statuses = sorted(run.status for run in session.query(SyncRun).all())
         assert statuses == ['abandoned', 'success']
-
-
-def test_probe_idle_lock_releases_only_a_lock_it_took():
-    class Conn:
-        closed = False
-
-        def execution_options(self, **_kwargs):
-            return self
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            self.closed = True
-
-    class Engine:
-        def __init__(self):
-            self.conn = Conn()
-
-        def connect(self):
-            return self.conn
-
-    calls = []
-
-    def probe(lock_free):
-        service = SyncControlService()
-        service.acquire_lock = lambda db: lock_free
-        service.release_lock = lambda db: calls.append('release')
-        engine = Engine()
-        with service.probe_idle_lock(engine) as acquired:
-            calls.append(('inside', acquired))
-        assert engine.conn.closed
-
-    probe(True)
-    probe(False)
-
-    assert calls == [('inside', True), 'release', ('inside', False)]
-
-
-def test_probe_idle_lock_releases_when_the_body_raises():
-    class Conn:
-        def execution_options(self, **_kwargs):
-            return self
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    class Engine:
-        def connect(self):
-            return Conn()
-
-    released = []
-    service = SyncControlService()
-    service.acquire_lock = lambda db: True
-    service.release_lock = lambda db: released.append(True)
-
-    with pytest.raises(RuntimeError):
-        with service.probe_idle_lock(Engine()):
-            raise RuntimeError('boom')
-
-    assert released == [True]
 
 
 def test_has_running_job_sees_only_running_status():

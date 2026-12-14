@@ -247,6 +247,54 @@ def test_advisory_lock_survives_commit_churn_on_a_shared_pool():
         verify_engine_db.engine.dispose()
 
 
+def test_held_lock_is_really_held_inside_and_really_free_after_every_kind_of_exit():
+    """The fakes in test_sync_control cannot tell a released lock from a lock that merely looks released: only
+    another physical connection can. Inside the block it must be refused; after a normal exit and after an
+    exception it must be granted."""
+    database = _bind_database_to_test_url()
+    control = SyncControlService()
+    other = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+    try:
+        with control.held_lock(database.engine) as acquired:
+            assert acquired is True
+            assert control.acquire_lock(other) is False
+
+        assert control.acquire_lock(other) is True, 'the lock stayed held after a normal exit'
+        control.release_lock(other)
+
+        with pytest.raises(RuntimeError, match='boom'):
+            with control.held_lock(database.engine):
+                raise RuntimeError('boom')
+
+        assert control.acquire_lock(other) is True, 'the lock stayed held after the body raised'
+        control.release_lock(other)
+    finally:
+        other.close()
+        database.engine.dispose()
+
+
+def test_held_lock_reports_false_while_another_connection_holds_the_lock():
+    """The unit tests feed held_lock a canned answer; here PostgreSQL gives it: a lock held on another connection
+    yields False, on a normal exit and when the body raises (nothing to release either way)."""
+    database = _bind_database_to_test_url()
+    control = SyncControlService()
+    holder = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+    try:
+        assert control.acquire_lock(holder) is True
+
+        with control.held_lock(database.engine) as acquired:
+            assert acquired is False
+        with pytest.raises(RuntimeError, match='boom'):
+            with control.held_lock(database.engine) as acquired:
+                assert acquired is False
+                raise RuntimeError('boom')
+
+        control.release_lock(holder)
+    finally:
+        holder.close()
+        database.engine.dispose()
+
+
 def test_run_sync_job_releases_its_lock_when_execute_sync_shares_the_pool(monkeypatch, tmp_path):
     """End-to-end guard for the same bug via the real orchestrator entry point: a queued
     job (job_id set) is the routine automatic-schedule path, where progress_callback
@@ -330,6 +378,82 @@ def test_run_sync_job_releases_its_lock_when_execute_sync_shares_the_pool(monkey
         verify_db.engine.dispose()
         for database in held_databases:
             database.engine.dispose()
+
+
+@pytest.mark.parametrize('failing_step', ['create_run', 'execute_sync'])
+def test_run_sync_job_frees_its_lock_on_the_failure_paths_too(monkeypatch, tmp_path, failing_step):
+    """The success path is guarded above; the failures are where a leaked lock would hurt: a run that dies before
+    its bookkeeping row exists (create_run) and a sync that raises. Both must leave the lock free for the next
+    run on a physical connection of its own, not just look released in a fake."""
+    schema_db = _bind_database_to_test_url()
+    _create_full_schema(schema_db.engine)
+    schema_db.engine.dispose()
+
+    held_databases = []  # kept alive like the worker's engine, see the test above for why
+
+    def _held_database(*args, **kwargs):
+        database = _bind_database_to_test_url()
+        held_databases.append(database)
+        return database
+
+    def _raise(*_args, **_kwargs):
+        raise RuntimeError(f'simulated {failing_step} failure')
+
+    monkeypatch.setattr(sync_orchestrator, 'init_database', _held_database)
+    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
+    failing_owner = sync_orchestrator.SyncControlService if failing_step == 'create_run' else sync_orchestrator
+    monkeypatch.setattr(failing_owner, failing_step, _raise)
+    monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', lambda self, message: None)
+
+    try:
+        if failing_step == 'create_run':
+            with pytest.raises(RuntimeError, match='simulated create_run failure'):
+                sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+        else:
+            result = sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+            assert result['status'] == 'failed'
+
+        verify_db = _bind_database_to_test_url()
+        verify_session = verify_db.get_db()
+        control = SyncControlService()
+        try:
+            assert control.acquire_lock(verify_session) is True, (
+                f'run_sync_job left the advisory lock held after {failing_step} failed'
+            )
+            control.release_lock(verify_session)
+        finally:
+            verify_session.close()
+            verify_db.engine.dispose()
+    finally:
+        for database in held_databases:
+            database.engine.dispose()
+
+
+def test_worker_reaper_abandons_a_running_run_only_while_no_sync_holds_the_lock(pg_session_factory):
+    """The reaper's fakes (test_sync_worker) hand it a canned answer; here the answer comes from the real lock: a
+    'running' row of a live sync (lock held on another connection) must survive, an orphan (lock free) must not."""
+    database = _bind_database_to_test_url()  # the fixture has just built the schema
+    session = database.get_db()
+    live_sync = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
+    control = SyncControlService()
+    try:
+        session.add(SyncRun(mode='full', trigger_type='queued', status='running', initiator='pytest',
+                            started_at=utcnow()))
+        session.commit()
+
+        assert control.acquire_lock(live_sync) is True
+        sync_worker.reap_orphans_if_no_sync_running(database, session, control, SyncJobService())
+        session.expire_all()
+        assert session.query(SyncRun).one().status == 'running', 'a live sync was declared dead'
+
+        control.release_lock(live_sync)
+        sync_worker.reap_orphans_if_no_sync_running(database, session, control, SyncJobService())
+        session.expire_all()
+        assert session.query(SyncRun).one().status == 'abandoned', 'an orphaned run was left running'
+    finally:
+        live_sync.close()
+        session.close()
+        database.engine.dispose()
 
 
 def test_worker_processes_queued_job(pg_session_factory, monkeypatch):
