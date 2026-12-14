@@ -55,7 +55,6 @@ from plan_config import (
     ADMIN_METRIC_CODES,
     OPZ_QTY_CODE,
     REVIEWS_QTY_CODE,
-    STAFF_CATEGORIES,
     STAFF_CATEGORY_LABELS,
     MetricCatalog,
     metric_scope_for_category,
@@ -127,6 +126,7 @@ from staff_roles import (
     BranchStaffContext,
     administrator_role_periods_by_company,
     counts_as_staff,
+    newest_plan_categories,
     period_relevant_staff_clause,
     role_segments_with_events,
     staff_role_periods_by_company,
@@ -3287,7 +3287,15 @@ async def _plan_metric_components_by_staff(
     catalog = await metric_catalog(db, [company_id], start, end)
     metric_codes = {metric['code'] for metric in catalog.metrics}
     stmt = (
-        select(PlanMetric.staff_id, PlanMetric.staff_category, PlanMetric.metric_code, PlanMetric.value)
+        select(
+            PlanMetric.id,
+            PlanMetric.company_id,
+            PlanMetric.staff_id,
+            PlanMetric.staff_category,
+            PlanMetric.metric_code,
+            PlanMetric.value,
+            PlanMetric.updated_at,
+        )
         .where(
             PlanMetric.period_start == start,
             PlanMetric.period_end == end,
@@ -3340,18 +3348,11 @@ async def _plan_metric_components_by_staff(
                     catalog,
                 )
             )
-    categories: dict[int, str] = {
-        int(row.staff_id): row.staff_category
-        for row in input_rows
-        if row.staff_category in STAFF_CATEGORIES
-    }
     for row in rows:
         if row.staff_id is None:
             continue
-        staff_id = int(row.staff_id)
-        out.setdefault(staff_id, {})[row.metric_code] = float(row.value or 0)
-        if row.staff_category in STAFF_CATEGORIES:
-            categories[staff_id] = row.staff_category
+        out.setdefault(int(row.staff_id), {})[row.metric_code] = float(row.value or 0)
+    categories = {staff_id: category for (_, staff_id), category in newest_plan_categories(input_rows, rows).items()}
     return {
         staff_id: derive_metric_values(
             values if categories.get(staff_id) == 'administrator' else _with_derived_extras_plan(values, catalog),
