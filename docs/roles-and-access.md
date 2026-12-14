@@ -277,7 +277,15 @@
 
 ### API Authentication
 - Модель: email+пароль → JWT в httpOnly-cookie + refresh-токен с ротацией + CSRF (double-submit); роли и скоуп по филиалам
-- Дополнительно: глобальный `X-API-Key` (full-access) и `X-Sync-Token` для `/sync/*`
+- Дополнительно: глобальный `X-API-Key` (full-access) — вместо сессии на маршрутах, которым не нужен пользователь (за `get_current_user` он отклоняется).
+- **`/sync/*` (`POST /sync/trigger`, `GET /sync/status`) требуют два условия сразу**: общий вход (сессия или ключ API) **и** токен синка
+  `X-Sync-Token`; сессионному пользователю — ещё и роль из `CREDENTIAL_ADMIN_ROLES` (платформенный админ, владелец: синк идёт по кредам YClients,
+  а ими управляют ровно эти роли), иначе 403 `Insufficient permissions`. Роль проверяет `require_sync_roles` (`auth_deps.py`) — мягкая зависимость,
+  как `forbid_demo`: ключ API и вызов без пользователя проходят (так ходит `scripts/enqueue-sync.py` и любая автоматика «ключ + токен»; таймеры systemd идут не по HTTP, а через `sync.sh`),
+  поэтому `require_roles` здесь ставить нельзя — он отклонил бы ключ. Порядок ответов задан порядком `dependencies=[…]` маршрута: демо (403
+  `Demo account is read-only`, только у `trigger`) → токен (401 `Invalid sync token`, для любой роли одинаково) → роль. Тенантный скоуп владельца и
+  выбор тенанта платформенным админом (`X-Portal-Account-Id`) — прежние, в теле `trigger_sync`. SPA токен не шлёт, nginx пути `/sync/*` не
+  проксирует. Держит `tests/test_sync_routes_access.py` (какие роли проходят — там), проводку — `ACCESS_CONTRACT`.
 - Публичная регистрация — через `AUTH_PUBLIC_REGISTRATION_ENABLED` (в prod выключена); ссылка на неё на странице входа скрыта, пока сборка фронта не получит `VITE_PUBLIC_REGISTRATION=true`
 - **Дашборд без входа в dev-сборке — `VITE_API_KEY`** (решение владельца 09.12.2026: режим оставлен). Это ключ API `X-API-Key` на фронте для `npm run dev` на
   `127.0.0.1:5173`; бэкенду нужен тот же ключ в `API_KEY` (`.env`), а `AUTH_REQUIRE_LOGIN` при заданном `API_KEY` по умолчанию `false`. `web/src/dashboardApi.js` читает его только при
@@ -338,7 +346,7 @@
   успешна только с `user_token`.
 - **Контекст запроса грузится один раз**: `require_auth` кладёт `PortalUser` в `request.state.portal_user`, а `get_current_user` и `forbid_demo`
   читают его (и `AccessContext.is_demo`), не декодируя JWT и не ходя в БД. Запасного разбора токена нет: каждый маршрут вне `OPEN_PATHS` проходит
-  общий `require_api_key`, поэтому без `request.state.portal_user` `get_current_user` отвечает 401, а `forbid_demo` пропускает вызывающего без
+  общий `require_api_key`, поэтому без `request.state.portal_user` `get_current_user` отвечает 401, а `forbid_demo` и `require_sync_roles` пропускают вызывающего без
   пользователя (ключ API, sync-токен). Открытые пути на этих зависимостях не стоят (тест обходит `app.routes`). Дашборд читает `ctx.is_demo`.
   `enforce_csrf(request)` без исключения для Bearer: запрос без сессионной cookie (Bearer, ключ API) CSRF не проверяется вовсе. Отзыв чужих
   сессий — `DELETE /auth/sessions/{id}`, всех — `/auth/logout-all`.
@@ -360,7 +368,15 @@
 - **Литералы ролей `platform_admin` / `owner` в коде не пишутся**: `PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`,
   `CREDENTIAL_ADMIN_ROLES` из `auth_hierarchy` (литерал живёт только в определениях — `models.PORTAL_ROLES`, `ROLE_LEVEL` — и в миграциях; `models`
   не должен импортировать `auth_hierarchy`: цикл). `CREDENTIAL_ADMIN_ROLES` — и те, кто задаёт настройки тенанта на дашборде (видимость, порядок
-  филиалов, KPI-группы). «Роль без личной строки `staff`» (`POST /auth/admin/users` не заводит `admin` / `barber`) — `models.PORTAL_MIRROR_POSITIONS`,
+  филиалов, KPI-группы), и единственные роли, которые ходят в `/sync/*` сессией. «Роль без личной строки `staff`» (`POST /auth/admin/users` не заводит `admin` / `barber`) — `models.PORTAL_MIRROR_POSITIONS`,
   а не `BRANCH_SCOPE_ROLES`: тот решает скоуп данных, и будущая роль вне него молча перестала бы создаваться.
 - **Открытые пути — один набор** `OPEN_PATHS` (`open_paths.py`), точные совпадения; его читают `auth_deps.require_auth` и `api.require_api_key`.
   Новый публичный маршрут добавляется туда осознанно: префиксов нет, `/auth/logout-all` — обычный защищённый маршрут.
+- **Роли маршрутов закреплены таблицей** `ACCESS_CONTRACT` (`tests/test_route_access_contract.py`): для каждого маршрута (оба префикса портальных
+  роутеров держатся одной записью) названо, что на нём стоит, — открытый путь, `get_current_user`, `get_dashboard_access`, токен синка с
+  `require_sync_roles` (у `/sync/*` обе зависимости; набор ролей у неё читать не из чего, его держит `test_sync_routes_access.py`) или
+  `require_roles` с конкретным набором ролей. Тест читает цепочку зависимостей `route.dependant` и падает на маршруте без записи, на смене набора
+  ролей (в том числе правкой `USER_ADMIN_ROLES` / `CREDENTIAL_ADMIN_ROLES`: в таблице роли литералами, она за константой не следует) и на
+  пропавшей проверке. Нового маршрута «заодно» нет: запись — решение о том, кому он открыт. Не видно тесту сужение роли внутри тела —
+  `_require_settings_admin`, `_require_visibility_admin`, `_require_owner` онбординга, гейты отчётов и ручных фактов: оно проверяется поведенческими
+  тестами или не проверяется вовсе. Демо read-only держит `test_demo_write_contract.py`, гейты отчётов — `test_report_access_contract.py`.

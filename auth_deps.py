@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import jwt
 from api_types import Int32Id
-from auth_hierarchy import PLATFORM_ADMIN_ROLE
+from auth_hierarchy import CREDENTIAL_ADMIN_ROLES, PLATFORM_ADMIN_ROLE
 from auth_scope import AccessContext, BRANCH_SCOPE_ROLES
 from auth_service import (
     decode_access_token,
@@ -209,3 +209,15 @@ async def forbid_demo(request: Request) -> None:
     ctx = getattr(request.state, 'access', None)
     if ctx is not None and ctx.is_demo:
         raise HTTPException(status_code=403, detail='Demo account is read-only')
+
+
+async def require_sync_roles(request: Request) -> None:
+    """Let a signed-in portal user into `/sync/*` only in a role that manages YClients credentials.
+
+    Soft like `forbid_demo`, and for the same reason: the API key (`scripts/enqueue-sync.py` and other key-plus-token
+    automation) carries no user and keeps working, which the stricter `require_roles` would break. Runs after the
+    sync token check.
+    """
+    user = getattr(request.state, 'portal_user', None)
+    if user is not None and user.role not in CREDENTIAL_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail='Insufficient permissions')

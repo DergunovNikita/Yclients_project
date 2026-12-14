@@ -75,7 +75,7 @@ auth_admin_routes.py — админка пользователей и учёто
                       включает `credential_router`; **монтирует `api.py`** (`/auth` и `/dashboard/auth`) рядом с `auth_routes`; `auth_routes` админский модуль не импортирует — цикла нет
 auth_rate_limit.py  — in-memory лимитеры входа, регистрации, сброса и смены пароля и демо-входа (`enforce_auth_rate_limit`,
                       `demo_login_allowed`, `AUTH_RATE_LIMIT_ROUTES`)
-auth_deps.py        — FastAPI-зависимости: require_auth, роли, forbid_demo (демо read-only)
+auth_deps.py        — FastAPI-зависимости: require_auth, роли, forbid_demo (демо read-only), require_sync_roles (роль для `/sync/*`)
 auth_hierarchy.py   — `ROLE_LEVEL`: ранги ролей, кто кого заводит и меняет (`assignable_roles`, `can_manage_user`); константы ролей
                       (`PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`, `CREDENTIAL_ADMIN_ROLES`) — литералы `'platform_admin'` /
                       `'owner'` только в определениях (`models.PORTAL_ROLES`, `ROLE_LEVEL`) и миграциях
@@ -345,7 +345,7 @@ cd web && npm run dev
   владельца (добавить, включить/выключить, удалить; филиалы подтягиваются все); раздел админки «Команда» — разбор платформенного админа (правка,
   проверка соединения, выбор филиалов, перенос между тенантами). Бэкенд один (`yclients_credential_routes.py`); возвращаться к вопросу, если
   владельцев станет больше нескольких или владелец попросит выбор части филиалов.
-- **API auth**: JWT-сессии в httpOnly-cookie (+ Bearer), refresh-токены с ротацией, CSRF для cookie-запросов. Альтернатива — глобальный `X-API-Key` (full-access; фронтовая сторона — `VITE_API_KEY`, только dev-сборка, см. «API Authentication» в `docs/roles-and-access.md`) и `X-Sync-Token` для `/sync/*`. Скоуп/роли через `require_auth`/`get_dashboard_access`; демо-аккаунт read-only через `forbid_demo`
+- **API auth**: JWT-сессии в httpOnly-cookie (+ Bearer), refresh-токены с ротацией, CSRF для cookie-запросов. Альтернатива сессии — глобальный `X-API-Key` (full-access; фронтовая сторона — `VITE_API_KEY`, только dev-сборка, см. «API Authentication» в `docs/roles-and-access.md`); `/sync/*` требуют ещё и `X-Sync-Token`, а сессионному пользователю — роль из `CREDENTIAL_ADMIN_ROLES` (`require_sync_roles`, мягкая: ключ API без пользователя проходит — так ходит `scripts/enqueue-sync.py`). Скоуп/роли через `require_auth`/`get_dashboard_access`; демо-аккаунт read-only через `forbid_demo`
 - **Почта в console-режиме**: в production (`IS_PRODUCTION`) в лог пишутся только получатель и тема, тело письма (ссылка со
   сбросом/приглашением — bearer-токен) не печатается; вне production виден полный текст. Без SMTP в проде письма не доставляются.
   Ссылка-приглашение живёт `INVITE_TTL_HOURS` (72 ч), сброс пароля — 2 ч (приглашение читают, когда доберутся до почты); в тексте
@@ -433,6 +433,8 @@ TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_t
 ### Добавление нового endpoint
 1. Портальные/дашборд-эндпоинты — в `auth_routes.py` (сессии) / `auth_admin_routes.py` (админка) / `dashboard_routes.py` / `onboarding_routes.py`
    с зависимостями доступа (`get_dashboard_access`, роли); модель в `models.py` и тест рядом, `api.py` не трогаем (новый роутер — другое дело: его монтирует `api.py` под обоими префиксами, `/auth` и `/dashboard/auth` (или `/onboarding` и `/dashboard/onboarding`), иначе на сайте он отвечает 404 — симметрию держит `test_every_portal_route_is_served_under_both_prefixes`). На мутации навешивать `forbid_demo` (демо read-only).
+   Кто может войти на маршрут, назван в таблице `ACCESS_CONTRACT` (`tests/test_route_access_contract.py`): новый маршрут вносится туда осознанно, роли — литералами;
+   тест читает цепочку зависимостей, поэтому сужение роли внутри тела маршрута (`_require_settings_admin`, `_require_owner`) он не видит.
    Все скалярные id в query/path/header/телах — `Int32Id` из `api_types.py` (весь диапазон int32, иначе 422: номер вне него упал бы на
    int32-колонке 500-кой; знак не проверяется — id демо-тенанта отрицательные); списки в телах — не длиннее `MAX_BODY_ITEMS`.
    Настройки тенанта (`/dashboard/metric-visibility`, `/dashboard/branch-order` — через `_require_visibility_portal_account_id`): у ключа API и

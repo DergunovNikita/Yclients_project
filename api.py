@@ -34,7 +34,7 @@ from config import (
 )
 from dashboard_routes import router as dashboard_router
 from api_types import Int32Id
-from auth_deps import forbid_demo, require_auth
+from auth_deps import forbid_demo, require_auth, require_sync_roles
 from open_paths import OPEN_PATHS
 from auth_admin_routes import router as auth_admin_router
 from auth_routes import router as auth_router
@@ -297,11 +297,14 @@ class SyncTriggerRequest(BaseModel):
     global_sync: bool = False
 
 
-@app.post("/sync/trigger", dependencies=[Depends(forbid_demo)])
+# Order is the order of the answers: the demo account is refused first, then a missing token, and only then the role.
+@app.post(
+    "/sync/trigger",
+    dependencies=[Depends(forbid_demo), Depends(require_sync_token), Depends(require_sync_roles)],
+)
 async def trigger_sync(
     payload: SyncTriggerRequest,
     request: Request,
-    _: None = Depends(require_sync_token),
     db: AsyncSession = Depends(get_async_db),
 ):
     ctx = request_access(request)
@@ -361,10 +364,9 @@ async def trigger_sync(
     }
 
 
-@app.get("/sync/status")
+@app.get("/sync/status", dependencies=[Depends(require_sync_token), Depends(require_sync_roles)])
 async def sync_status(
     request: Request,
-    _: None = Depends(require_sync_token),
     db: AsyncSession = Depends(get_async_db),
 ):
     ctx = request_access(request)
