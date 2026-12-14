@@ -21,13 +21,11 @@ export function sortedGroups(groups = []) {
   return [...groups].sort((a, b) => (a.sort_order - b.sort_order) || (a.id - b.id));
 }
 
-// A row may only pick groups of its own tenant; a response without tenant ids (older API) offers all of them.
+// A row may only pick groups of its own tenant; a row without one (the column is nullable) is offered all of them.
 function groupsForRow(groups = [], row = {}) {
   const tenant = row.portal_account_id;
   if (tenant === null || tenant === undefined) return groups;
-  return groups.filter((group) => group.portal_account_id === null
-    || group.portal_account_id === undefined
-    || group.portal_account_id === tenant);
+  return groups.filter((group) => group.portal_account_id === tenant);
 }
 
 function groupById(groups, id) {

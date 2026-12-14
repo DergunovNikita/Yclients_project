@@ -290,10 +290,9 @@ class YClientsAPI:
         Many transactions share the exact same `date`, and the endpoint paginates by
         offset over a sort that does not break those ties deterministically. Rows on a
         page boundary therefore shift between requests: some arrive twice and others
-        never arrive at all. Measured on one branch, June returned 639 rows over four
-        pages and silently dropped a real 3 100 ₽ payment that a narrower request
-        returned every time. A response that fits on a single page has no boundary to
-        lose rows across, so the range is split until that holds.
+        never arrive at all, so a real payment can vanish silently while a narrower
+        request returns it every time. A response that fits on a single page has no
+        boundary to lose rows across, so the range is split until that holds.
 
         Only the first page is read before deciding, so a quiet range — an empty decade
         before the branch opened, most of all — costs one request instead of a walk

@@ -92,7 +92,7 @@ def _iso(day: Optional[date]) -> Optional[str]:
     return None if day is None else day.isoformat()
 
 
-def entry_dates(month_start: date, month_end: date, today: date) -> tuple[Optional[date], Optional[date]]:
+def entry_dates(month_start: date, last_day: date, today: date) -> tuple[Optional[date], Optional[date]]:
     """(default, latest) "data through" an editor may offer for a month, or (None, None) before it starts.
 
     A finished month defaults to its last day. The running month defaults to yesterday: today's
@@ -101,19 +101,19 @@ def entry_dates(month_start: date, month_end: date, today: date) -> tuple[Option
     """
     if month_start > today:
         return None, None
-    latest = min(month_end, today)
-    if month_end < today:
-        return month_end, latest
+    latest = min(last_day, today)
+    if last_day < today:
+        return last_day, latest
     return max(month_start, today - timedelta(days=1)), latest
 
 
-def parse_data_through(raw: Any, month_start: date, month_end: date, today: date) -> Optional[date]:
+def parse_data_through(raw: Any, month_start: date, last_day: date, today: date) -> Optional[date]:
     """A posted "data through" day, validated against its month and the branch's today."""
     if raw is None:
         return None
     if not isinstance(raw, date) or isinstance(raw, datetime):
         raise ValueError('data_through must be a date')
-    if not month_start <= raw <= month_end:
+    if not month_start <= raw <= last_day:
         raise ValueError('data_through must fall inside the month')
     if raw > today:
         raise ValueError('data_through cannot be in the future')
@@ -189,20 +189,20 @@ async def fetch_yandex_pay_editor(
     portal_account_id: Optional[int],
 ) -> dict[str, Any]:
     """Editor payload: one row per branch with the stored total and the cashless sum to check it against."""
-    month_start, month_end = plan_month_range(month)
+    month_start, last_day = plan_month_range(month)
     branches = await _editor_branches(db, month_start, company_id, allowed_company_ids, force_allowed)
     company_ids = [int(branch['id']) for branch in branches]
     stored = await _stored_amounts(db, month_start, company_ids)
     windows = await fetch_reporting_windows(db, company_ids)
     today = factual_branch_date()
     editable = month_start <= today.replace(day=1) and month_start < DAILY_ENTRY_FROM
-    default_through, max_through = entry_dates(month_start, month_end, today)
+    default_through, max_through = entry_dates(month_start, last_day, today)
     by_type = {}
     # A month that has not started has no revenue to check against (and `9999-12` would overflow
     # the day window); a started month closed by the daily entry still shows its real cashless sum.
     if company_ids and month_start <= today.replace(day=1):
         by_type = await fetch_revenue_by_account_type(
-            db, DateRange(month_start, month_end), company_ids, dashboard_filters.factual_now()
+            db, DateRange(month_start, last_day), company_ids, dashboard_filters.factual_now()
         )
     rows = []
     for branch in branches:
@@ -222,14 +222,14 @@ async def fetch_yandex_pay_editor(
             'cashless_yclients': _money(by_type.get(branch_id, {}).get(ACCOUNT_TYPE_BUCKETS[1], 0.0)),
             # Same anchor as the report cut: the stored row is judged by its period_end. A month entered by day
             # counts only its daily rows, so a monthly total left in it (November 2026 had some) counts nowhere.
-            'counted': month_start < DAILY_ENTRY_FROM and (window is None or window.covers(month_end)),
+            'counted': month_start < DAILY_ENTRY_FROM and (window is None or window.covers(last_day)),
             'updated_at': item.updated_at.isoformat() if item is not None and item.updated_at else None,
             'updated_by': item.updated_by_user_id if item is not None else None,
         })
     await attach_manual_fact_authors(db, rows, portal_account_id)
     return {
         'month': month_value(month_start),
-        'period': {'start': month_start.isoformat(), 'end': month_end.isoformat()},
+        'period': {'start': month_start.isoformat(), 'end': last_day.isoformat()},
         'editable': editable,
         'daily_from': DAILY_ENTRY_FROM.isoformat(),
         'default_data_through': _iso(default_through),
@@ -262,13 +262,13 @@ async def save_yandex_pay(
         ValueError: invalid month, row, amount or date.
         ManualPaymentConflict: a row was changed by someone else since the editor loaded it.
     """
-    month_start, month_end = plan_month_range(month)
+    month_start, last_day = plan_month_range(month)
     today = factual_branch_date()
     if month_start > today.replace(day=1):
         raise ValueError('month cannot be in the future')
     if month_start >= DAILY_ENTRY_FROM:
         raise ValueError(f'Yandex Pay is entered by day from {DAILY_ENTRY_FROM.isoformat()}')
-    default_through, _ = entry_dates(month_start, month_end, today)
+    default_through, _ = entry_dates(month_start, last_day, today)
 
     Entry = tuple[Optional[Decimal], Optional[date]]
     changes: dict[int, tuple[Entry, Entry]] = {}
@@ -285,7 +285,7 @@ async def save_yandex_pay(
         previous_value = parse_amount(item.get('previous_value'), 'previous_value')
         # Without an amount there is nothing for a date to describe, so it is neither checked nor kept.
         new_through = (
-            parse_data_through(item.get('data_through'), month_start, month_end, today)
+            parse_data_through(item.get('data_through'), month_start, last_day, today)
             if new_value is not None
             else None
         )
@@ -334,7 +334,7 @@ async def save_yandex_pay(
     for branch_id, ((new_value, new_through), (previous_value, previous_through)) in sorted(pending.items()):
         row = stored.get(branch_id)
         if row is None:
-            db.add(_new_row(month_start, month_end, branch_id, new_value, new_through, now, actor_user_id))
+            db.add(_new_row(month_start, last_day, branch_id, new_value, new_through, now, actor_user_id))
             try:
                 await db.flush()
             except IntegrityError:
@@ -394,7 +394,7 @@ async def save_yandex_pay(
 
 def _new_row(
     month_start: date,
-    month_end: date,
+    last_day: date,
     company_id: int,
     amount: Decimal,
     data_through: date,
@@ -403,7 +403,7 @@ def _new_row(
 ) -> ManualPaymentAmount:
     return ManualPaymentAmount(
         period_start=month_start,
-        period_end=month_end,
+        period_end=last_day,
         company_id=company_id,
         method_code=METHOD_YANDEX_PAY,
         amount=amount,

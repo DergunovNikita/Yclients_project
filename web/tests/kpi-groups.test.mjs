@@ -130,7 +130,7 @@ test('the group panel is read-only for roles that cannot edit, and locked while 
   assert.equal(kpiGroupControls({ ...base, loading: true }).inputsDisabled, true);
 });
 
-test('a row is offered only the groups of its own tenant, and all of them when tenants are not reported', () => {
+test('a row is offered only the groups of its own tenant, and all of them when the row has no tenant', () => {
   const groups = [
     { id: 1, title: 'Wax', is_active: true, sort_order: 1, portal_account_id: 10 },
     { id: 2, title: 'Wax', is_active: true, sort_order: 1, portal_account_id: 20 },

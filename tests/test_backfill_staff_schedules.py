@@ -175,9 +175,12 @@ def test_backfill_locks_on_a_connection_no_pooled_session_can_take(monkeypatch):
 
 
 class CompanyQuery(FakeQuery):
+    def __init__(self, external_id):
+        self.external_id = external_id
+
     def all(self):
         return [type('CompanyStub', (), {
-            'id': 5, 'external_id': 500, 'title': 'Salon', 'reporting_start_date': date(2025, 1, 30),
+            'id': 5, 'external_id': self.external_id, 'title': 'Salon', 'reporting_start_date': date(2025, 1, 30),
         })()]
 
     def group_by(self, *_args):
@@ -185,8 +188,12 @@ class CompanyQuery(FakeQuery):
 
 
 class CompanySession(FakeSession):
+    def __init__(self, external_id=500):
+        super().__init__()
+        self.external_id = external_id
+
     def query(self, *_args):
-        return CompanyQuery()
+        return CompanyQuery(self.external_id)
 
 
 def _credential(credential_id=7):
@@ -278,3 +285,21 @@ def test_backfill_uses_the_requested_stored_credential_for_every_branch(monkeypa
     assert backfill_staff_schedules.main() == 0
     assert built == [7]
     assert synced and all(item == ('500', 5) for item in synced)
+
+
+def test_backfill_skips_a_branch_without_external_id_instead_of_borrowing_its_internal_id(monkeypatch):
+    """The sync reads YClients by external_id only; the branch's own id names a different (or no) YClients branch."""
+    _patch_main(monkeypatch, CompanySession(external_id=None), credential_id=7)
+    monkeypatch.setattr(backfill_staff_schedules, 'load_active_credentials_sync', lambda _db: [_credential(7)])
+    built = []
+    monkeypatch.setattr(
+        backfill_staff_schedules, 'build_api_for_credential', lambda credential: built.append(credential.id) or object()
+    )
+    synced = []
+    monkeypatch.setattr(
+        backfill_staff_schedules, 'sync_staff_schedules', lambda *args, **kwargs: synced.append(args[2]) or True
+    )
+
+    assert backfill_staff_schedules.main() == 1
+    assert built == []
+    assert synced == []
