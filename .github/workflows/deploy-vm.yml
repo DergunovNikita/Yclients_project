@@ -105,8 +105,6 @@ jobs:
         working-directory: web
         env:
           VITE_API_BASE: /api
-          VITE_DEMO_ORIGIN: ${{ vars.VITE_DEMO_ORIGIN }}
-          VITE_DEMO_AUTOLOGIN: ${{ vars.VITE_DEMO_AUTOLOGIN }}
           VITE_PUBLIC_REGISTRATION: ${{ vars.VITE_PUBLIC_REGISTRATION }}
         run: npm run build
 

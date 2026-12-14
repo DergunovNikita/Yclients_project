@@ -50,4 +50,12 @@
 демо-ORIGIN/AUTOLOGIN удалить вторым коммитом, если переменные в GitHub пусты. Если `VITE_API_KEY` владельцу нужен — оставить, но дописать две строки в `web/.env.example` и в AGENTS.md (сейчас режим невидим).
 
 ## Решение владельца (2026-12-09)
-`VITE_API_KEY` оставляем (владелец открывает dev-дашборд без входа) и документируем в `web/.env.example` и AGENTS.md; `VITE_DEMO_ORIGIN` и `VITE_DEMO_AUTOLOGIN` удаляем (переменные GitHub пусты; кнопка «Демо» и демо-тенант остаются). Не начата.
+`VITE_API_KEY` оставляем (владелец открывает dev-дашборд без входа) и документируем в `web/.env.example` и AGENTS.md; `VITE_DEMO_ORIGIN` и `VITE_DEMO_AUTOLOGIN` удаляем (переменные GitHub пусты; кнопка «Демо» и демо-тенант остаются).
+
+**Итог.** Сделана на ветке `claude/s2-08-demo-modes-820336` (ревью 9/10), не влита. Удалены `DEMO_ORIGIN` / `DEMO_AUTOLOGIN` (`login.js`, `main.js`: вместе с ними `startDemoSession` и `loadStartupUser` —
+`acquireStartupSession` теперь получает `loadCurrentUserQuietly`), две строки `env:` в `deploy-vm.yml`, строки в `web/.env.example` и в «Как доезжает статика» (`docs/sync-and-infra.md`).
+Код режима `VITE_API_KEY` не тронут; описан в `web/.env.example` и в «API Authentication» (`docs/roles-and-access.md`, абзац рядом с `VITE_PUBLIC_REGISTRATION`, ссылка из строки «API auth» в AGENTS.md).
+Проверено: `npm test` (663), `scan:auth-tokens`, `ruff`, `npm run build`; в бандле `/auth/demo-login` на месте, ключ `VITE_API_KEY` (проба при сборке) и имена демо-переменных отсутствуют; на dev-сервере
+страница входа не входит сама, кнопка «Демо» шлёт `POST /auth/demo-login` на тот же хост. Не проверено: вход в демо с живым бэкендом (в этой сессии API не поднимался). Покрытия тестами у удалённых веток не было
+и быть не могло (код читает `window.location` и `import.meta.env` на уровне модуля), поэтому ни один тест не менялся. Ревью вскрыло только неточности текста (формулировка про `AUTH_REQUIRE_LOGIN`,
+«каждый запрос» → «каждый запрос дашборда», лишнее правило про новые читатели доступа) — исправлены.

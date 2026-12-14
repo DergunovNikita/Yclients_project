@@ -45,8 +45,7 @@ SPA раздаёт nginx на VM: статика из `current` (симлинк 
   Длинный кэш (`expires 1y`) — только `/assets/` (хэшированные файлы Vite). `/settings`, `/reports`, `/reports/*` — `try_files` на страницы SPA.
 - **Куки.** Сессия привязана к хосту (cookie без `Domain`). Пути refresh-cookie (`/auth`, `/api/auth`) nginx не переписывает. CORS не нужен
   (same-origin); `APP_PUBLIC_URL` — база ссылок в письмах.
-- **Как доезжает статика.** CI (`deploy-vm.yml`): job Frontend собирает `web/dist` (`VITE_API_BASE=/api`; необязательные `VITE_DEMO_ORIGIN`,
-  `VITE_DEMO_AUTOLOGIN`, `VITE_PUBLIC_REGISTRATION` — переменные репозитория); job Deploy VM после бэкенда и запуска синка по SSH распаковывает сборку в
+- **Как доезжает статика.** CI (`deploy-vm.yml`): job Frontend собирает `web/dist` (`VITE_API_BASE=/api`; необязательная `VITE_PUBLIC_REGISTRATION` — переменная репозитория); job Deploy VM после бэкенда и запуска синка по SSH распаковывает сборку в
   `releases/.incoming-<релиз>` каталога `VM_WEB_ROOT`, переименовывает целиком в `releases/<время>-<sha>` и атомарно переставляет симлинк
   `current` (`mv -T`); хранит пять последних (только что включённый не ротируется, брошенные `.incoming-*` чистятся). Нет каталога на VM — шаг пропускается с notice; сбой самого SSH — ошибка шага. nginx
   перезагружать не нужно; откат — перекинуть `current`. Копии `api-allowlist.conf` и `static-headers.conf` в `/etc/nginx` ставятся руками

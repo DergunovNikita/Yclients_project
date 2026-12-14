@@ -340,7 +340,7 @@ cd web && npm run dev
   владельца (добавить, включить/выключить, удалить; филиалы подтягиваются все); раздел админки «Команда» — разбор платформенного админа (правка,
   проверка соединения, выбор филиалов, перенос между тенантами). Бэкенд один (`yclients_credential_routes.py`); возвращаться к вопросу, если
   владельцев станет больше нескольких или владелец попросит выбор части филиалов.
-- **API auth**: JWT-сессии в httpOnly-cookie (+ Bearer), refresh-токены с ротацией, CSRF для cookie-запросов. Альтернатива — глобальный `X-API-Key` (full-access) и `X-Sync-Token` для `/sync/*`. Скоуп/роли через `require_auth`/`get_dashboard_access`; демо-аккаунт read-only через `forbid_demo`
+- **API auth**: JWT-сессии в httpOnly-cookie (+ Bearer), refresh-токены с ротацией, CSRF для cookie-запросов. Альтернатива — глобальный `X-API-Key` (full-access; фронтовая сторона — `VITE_API_KEY`, только dev-сборка, см. «API Authentication» в `docs/roles-and-access.md`) и `X-Sync-Token` для `/sync/*`. Скоуп/роли через `require_auth`/`get_dashboard_access`; демо-аккаунт read-only через `forbid_demo`
 - **Почта в console-режиме**: в production (`IS_PRODUCTION`) в лог пишутся только получатель и тема, тело письма (ссылка со
   сбросом/приглашением — bearer-токен) не печатается; вне production виден полный текст. Без SMTP в проде письма не доставляются.
   Ссылка-приглашение живёт `INVITE_TTL_HOURS` (72 ч), сброс пароля — 2 ч (приглашение читают, когда доберутся до почты); в тексте
