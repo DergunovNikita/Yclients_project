@@ -436,6 +436,10 @@ TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_t
    `/dashboard/services*` его не требует (каталог и привязка групп идут по филиалам; группы тенанта — `/dashboard/kpi-groups`, ему нужен). `ValueError` сервиса в этих роутах превращается в 400 одним
    `_value_error_as_400()` вокруг всего try/except (а не вместо узких обработчиков 409), вторую копию писать не надо; он же пишет
    в `yclients.dashboard` одну строку `info` — класс исключения и текст (экранированный, не длиннее 200 символов: текст бывает эхом ключа тела).
+   Вызов сервиса с параметром `force_allowed` (`fetch_branches`, `fetch_staff`, `save_*`, редакторы) обязан его назвать: маршруты берут флаг
+   из `query_scope` / `user_branch_ids(ctx)` (у ключа API это явный `False`, не умолчание), отчёты с уже разрешённым скоупом ставят
+   `True`. Без флага отсутствующий список филиалов откатывается к `portal_branches` всех тенантов, а пустая таблица читается как «все
+   филиалы»; `tests/test_force_allowed_contract.py` находит такие функции обходом кода сам и падает на вызове без флага.
 2. Маршрут в таблицу `deploy/nginx/routes.mjs`, затем `node scripts/nginx-allowlist.mjs > deploy/nginx/api-allowlist.conf` (локально всё
    работает и без этого, на сайте запрос вернёт 404); `web/tests/nginx-allowlist.test.mjs` падает на устаревшем файле. Вложенный путь
    (`plan/settings`, `payments/yandex_pay`) достаточно внести в таблицу. Файл ставится на VM по приватному ранбуку (копия в `/etc/nginx` и
