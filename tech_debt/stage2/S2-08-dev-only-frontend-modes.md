@@ -52,7 +52,7 @@
 ## Решение владельца (2026-12-09)
 `VITE_API_KEY` оставляем (владелец открывает dev-дашборд без входа) и документируем в `web/.env.example` и AGENTS.md; `VITE_DEMO_ORIGIN` и `VITE_DEMO_AUTOLOGIN` удаляем (переменные GitHub пусты; кнопка «Демо» и демо-тенант остаются).
 
-**Итог.** Сделана на ветке `claude/s2-08-demo-modes-820336` (ревью 9/10), не влита. Удалены `DEMO_ORIGIN` / `DEMO_AUTOLOGIN` (`login.js`, `main.js`: вместе с ними `startDemoSession` и `loadStartupUser` —
+**Итог.** Сделана на ветке `claude/s2-08-demo-modes-820336` (ревью 9/10), в `main` с 14.12.2026 (шаг 3 по D1; перед выкаткой проверено: репозиторных переменных GitHub нет вовсе, секреты — только `VM_*`). Удалены `DEMO_ORIGIN` / `DEMO_AUTOLOGIN` (`login.js`, `main.js`: вместе с ними `startDemoSession` и `loadStartupUser` —
 `acquireStartupSession` теперь получает `loadCurrentUserQuietly`), две строки `env:` в `deploy-vm.yml`, строки в `web/.env.example` и в «Как доезжает статика» (`docs/sync-and-infra.md`).
 Код режима `VITE_API_KEY` не тронут; описан в `web/.env.example` и в «API Authentication» (`docs/roles-and-access.md`, абзац рядом с `VITE_PUBLIC_REGISTRATION`, ссылка из строки «API auth» в AGENTS.md).
 Проверено: `npm test` (663), `scan:auth-tokens`, `ruff`, `npm run build`; в бандле `/auth/demo-login` на месте, ключ `VITE_API_KEY` (проба при сборке) и имена демо-переменных отсутствуют; на dev-сервере
