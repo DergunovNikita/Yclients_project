@@ -331,7 +331,7 @@
     "kpiGroup": "Gruppo KPI",
     "kpiGroupExtraCol": "Extra",
     "kpiGroups": "Gruppi KPI",
-    "kpiGroupsHint": "Gruppi creati dal proprietario: ognuno ha la propria percentuale nel piano della filiale e la propria colonna in Piano/consuntivo. Un gruppo con «Rientra nei servizi extra» spuntato fa parte dei servizi extra sia nel piano sia nel consuntivo. Il servizio si assegna a un gruppo separatamente in ogni filiale; un gruppo archiviato non conta da nessuna parte.",
+    "kpiGroupsHint": "Gruppi creati dal proprietario: ognuno ha la propria percentuale nel piano della filiale e la propria colonna in Piano/consuntivo. Un gruppo con «Rientra nei servizi extra» spuntato fa parte dei servizi extra sia nel piano sia nel consuntivo. Il servizio si assegna a un gruppo separatamente in ogni filiale; un gruppo archiviato smette di contare dal mese di archiviazione. Una modifica alla spunta «Rientra nei servizi extra», all'archivio o al gruppo di un servizio vale dal 1° del mese corrente: i mesi passati restano come erano stati calcolati.",
     "kpiGroupsReadOnly": "Solo il proprietario può modificare i gruppi.",
     "kpiGroupTitle": "Nome",
     "kpiGroupCountsAsExtra": "Rientra nei servizi extra",

@@ -11,10 +11,11 @@ from dashboard_service import fetch_plan_fact
 from plan_settings import fetch_plan_settings, save_plan_settings
 from kpi_helpers import group_member, group_plan_pct, kpi_group
 from models import (
+    KPI_HISTORY_START,
+    KPI_OPEN_END,
     Appointment,
     Company,
     Group,
-    KpiGroup,
     PlanBranchGroupSetting,
     PlanBranchSetting,
     PlanMetric,
@@ -22,6 +23,7 @@ from models import (
     Staff,
     Transaction,
 )
+from plan_history_helpers import archive_group_from, set_group_stretches
 
 START, END = date(2025, 1, 1), date(2025, 1, 31)
 MONTH = '2025-01'
@@ -69,9 +71,9 @@ def _staff_row(company_id, staff_id, category='barber', **values):
     return {'company_id': company_id, 'staff_id': staff_id, 'staff_category': category, **values}
 
 
-async def _save(db, branches, staff, **kwargs):
+async def _save(db, branches, staff, month=MONTH, **kwargs):
     return await save_plan_settings(
-        db, MONTH, branches, staff, actor_user_id=None, portal_account_id=None, **kwargs
+        db, month, branches, staff, actor_user_id=None, portal_account_id=None, **kwargs
     )
 
 
@@ -79,9 +81,9 @@ def _cells(group):
     return {cell['code']: cell for cell in group['metrics']}
 
 
-async def _plan_fact(db, **kwargs):
+async def _plan_fact(db, start=START, end=END, **kwargs):
     db.info.clear()
-    return await fetch_plan_fact(db, START, END, **kwargs)
+    return await fetch_plan_fact(db, start, end, **kwargs)
 
 
 async def _save_standard_plan(db):
@@ -157,32 +159,40 @@ async def test_the_extras_plan_is_the_sum_of_the_plans_of_the_groups_counting_as
 
 
 @pytest.mark.asyncio
-async def test_the_extras_plan_follows_the_flag_in_every_period_whatever_was_stored(async_session):
+async def test_the_extras_plan_follows_the_flag_of_its_own_month_whatever_was_stored(async_session):
     await _seed(async_session)
     await _save_standard_plan(async_session)
+    await _save(
+        async_session, [_branch(1, **{'1': 10, '2': 20, '3': 50}), _branch(2, **{'2': 10})],
+        [_staff_row(1, 10, clients=100, avg_check_total=1000), _staff_row(2, 11, clients=50, avg_check_total=1000)],
+        month='2024-12',
+    )
     # A stored extras plan that disagrees is not read.
     stored = await async_session.scalar(select(PlanMetric).where(
         PlanMetric.company_id == 1, PlanMetric.staff_id.is_(None), PlanMetric.metric_code == 'extra_services_qty',
+        PlanMetric.period_start == START,
     ))
     stored.value = 999
     await async_session.commit()
-    group = await async_session.get(KpiGroup, 3)
-    group.counts_as_extra = True
-    await async_session.commit()
+    # Brows count as extra from January on; December was planned and is read with its own flag.
+    await set_group_stretches(async_session, 3, [
+        (KPI_HISTORY_START, START, False, True),
+        (START, KPI_OPEN_END, True, True),
+    ])
 
-    data = await _plan_fact(async_session, company_id=1)
+    january = await _plan_fact(async_session, company_id=1)
+    december = await _plan_fact(async_session, date(2024, 12, 1), date(2024, 12, 31), company_id=1)
 
-    assert _cells(data['parent_group'])['extra_services_qty']['plan'] == 80.0
-    assert _cells(data['parent_group'])['extra_services_qty']['fact'] == 9.0
+    assert _cells(january['parent_group'])['extra_services_qty']['plan'] == 80.0
+    assert _cells(january['parent_group'])['extra_services_qty']['fact'] == 9.0
+    assert _cells(december['parent_group'])['extra_services_qty']['plan'] == 30.0
 
 
 @pytest.mark.asyncio
 async def test_archiving_a_group_removes_its_column_plan_and_fact_but_keeps_its_percent(async_session):
     await _seed(async_session)
     await _save_standard_plan(async_session)
-    group = await async_session.get(KpiGroup, 2)
-    group.is_active = False
-    await async_session.commit()
+    await archive_group_from(async_session, 2, START)
 
     data = await _plan_fact(async_session, company_id=1)
 
@@ -206,8 +216,7 @@ async def test_archiving_a_group_removes_its_column_plan_and_fact_but_keeps_its_
         for row in (await async_session.execute(select(PlanBranchGroupSetting))).scalars()
     }
     assert kept[(1, 2)] == pytest.approx(0.2)
-    group.is_active = True
-    await async_session.commit()
+    await set_group_stretches(async_session, 2, [(KPI_HISTORY_START, KPI_OPEN_END, True, True)])
     restored = await _plan_fact(async_session, company_id=1)
     assert _cells(restored['parent_group'])[BEARD]['plan'] == 20.0
     assert _cells(restored['parent_group'])['extra_services_qty']['plan'] == 30.0
@@ -243,9 +252,7 @@ async def test_group_percents_are_saved_loaded_and_copied(async_session):
 @pytest.mark.asyncio
 async def test_a_group_that_is_unknown_archived_or_of_another_tenant_is_refused(async_session):
     await _seed(async_session)
-    group = await async_session.get(KpiGroup, 3)
-    group.is_active = False
-    await async_session.commit()
+    await archive_group_from(async_session, 3, START)
 
     for key in ('999', '4', '3', 'wax'):
         with pytest.raises(ValueError, match='KPI group|group id'):
@@ -258,9 +265,7 @@ async def test_a_group_that_is_unknown_archived_or_of_another_tenant_is_refused(
 async def test_empty_cells_of_gone_groups_do_not_block_the_save(async_session):
     await _seed(async_session)
     await _save(async_session, [_branch(1, **{'3': 50})], [_staff_row(1, 10, clients=100, avg_check_total=1000)])
-    group = await async_session.get(KpiGroup, 3)
-    group.is_active = False
-    await async_session.commit()
+    await archive_group_from(async_session, 3, START)
 
     await _save(
         async_session, [_branch(1, **{'1': 10, '3': None, '999': None})],

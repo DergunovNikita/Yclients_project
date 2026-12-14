@@ -447,7 +447,10 @@ async def admin_staff_ids_by_company(
             )
         )
     ).all()
-    plan_metric_codes = {metric['code'] for metric in (await metric_catalog(db, company_ids)).metrics}
+    # The groups of the plan's own month: a plan row of a group archived in that month decides nobody's category.
+    plan_metric_codes = {
+        metric['code'] for metric in (await metric_catalog(db, company_ids, plan_start, plan_end)).metrics
+    }
     plan_rows = (
         await db.execute(
             select(PlanMetric.staff_id, PlanMetric.staff_category)

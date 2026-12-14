@@ -10,10 +10,11 @@ from datetime import date, datetime
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from data_sources import YClientsDataSourceAdapter
 from models import (
+    KPI_OPEN_END,
     Appointment,
     Company,
     Group,
@@ -173,6 +174,32 @@ async def test_a_takeover_wipes_the_moved_branchs_kpi_rows_and_only_those(prepar
     memberships, pcts = await _group_rows(prepared)
     assert memberships == [STAYING]
     assert pcts == [STAYING]
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_wipes_every_stretch_of_the_moved_branchs_service_history(prepared):
+    """Catches the wipe keeping the closed stretches: a service regrouped before the takeover would leave an old row
+    naming the previous tenant's group, which the new tenant's reports would still join on the visits of its months."""
+    await prepared.execute(
+        update(KpiGroupService).where(KpiGroupService.company_id == MOVED).values(valid_to=date(2026, 3, 1))
+    )
+    prepared.add_all([
+        KpiGroupService(
+            company_id=MOVED, service_id=7, group_id=None, valid_from=date(2026, 3, 1), valid_to=date(2026, 5, 1),
+            updated_at=SEEDED_AT,
+        ),
+        KpiGroupService(
+            company_id=MOVED, service_id=7, group_id=1, valid_from=date(2026, 5, 1), valid_to=KPI_OPEN_END,
+            updated_at=SEEDED_AT,
+        ),
+    ])
+    await prepared.commit()
+    assert await _group_rows(prepared) == ([MOVED, MOVED, MOVED, STAYING], [MOVED, STAYING])
+
+    await _adapter().materialize_branches(prepared, OWNER_TENANT, [101])
+    await prepared.commit()
+
+    assert await _group_rows(prepared) == ([STAYING], [STAYING])
 
 
 @pytest.mark.asyncio

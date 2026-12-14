@@ -1,3 +1,5 @@
+from datetime import date
+
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -18,7 +20,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
 )
-from sqlalchemy.orm import declarative_base
+from sqlalchemy.orm import declarative_base, relationship
 
 # The indexes in `system` were created without the schema in their name (`ix_portal_users_role`); metadata would
 # otherwise call them `ix_system_portal_users_role`. Only `ix`: constraint names must stay what the database has.
@@ -30,6 +32,14 @@ SYSTEM_SCHEMA = 'system'
 # INTEGER (its rowid alias), and its integers are 64-bit regardless, so the test engine
 # keeps INTEGER while PostgreSQL gets BIGINT.
 BigIntPK = BigInteger().with_variant(Integer, 'sqlite')
+
+# Validity of a KPI-group definition (`kpi_group_periods`, `kpi_group_services`): from the first day it holds to the day
+# after the last one. A definition that has always held starts at `KPI_HISTORY_START`, the one in force now ends at
+# `KPI_OPEN_END`; real dates on both sides keep the read-side range test free of NULL branches.
+# `KPI_OPEN_END` is deliberately not `date.max`: asyncpg writes `date.max` as PostgreSQL `infinity`, a different value
+# from the `9999-12-31` a migration would store, so the stretch in force now would no longer be found by `==`.
+KPI_HISTORY_START = date(1970, 1, 1)
+KPI_OPEN_END = date(9999, 1, 1)
 
 # `staff.source_type` of the synthetic row a portal account gets per branch (`portal_staff_sync`), as opposed to
 # the rows that come from YClients. A row linked to a portal user is the portal's own only when it carries this.
@@ -132,19 +142,50 @@ class KpiGroup(Base):
     # Never changes: the four migrated groups keep their historical plan metric codes, new ones are `kpi_<id>`.
     code = Column(String, nullable=False)
     title = Column(String, nullable=False)
+    # The state in force now. Reports read the state of each month from `periods`; the two are kept equal by
+    # `kpi_group_admin` (the only writer), so the editor and the title check can read the columns without a join.
     counts_as_extra = Column(Boolean, nullable=False, default=True, server_default='true')
     is_active = Column(Boolean, nullable=False, default=True, server_default='true')
     sort_order = Column(Integer, nullable=False, default=0, server_default='0')
     created_at = Column(DateTime, nullable=False)
     updated_at = Column(DateTime, nullable=False)
+    # Write-only: lets a new group be added together with its first period. `raise` keeps an async session from
+    # lazy-loading it; read periods with a query.
+    periods = relationship('KpiGroupPeriod', lazy='raise')
 
     __table_args__ = (
         Index('uq_kpi_groups_account_code', 'portal_account_id', 'code', unique=True),
     )
 
 
+class KpiGroupPeriod(Base):
+    """One stretch of a group's life: whether it was active and counted as an extra service from `valid_from`.
+
+    The stretches of a group do not overlap; the last one ends at `KPI_OPEN_END`. A group has no row before it was
+    created, so it is in no report of an earlier month. Changes only ever start on the first day of a month.
+    """
+
+    __tablename__ = 'kpi_group_periods'
+
+    group_id = Column(Integer, ForeignKey('kpi_groups.id', ondelete='CASCADE'), primary_key=True)
+    valid_from = Column(Date, primary_key=True)
+    valid_to = Column(Date, nullable=False, default=KPI_OPEN_END, server_default=KPI_OPEN_END.isoformat())
+    counts_as_extra = Column(Boolean, nullable=False)
+    is_active = Column(Boolean, nullable=False)
+
+
 class KpiGroupService(Base):
-    """The group of a branch's service. No row: not reviewed yet; `group_id` NULL: reviewed, in no group.
+    """The group of a branch's service from `valid_from` on. No row: not reviewed yet; `group_id` NULL: reviewed, in
+    no group.
+
+    A pair has one row per stretch of its history, the last ending at `KPI_OPEN_END`; a visit line is read against the
+    row valid on the visit's date, so regrouping a service never rewrites a closed month.
+
+    `group_period_from` points at the `KpiGroupPeriod` of `group_id` this stretch lies in (that period's `valid_from`;
+    NULL exactly when `group_id` is NULL), so a visit line reads the group's flag and archive state through an equality
+    join, while the only date range against the visit stays the stretch's own. A stretch therefore never straddles a
+    boundary of its group's periods, and `kpi_group_admin` splits it when the group's state changes. No foreign key:
+    the pair `(group_id, group_period_from)` is the periods' primary key and the writer keeps it.
 
     No foreign key to `service_catalog` on purpose: old visit lines reference services the catalog no longer has.
     """
@@ -153,7 +194,10 @@ class KpiGroupService(Base):
 
     company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), primary_key=True)
     service_id = Column(Integer, primary_key=True)
+    valid_from = Column(Date, primary_key=True, default=KPI_HISTORY_START, server_default=KPI_HISTORY_START.isoformat())
+    valid_to = Column(Date, nullable=False, default=KPI_OPEN_END, server_default=KPI_OPEN_END.isoformat())
     group_id = Column(Integer, ForeignKey('kpi_groups.id', ondelete='CASCADE'), nullable=True, index=True)
+    group_period_from = Column(Date, nullable=True)
     updated_at = Column(DateTime, nullable=False)
 
 

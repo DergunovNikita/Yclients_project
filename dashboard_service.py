@@ -37,6 +37,7 @@ from models import (
     FinancialTransaction,
     GoodTransaction,
     KpiGroup,
+    KpiGroupPeriod,
     PlanBranchGroupSetting,
     PlanBranchSetting,
     PlanMetric,
@@ -80,6 +81,7 @@ from kpi_groups import (
     active_groups,
     metric_catalog,
     financial_group_on,
+    group_timeline,
     transaction_group_on,
 )
 from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE
@@ -976,6 +978,7 @@ async def _revenue_block(
         allowed_company_ids=allowed_company_ids,
         factual_at=factual_at,
     )
+    timeline = await group_timeline(db)
     extra_condition = IS_EXTRA_GROUP
     if extra_appointment_condition is not None:
         extra_condition = and_(
@@ -1004,7 +1007,7 @@ async def _revenue_block(
         )
         .select_from(Appointment)
         .outerjoin(Transaction, Transaction.appointment_id == Appointment.id)
-        .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on())
+        .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on(timeline))
         .where(cond)
     )
     # Only extra_amount is projected: the plain per-row amount would let us sum a
@@ -1020,7 +1023,7 @@ async def _revenue_block(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .outerjoin(ACTIVE_GROUP_LINK, financial_group_on())
+            .outerjoin(ACTIVE_GROUP_LINK, financial_group_on(timeline))
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
                 service_paid_filters(
@@ -1630,7 +1633,9 @@ async def fetch_revenue_daily(
     return rows
 
 
-def _top_services_counted_stmt(filters: list, *, group_by_staff: bool, only_extra: bool):
+def _top_services_counted_stmt(
+    filters: list, *, group_by_staff: bool, only_extra: bool, timeline: tuple[date, ...]
+):
     """Units sold per service group over the lines of the completed visits `filters` keep."""
     title_expr = func.trim(func.coalesce(func.nullif(Transaction.service_title, ''), ServiceCatalog.title, ''))
     group_key = service_group_key(title_expr, Transaction.service_id)
@@ -1657,7 +1662,7 @@ def _top_services_counted_stmt(filters: list, *, group_by_staff: bool, only_extr
         .join(Appointment, Appointment.id == Transaction.appointment_id)
     )
     if only_extra:
-        count_stmt = count_stmt.join(ACTIVE_GROUP_LINK, transaction_group_on())
+        count_stmt = count_stmt.join(ACTIVE_GROUP_LINK, transaction_group_on(timeline))
     count_stmt = (
         count_stmt.outerjoin(ServiceCatalog, transaction_service_catalog_join())
         .where(*filters)
@@ -1670,7 +1675,9 @@ def _top_services_counted_stmt(filters: list, *, group_by_staff: bool, only_extr
     return count_stmt
 
 
-def _top_services_paid_stmt(filters: Callable[[], list], *, group_by_staff: bool, only_extra: bool):
+def _top_services_paid_stmt(
+    filters: Callable[[], list], *, group_by_staff: bool, only_extra: bool, timeline: tuple[date, ...]
+):
     """Revenue paid per service group over the payments `filters()` keep, on cash accounts only.
 
     `filters` is called once per UNION branch: each branch keeps its own bind parameters and aliases.
@@ -1723,7 +1730,7 @@ def _top_services_paid_stmt(filters: Callable[[], list], *, group_by_staff: bool
             )
         )
         if only_extra:
-            branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on())
+            branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on(timeline))
         branch = (
             branch.outerjoin(ServiceCatalog, _financial_service_catalog_join())
             .outerjoin(AccountCatalog, _financial_account_join())
@@ -1875,6 +1882,7 @@ async def fetch_top_services(
         *([administrator_filter] if administrator_filter is not None else []),
         *([IS_EXTRA_GROUP] if only_extra else []),
     ]
+    timeline = await group_timeline(db) if only_extra else ()  # the link is joined only for extras
     count_stmt = _top_services_counted_stmt(
         [
             appt_revenue_filters(
@@ -1889,6 +1897,7 @@ async def fetch_top_services(
         ],
         group_by_staff=group_by_staff,
         only_extra=only_extra,
+        timeline=timeline,
     )
     paid_stmt = _top_services_paid_stmt(
         lambda: [
@@ -1904,6 +1913,7 @@ async def fetch_top_services(
         ],
         group_by_staff=group_by_staff,
         only_extra=only_extra,
+        timeline=timeline,
     )
     count_rows = (await db.execute(count_stmt)).all()
     paid_rows = (await db.execute(paid_stmt)).all()
@@ -1912,25 +1922,34 @@ async def fetch_top_services(
     )
 
 
-def _service_group_stmt(start: date, end: date, company_id: int, factual_at: Optional[datetime], *, by_staff: bool):
-    """Units sold per active KPI group of the branch; with `by_staff`, per master of the visit.
+def _service_group_stmt(
+    start: date,
+    end: date,
+    company_id: int,
+    factual_at: Optional[datetime],
+    *,
+    by_staff: bool,
+    timeline: tuple[date, ...],
+):
+    """Units sold per KPI group of the branch (the group of each visit's own date); with `by_staff`, per master.
 
     The branch row and the staff rows read the same lines through this one statement, so a condition added here
-    reaches both and the Goods KPI tile stays equal to the branch row.
+    reaches both and the Goods KPI tile stays equal to the branch row. The extra flag is the one of the group period the
+    membership stretch of the visit's date points at, so a range over a flag change yields two rows for the group.
     """
     staff_column = (Appointment.staff_id,) if by_staff else ()
     return (
         select(
             *staff_column,
             KpiGroup.code,
-            KpiGroup.counts_as_extra,
+            KpiGroupPeriod.counts_as_extra,
             func.coalesce(func.sum(func.coalesce(Transaction.amount, 0)), 0).label('qty'),
         )
         .select_from(Transaction)
         .join(Appointment, Appointment.id == Transaction.appointment_id)
-        .join(ACTIVE_GROUP_LINK, transaction_group_on())
+        .join(ACTIVE_GROUP_LINK, transaction_group_on(timeline))
         .where(appt_revenue_filters(start, end, company_id, factual_at=factual_at))
-        .group_by(*staff_column, KpiGroup.code, KpiGroup.counts_as_extra)
+        .group_by(*staff_column, KpiGroup.code, KpiGroupPeriod.counts_as_extra)
     )
 
 
@@ -1941,9 +1960,9 @@ async def _service_group_counts(
     company_id: int,
     factual_at: Optional[datetime] = None,
 ) -> dict[str, float]:
-    """Units sold per active KPI group of the branch (zero without sales) and the extra-services sum."""
-    groups = await active_groups(db, [company_id])
-    stmt = _service_group_stmt(start, end, company_id, factual_at, by_staff=False)
+    """Units sold per KPI group of the branch (zero without sales) and the extra-services sum."""
+    groups = await active_groups(db, [company_id], start, end)
+    stmt = _service_group_stmt(start, end, company_id, factual_at, by_staff=False, timeline=await group_timeline(db))
     return _group_facts(groups, (await db.execute(stmt)).all())
 
 
@@ -1958,19 +1977,14 @@ def _group_facts(groups: list[GroupInfo], rows) -> dict[str, float]:
     return facts
 
 
-async def _extra_service_revenue_by_staff(
-    db: AsyncSession,
+def _extra_service_revenue_stmt(
     start: date,
     end: date,
     allowed_company_ids: list[int] | None,
-    factual_at: Optional[datetime] = None,
-) -> dict[int, float] | None:
-    """Paid revenue of the services of extra-service groups, per visit master.
-
-    Grouped by ``Appointment.staff_id`` to match how the plan/fact quantities are attributed.
-    """
-    if allowed_company_ids is not None and not allowed_company_ids:
-        return {}
+    factual_at: Optional[datetime],
+    timeline: tuple[date, ...],
+):
+    """Paid revenue of the services of extra-service groups per visit master (`staff_id`, `revenue`)."""
     branches = financial_appointment_branches_union(
         lambda join_condition: (
             select(
@@ -1979,7 +1993,7 @@ async def _extra_service_revenue_by_staff(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .join(ACTIVE_GROUP_LINK, financial_group_on())
+            .join(ACTIVE_GROUP_LINK, financial_group_on(timeline))
             .outerjoin(AccountCatalog, _financial_account_join())
             .where(
                 service_paid_filters(
@@ -1996,17 +2010,34 @@ async def _extra_service_revenue_by_staff(
             )
         )
     )
-    stmt = (
+    return (
         select(
             branches.c.staff_id.label('staff_id'),
             func.coalesce(func.sum(branches.c.amount), 0.0).label('revenue'),
         )
         .group_by(branches.c.staff_id)
     )
+
+
+async def _extra_service_revenue_by_staff(
+    db: AsyncSession,
+    start: date,
+    end: date,
+    allowed_company_ids: list[int] | None,
+    factual_at: Optional[datetime] = None,
+) -> dict[int, float] | None:
+    """Paid revenue of the services of extra-service groups, per visit master.
+
+    Grouped by ``Appointment.staff_id`` to match how the plan/fact quantities are attributed.
+    """
+    if allowed_company_ids is not None and not allowed_company_ids:
+        return {}
     try:
         # A savepoint keeps the rollback local: the session is the request's, and a plain
         # rollback would expire its ORM objects and drop whatever the caller had pending.
         async with db.begin_nested():
+            timeline = await group_timeline(db)
+            stmt = _extra_service_revenue_stmt(start, end, allowed_company_ids, factual_at, timeline)
             rows = (await db.execute(stmt)).all()
     except SQLAlchemyError as error:
         # The other ranking variants are still usable, but a missing aggregate must
@@ -2754,6 +2785,7 @@ async def _admin_extra_services_by_staff(
         db, start, end, company_id, staff_ids, user_id_by_staff, barber_staff_ids, factual_at
     )
     # Only the visits that sold an extra: the rest add nothing and are the bulk of the branch's visits.
+    timeline = await group_timeline(db)
     extra_by_appointment = {
         int(row.appointment_id): float(row.qty or 0.0)
         for row in (
@@ -2764,7 +2796,7 @@ async def _admin_extra_services_by_staff(
                 )
                 .select_from(Transaction)
                 .join(Appointment, Appointment.id == Transaction.appointment_id)
-                .join(ACTIVE_GROUP_LINK, transaction_group_on())
+                .join(ACTIVE_GROUP_LINK, transaction_group_on(timeline))
                 .where(
                     appt_revenue_filters(start, end, company_id, factual_at=factual_at),
                     IS_EXTRA_GROUP,
@@ -3055,9 +3087,11 @@ async def _staff_fact_components_by_branch(
         if row.master_id is not None
     }
 
-    groups = await active_groups(db, [company_id])
+    groups = await active_groups(db, [company_id], start, end)
     service_group_rows = (
-        await db.execute(_service_group_stmt(start, end, company_id, factual_at, by_staff=True))
+        await db.execute(
+            _service_group_stmt(start, end, company_id, factual_at, by_staff=True, timeline=await group_timeline(db))
+        )
     ).all()
     rows_by_staff: dict[int, list] = defaultdict(list)
     for row in service_group_rows:
@@ -3116,8 +3150,9 @@ async def _staff_fact_components_by_branch(
 def _with_derived_extras_plan(values: dict[str, float], catalog: MetricCatalog) -> dict[str, float]:
     """A barber's or branch's plan of extra services is the sum of the plans of the groups counting as extra.
 
-    Read, not stored: the stored `extra_services_qty` / `_pct` are dropped, so clearing a group's flag or archiving
-    it moves plan and fact together in every period. Only groups with a plan add to it; none has one — no extras plan.
+    Read, not stored: the stored `extra_services_qty` / `_pct` are dropped. `catalog` is the one of the PLAN's month
+    (`metric_catalog(.., plan_start, plan_end)`), so a month sums the groups that counted as extra in it, whatever the
+    owner changed later. Only groups with a plan add to it; none has one — no extras plan.
     """
     out = {code: value for code, value in values.items() if code not in ('extra_services_qty', 'extra_services_pct')}
     if any(code in out for code in catalog.extra_codes):
@@ -3131,7 +3166,11 @@ async def group_plan_pcts(
     end: date,
     company_ids: list[int],
 ) -> dict[int, dict[int, tuple[str, bool, float]]]:
-    """`{company: {group_id: (code, is_active, fraction)}}` of the group percents saved for exactly this period."""
+    """`{company: {group_id: (code, is_active, fraction)}}` of the group percents saved for exactly this period.
+
+    `is_active` is the group's state on `start`, the first day of the plan's month. A group with no stretch covering
+    that day did not exist yet: its stored percent is returned as inactive, never as one that plans.
+    """
     if not company_ids:
         return {}
     rows = await db.execute(
@@ -3139,10 +3178,18 @@ async def group_plan_pcts(
             PlanBranchGroupSetting.company_id,
             PlanBranchGroupSetting.group_id,
             KpiGroup.code,
-            KpiGroup.is_active,
+            KpiGroupPeriod.is_active,
             PlanBranchGroupSetting.pct,
         )
         .join(KpiGroup, KpiGroup.id == PlanBranchGroupSetting.group_id)
+        .outerjoin(
+            KpiGroupPeriod,
+            and_(
+                KpiGroupPeriod.group_id == KpiGroup.id,
+                KpiGroupPeriod.valid_from <= start,
+                start < KpiGroupPeriod.valid_to,
+            ),
+        )
         .where(
             PlanBranchGroupSetting.period_start == start,
             PlanBranchGroupSetting.period_end == end,
@@ -3160,10 +3207,12 @@ async def _plan_metric_components_by_company(
     start: date,
     end: date,
     company_ids: list[int],
-    catalog: MetricCatalog,
 ) -> dict[int, dict[str, float]]:
     if not company_ids:
         return {}
+    # The catalog of the plan's own month: its groups are the columns the plan was made for and its extra flags the
+    # ones the derived extras plan sums (the request's catalog may span other months).
+    catalog = await metric_catalog(db, company_ids, start, end)
     metric_codes = {metric['code'] for metric in catalog.metrics}
     stmt = (
         select(PlanMetric.company_id, PlanMetric.metric_code, PlanMetric.value)
@@ -3207,9 +3256,9 @@ async def _plan_rules_for_branch(
     start: date,
     end: date,
     company_id: int,
-    catalog: MetricCatalog,
 ) -> dict[str, float] | None:
     """Percent rules the branch plan was generated from, keyed by the metric code each one produces."""
+    catalog = await metric_catalog(db, [company_id], start, end)
     setting = await _plan_branch_setting(db, start, end, company_id)
     group_pcts = (await group_plan_pcts(db, start, end, [company_id])).get(company_id, {})
     window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
@@ -3235,7 +3284,7 @@ async def _plan_metric_components_by_staff(
 ) -> tuple[dict[int, dict[str, float]], dict[int, str]]:
     if not staff_ids:
         return {}, {}
-    catalog = await metric_catalog(db, [company_id])
+    catalog = await metric_catalog(db, [company_id], start, end)
     metric_codes = {metric['code'] for metric in catalog.metrics}
     stmt = (
         select(PlanMetric.staff_id, PlanMetric.staff_category, PlanMetric.metric_code, PlanMetric.value)
@@ -3764,7 +3813,7 @@ async def _staff_plan_groups_for_branch(
         )
         for sid, values in segment_facts.items():
             fact_components_by_staff.setdefault(sid, []).append(values)
-    catalog = await metric_catalog(db, [branch_id])
+    catalog = await metric_catalog(db, [branch_id], start, end)
     facts_by_staff = {
         sid: sum_metric_components(component_rows, catalog)
         for sid, component_rows in fact_components_by_staff.items()
@@ -4362,7 +4411,7 @@ async def _plan_fact_single_branch(
         **plan_fact_metric_keys(catalog),
         # Not money, so personal roles keep it even without the branch row; the ratings report never reads it.
         'plan_rules': (
-            None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id, catalog)
+            None if for_ratings else await _plan_rules_for_branch(db, plan_start, plan_end, branch_id)
         ),
         'diagnostics': diagnostics,
         'goods_kpi_execution': goods_kpi_execution_payload(groups, catalog),
@@ -4610,8 +4659,9 @@ async def fetch_plan_fact(
 
     company_ids = [int(branch['id']) for branch in branches]
     plan_start, plan_end = await resolve_plan_period(db, start, end, company_ids)
-    catalog = await metric_catalog(db, company_ids)
-    plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids, catalog)
+    # Columns, facts and totals follow the request's range; the plan side builds its own catalog from the plan's month.
+    catalog = await metric_catalog(db, company_ids, start, end)
+    plans_by_company = await _plan_metric_components_by_company(db, plan_start, plan_end, company_ids)
 
     if company_id is None:
         return await _plan_fact_network(

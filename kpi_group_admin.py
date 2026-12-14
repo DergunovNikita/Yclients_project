@@ -3,11 +3,21 @@
 The fact side (which group a visit line counts in) lives in `kpi_groups`; this module only writes groups and
 membership and lists them for the settings screens. Every write audits before `commit` and drops the request's
 cached group catalog, so a read in the same session sees the change.
+
+A group's flag and archive state, and a service's group, are versioned: an edit takes effect from the first day of the
+current month (`definition_month()`) and never touches an earlier month. The screens below show the state in force now,
+read from the `KpiGroup` mirror columns and from the stretch of each pair that ends at `KPI_OPEN_END`.
+
+A membership stretch points at the period of its group it lies in (`KpiGroupService.group_period_from`), and a fact
+query reads the group's flag and archive state through that pointer. That is only true while no stretch straddles a
+boundary of its group's periods, so every write here keeps it: a change of a group's state that opens a new period
+splits the memberships open in that group at the month it takes effect (`_carry_group_state`), and a stretch written for
+a pair points at the open period of the group it is written for.
 """
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -24,12 +34,15 @@ from dashboard_filters import (
 )
 from branches import branch_order_by
 from kpi_groups import (
+    CURRENT_MEMBERSHIP,
+    CURRENT_PERIOD,
     KPI_GROUP_TITLE_TAKEN_DETAIL,
     KPI_GROUP_UNAVAILABLE_DETAIL,
     KPI_GROUPS_CONFLICT_DETAIL,
     clear_group_cache,
+    definition_month,
 )
-from models import Company, KpiGroup, KpiGroupService, ServiceCatalog
+from models import KPI_OPEN_END, Company, KpiGroup, KpiGroupPeriod, KpiGroupService, ServiceCatalog
 from portal_audit import log_portal_audit
 
 TITLE_MAX_LENGTH = 60
@@ -131,12 +144,116 @@ def _assert_title_free(title: str, others: list[KpiGroup]) -> None:
         raise ValueError(KPI_GROUP_TITLE_TAKEN_DETAIL)
 
 
+async def _open_stretches(db: AsyncSession, group_ids: list[int]) -> dict[int, KpiGroupPeriod]:
+    rows = await db.execute(select(KpiGroupPeriod).where(KpiGroupPeriod.group_id.in_(group_ids), CURRENT_PERIOD))
+    return {int(stretch.group_id): stretch for stretch in rows.scalars()}
+
+
+def _record_group_state(
+    db: AsyncSession, group: KpiGroup, open_stretch: KpiGroupPeriod | None, month: date
+) -> date | None:
+    """Make the group's period history say what its mirror columns now say, from `month` on.
+
+    Call after setting `group.counts_as_extra` / `group.is_active`: the stretch is written from them, so the two cannot
+    drift. An unchanged state writes nothing; a stretch that began this month is edited in place (a second edit in the
+    month leaves no third stretch); an older one is closed at `month` and a new one opened there.
+
+    Returns:
+        The `valid_from` of the group's period in force after the call when the state changed (the key the memberships
+        of the group must point at), else `None`.
+    """
+    state = {'counts_as_extra': bool(group.counts_as_extra), 'is_active': bool(group.is_active)}
+    if open_stretch is None:
+        db.add(KpiGroupPeriod(group_id=group.id, valid_from=month, valid_to=KPI_OPEN_END, **state))
+        return month
+    if all(getattr(open_stretch, field) == value for field, value in state.items()):
+        return None
+    if open_stretch.valid_from >= month:
+        for field, value in state.items():
+            setattr(open_stretch, field, value)
+        return open_stretch.valid_from
+    open_stretch.valid_to = month
+    db.add(KpiGroupPeriod(group_id=group.id, valid_from=month, valid_to=KPI_OPEN_END, **state))
+    return month
+
+
+async def _carry_group_state(
+    db: AsyncSession, group: KpiGroup, month: date, now: datetime, period_from: date
+) -> None:
+    """Point every membership stretch in force now in the group at its period `period_from`, from `month` on.
+
+    A stretch that began this month is pointed in place; an older one is closed at `month` and a new one opened there,
+    so no stretch straddles the boundary the group's period just got. Closed stretches are history and stay as they
+    are: a service moved out of the group earlier keeps pointing at the period its months lay in.
+    """
+    rows = await db.execute(
+        select(KpiGroupService).where(KpiGroupService.group_id == group.id, CURRENT_MEMBERSHIP)
+    )
+    for row in rows.scalars():
+        if row.valid_from >= month:
+            if row.group_period_from != period_from:
+                row.group_period_from = period_from
+                row.updated_at = now
+            continue
+        row.valid_to = month
+        db.add(
+            KpiGroupService(
+                company_id=row.company_id,
+                service_id=row.service_id,
+                valid_from=month,
+                valid_to=KPI_OPEN_END,
+                group_id=group.id,
+                group_period_from=period_from,
+                updated_at=now,
+            )
+        )
+
+
+def _record_service_group(
+    db: AsyncSession,
+    current: KpiGroupService | None,
+    *,
+    company_id: int,
+    service_id: int,
+    group_id: int | None,
+    period_from: date | None,
+    month: date,
+    now: datetime,
+) -> None:
+    """Give the pair `group_id` (`None`: reviewed, no group) from `month` on, given its stretch in force now (`None`:
+    never reviewed).
+
+    Same shape as `_record_group_state`: a first assignment opens a stretch at `month`, a stretch begun this month is
+    edited in place, an older one is closed at `month` and a new one opened. The stretch points at `period_from`, the
+    open period of the group as it is now (`None` without a group); an assignment to an archived group is refused. The
+    caller skips an unchanged assignment.
+    """
+    if current is not None and current.valid_from >= month:
+        current.group_id = group_id
+        current.group_period_from = period_from
+        current.updated_at = now
+        return
+    if current is not None:
+        current.valid_to = month
+    db.add(
+        KpiGroupService(
+            company_id=company_id,
+            service_id=service_id,
+            valid_from=month,
+            valid_to=KPI_OPEN_END,
+            group_id=group_id,
+            group_period_from=period_from,
+            updated_at=now,
+        )
+    )
+
+
 async def list_groups(db: AsyncSession, portal_account_id: int) -> list[dict[str, Any]]:
-    """The tenant's groups, archived ones included, by `sort_order` then id."""
+    """The tenant's groups as they are now, archived ones included, by `sort_order` then id."""
     service_count = (
         select(func.count())
         .select_from(KpiGroupService)
-        .where(KpiGroupService.group_id == KpiGroup.id)
+        .where(KpiGroupService.group_id == KpiGroup.id, CURRENT_MEMBERSHIP)
         .correlate(KpiGroup)
         .scalar_subquery()
     )
@@ -163,6 +280,7 @@ async def create_group(
         existing = await _tenant_groups(db, portal_account_id)
         _assert_title_free(title, existing)
         now = factual_now()
+        month = definition_month()
         group = KpiGroup(
             portal_account_id=portal_account_id,
             # The code is `kpi_<id>`, known only after the insert; a throwaway keeps the unique key free until then.
@@ -173,6 +291,12 @@ async def create_group(
             sort_order=min(max((group.sort_order for group in existing), default=0) + 1, INT32_MAX),
             created_at=now,
             updated_at=now,
+            # The group did not exist before this month, so no earlier month has it.
+            periods=[
+                KpiGroupPeriod(
+                    valid_from=month, valid_to=KPI_OPEN_END, counts_as_extra=counts_as_extra, is_active=True
+                )
+            ],
         )
         db.add(group)
         await db.flush()
@@ -185,7 +309,10 @@ async def create_group(
             action='kpi_group.created',
             target_type='kpi_group',
             target_id=str(created['id']),
-            metadata={key: created[key] for key in ('code', 'title', 'counts_as_extra', 'sort_order')},
+            metadata={
+                **{key: created[key] for key in ('code', 'title', 'counts_as_extra', 'sort_order')},
+                'effective_from': month.isoformat(),
+            },
         )
         await db.commit()
     return created
@@ -239,6 +366,11 @@ async def update_groups(
                 raise ValueError(KPI_GROUP_TITLE_TAKEN_DETAIL)
 
         now = factual_now()
+        month = definition_month()
+        versioned = {'counts_as_extra', 'is_active'}
+        open_stretches = await _open_stretches(
+            db, [group_id for group_id, edit in edits.items() if versioned & edit.keys()]
+        )
         for group_id, edit in edits.items():
             if not edit:
                 continue
@@ -247,6 +379,13 @@ async def update_groups(
             for field, value in edit.items():
                 setattr(group, field, value)
             group.updated_at = now
+            metadata: dict[str, Any] = {'changes': {field: {'old': old[field], 'new': edit[field]} for field in edit}}
+            if versioned & edit.keys():
+                period_from = _record_group_state(db, group, open_stretches.get(group_id), month)
+                if period_from is not None:
+                    await _carry_group_state(db, group, month, now, period_from)
+                # Title and order apply at once and to every month; only the flag and the archive state have a start.
+                metadata['effective_from'] = month.isoformat()
             await log_portal_audit(
                 db,
                 actor_user_id=actor_user_id,
@@ -254,14 +393,26 @@ async def update_groups(
                 action='kpi_group.updated',
                 target_type='kpi_group',
                 target_id=str(group_id),
-                metadata={'changes': {field: {'old': old[field], 'new': edit[field]} for field in edit}},
+                metadata=metadata,
             )
         await db.commit()
     return await list_groups(db, portal_account_id)
 
 
+def _current_membership_on_catalog():
+    """ON clause joining a catalog service to the stretch of its pair in force now, so each service is one row."""
+    return and_(
+        KpiGroupService.company_id == ServiceCatalog.company_id,
+        KpiGroupService.service_id == ServiceCatalog.service_id,
+        CURRENT_MEMBERSHIP,
+    )
+
+
 def _group_filter_clause(kpi_group: str):
-    """Clause on the outer-joined membership (`KpiGroupService`) and its group (`KpiGroup`) rows."""
+    """Clause on the outer-joined current membership (`KpiGroupService`) and its group (`KpiGroup`) rows.
+
+    Both read the state now: an archived or unflagged group is not `extra` even if it was in an earlier month.
+    """
     if kpi_group == 'unreviewed':
         return KpiGroupService.service_id.is_(None)
     if kpi_group == 'none':
@@ -331,13 +482,7 @@ async def fetch_dashboard_services(
             )
             .select_from(ServiceCatalog)
             .join(Company, Company.id == ServiceCatalog.company_id)
-            .outerjoin(
-                KpiGroupService,
-                and_(
-                    KpiGroupService.company_id == ServiceCatalog.company_id,
-                    KpiGroupService.service_id == ServiceCatalog.service_id,
-                ),
-            )
+            .outerjoin(KpiGroupService, _current_membership_on_catalog())
             .outerjoin(KpiGroup, KpiGroup.id == KpiGroupService.group_id)
             .where(*listed)
             .order_by(
@@ -383,13 +528,7 @@ async def fetch_dashboard_services(
         await db.execute(
             select(func.count())
             .select_from(ServiceCatalog)
-            .outerjoin(
-                KpiGroupService,
-                and_(
-                    KpiGroupService.company_id == ServiceCatalog.company_id,
-                    KpiGroupService.service_id == ServiceCatalog.service_id,
-                ),
-            )
+            .outerjoin(KpiGroupService, _current_membership_on_catalog())
             .where(*scope, KpiGroupService.service_id.is_(None))
         )
     ).scalar_one()
@@ -432,6 +571,18 @@ async def _editable_service_catalog(
     return catalog
 
 
+async def _current_memberships(
+    db: AsyncSession, keys: list[tuple[int, int]]
+) -> dict[tuple[int, int], KpiGroupService]:
+    """The stretch in force now of each (branch, service) pair that has any."""
+    rows = await db.execute(
+        select(KpiGroupService).where(
+            tuple_(KpiGroupService.company_id, KpiGroupService.service_id).in_(keys), CURRENT_MEMBERSHIP
+        )
+    )
+    return {(int(row.company_id), int(row.service_id)): row for row in rows.scalars()}
+
+
 async def save_service_management(
     db: AsyncSession,
     *,
@@ -442,8 +593,9 @@ async def save_service_management(
 ) -> dict[str, list[dict[str, Any]]]:
     """Validate and persist a batch of service-to-group assignments in one transaction, with one audit event.
 
-    `kpi_group_id: None` stores the service as reviewed without a group. A group must be active and belong to the
-    tenant that owns the service's branch.
+    `kpi_group_id: None` stores the service as reviewed without a group. A group must be active now and belong to the
+    tenant that owns the service's branch. The change holds from the first day of the current month; earlier months keep
+    the group the service had.
     """
     if not row_changes:
         return {'rows': []}
@@ -482,17 +634,14 @@ async def save_service_management(
             if group is None or not group.is_active or group.portal_account_id != tenants.get(company_id):
                 raise ValueError(KPI_GROUP_UNAVAILABLE_DETAIL)
 
-        memberships = {
-            (int(row.company_id), int(row.service_id)): row
-            for row in (
-                await db.execute(
-                    select(KpiGroupService).where(
-                        tuple_(KpiGroupService.company_id, KpiGroupService.service_id).in_(keys)
-                    )
-                )
-            ).scalars()
-        }
+        memberships = await _current_memberships(db, keys)
+        open_periods = await _open_stretches(db, sorted(group_ids)) if group_ids else {}
+        if not group_ids <= open_periods.keys():
+            # A group made by an API process of the previous release (between the migration and the swap) has no
+            # period yet: it is not usable, and saying so beats a 500.
+            raise ValueError(KPI_GROUP_UNAVAILABLE_DETAIL)
         now: datetime = factual_now()
+        month = definition_month()
         audit_rows = []
         stamps: dict[tuple[int, int], datetime] = {}
         for key, change in zip(keys, row_changes):
@@ -513,11 +662,16 @@ async def save_service_management(
                 'old_reviewed': row is not None,
             })
             stamps[key] = now
-            if row is None:
-                db.add(KpiGroupService(company_id=key[0], service_id=key[1], group_id=new_group_id, updated_at=now))
-            else:
-                row.group_id = new_group_id
-                row.updated_at = now
+            _record_service_group(
+                db,
+                row,
+                company_id=key[0],
+                service_id=key[1],
+                group_id=new_group_id,
+                period_from=open_periods[new_group_id].valid_from if new_group_id is not None else None,
+                month=month,
+                now=now,
+            )
 
         if audit_rows:
             await db.flush()
@@ -527,7 +681,7 @@ async def save_service_management(
                 portal_account_id=portal_account_id,
                 action='kpi_group_services.updated',
                 target_type='kpi_group_services',
-                metadata={'rows': audit_rows},
+                metadata={'rows': audit_rows, 'effective_from': month.isoformat()},
             )
         await db.commit()
     return {

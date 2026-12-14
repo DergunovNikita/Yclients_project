@@ -357,7 +357,10 @@ async def test_the_group_list_has_counts_archived_groups_and_only_the_tenants_ow
 
 
 @pytest.mark.asyncio
-async def test_a_created_group_gets_its_code_from_its_id_the_next_sort_order_and_an_audit_row(client, seeded):
+async def test_a_created_group_gets_its_code_from_its_id_the_next_sort_order_and_an_audit_row(
+    client, seeded, freeze_now
+):
+    freeze_now(datetime(2026, 3, 14, 9, 0))
     response = await client.post(GROUPS, headers=_auth('owner'), json={'title': '  Шампуни  '})
 
     assert response.status_code == 200, response.text
@@ -372,6 +375,7 @@ async def test_a_created_group_gets_its_code_from_its_id_the_next_sort_order_and
     assert (event.actor_user_id, event.portal_account_id, event.target_id) == (1, 1, str(group['id']))
     assert event.metadata_json == {
         'code': f"kpi_{group['id']}", 'title': 'Шампуни', 'counts_as_extra': True, 'sort_order': 4,
+        'effective_from': '2026-03-01',
     }
     flagged = await client.post(GROUPS, headers=_auth('owner'), json={'title': 'Other', 'counts_as_extra': False})
     assert flagged.json()['data']['group']['counts_as_extra'] is False
@@ -441,7 +445,8 @@ async def test_a_group_create_that_collides_on_the_code_is_a_conflict(client, se
 
 
 @pytest.mark.asyncio
-async def test_a_batch_update_changes_only_what_was_sent_and_audits_old_and_new(client, seeded):
+async def test_a_batch_update_changes_only_what_was_sent_and_audits_old_and_new(client, seeded, freeze_now):
+    freeze_now(datetime(2026, 3, 14, 9, 0))
     response = await client.patch(GROUPS, headers=_auth('owner'), json={'changes': [
         {'id': 1, 'title': 'Wax and sugar', 'sort_order': 9},
         {'id': 2, 'counts_as_extra': True},
@@ -455,10 +460,13 @@ async def test_a_batch_update_changes_only_what_was_sent_and_audits_old_and_new(
     assert [group['id'] for group in response.json()['data']['groups']] == [2, 3, 1]
     events = {event.target_id: event for event in await _audit(seeded, 'kpi_group.updated')}
     assert set(events) == {'1', '2'}
+    # A title or an order applies to every month, so only the flag edit names the month it starts in.
     assert events['1'].metadata_json == {'changes': {
         'title': {'old': 'Wax', 'new': 'Wax and sugar'}, 'sort_order': {'old': 1, 'new': 9},
     }}
-    assert events['2'].metadata_json == {'changes': {'counts_as_extra': {'old': False, 'new': True}}}
+    assert events['2'].metadata_json == {
+        'changes': {'counts_as_extra': {'old': False, 'new': True}}, 'effective_from': '2026-03-01',
+    }
     assert (events['1'].actor_user_id, events['1'].portal_account_id) == (1, 1)
 
 
@@ -510,14 +518,16 @@ async def test_an_oversized_group_batch_is_a_422(client):
 
 
 @pytest.mark.asyncio
-async def test_a_group_write_in_a_session_is_seen_by_the_next_read_of_that_session(client, seeded):
-    before = await kpi_groups.active_groups(seeded, [1])
+async def test_a_group_write_in_a_session_is_seen_by_the_next_read_of_that_session(client, seeded, freeze_now):
+    freeze_now(datetime(2026, 5, 15, 9, 0))
+    month = (date(2026, 5, 1), date(2026, 5, 31))
+    before = await kpi_groups.active_groups(seeded, [1], *month)
     assert [group.code for group in before] == ['wax_qty', 'spa']
 
     await client.patch(GROUPS, headers=_auth('owner'), json={'changes': [{'id': 1, 'is_active': False}]})
     created = await client.post(GROUPS, headers=_auth('owner'), json={'title': 'Fresh'})
 
-    after = await kpi_groups.active_groups(seeded, [1])
+    after = await kpi_groups.active_groups(seeded, [1], *month)
     assert [group.code for group in after] == ['spa', f"kpi_{created.json()['data']['group']['id']}"]
 
 

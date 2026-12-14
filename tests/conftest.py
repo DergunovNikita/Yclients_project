@@ -30,6 +30,7 @@ from models import (
     GoodTransaction,
     Group,
     KpiGroup,
+    KpiGroupPeriod,
     KpiGroupService,
     ManualFactMetric,
     ManualPaymentAmount,
@@ -70,6 +71,7 @@ PUBLIC_TABLES = [
     ServiceCategoryCatalog.__table__,
     ServiceCatalog.__table__,
     KpiGroup.__table__,
+    KpiGroupPeriod.__table__,
     KpiGroupService.__table__,
     Staff.__table__,
     StaffPositionMonth.__table__,
@@ -141,6 +143,14 @@ def freeze_now(monkeypatch):
     def freeze(moment):
         monkeypatch.setattr(clock, 'utcnow', moment if callable(moment) else (lambda: moment))
     return freeze
+
+
+@pytest.fixture(autouse=True)
+def forget_group_lives_of_earlier_tests():
+    """`kpi_helpers` remembers each group's life so a membership can copy its state; a test must not inherit one."""
+    from kpi_helpers import forget_group_lives
+
+    forget_group_lives()
 
 
 @pytest.fixture(autouse=True)

@@ -196,8 +196,11 @@ async def fetch_plan_settings(
         source_end,
         company_ids,
     )
-    groups = [group for group in await tenant_groups(db, company_ids) if group.is_active]
-    catalog = await metric_catalog(db, company_ids)
+    # The groups as they stood in the edited month, with their flags of that month: a closed month keeps the
+    # definition it was planned with. With `copy_from` the percents come from the source month, but only the groups
+    # of the target month take them (the lookup below is by the target's groups).
+    groups = [group for group in await tenant_groups(db, company_ids, on=period_start) if group.is_active]
+    catalog = await metric_catalog(db, company_ids, period_start, period_end)
     tenant_by_company = dict(
         (await db.execute(select(Company.id, Company.portal_account_id).where(Company.id.in_(company_ids)))).all()
     ) if company_ids else {}
@@ -312,7 +315,8 @@ def _saved_active_group_pcts(
     row: dict[str, Any],
     saved_group_settings: dict[int, dict[int, tuple[str, bool, float]]],
 ) -> dict[int, float]:
-    # Only the groups the editor listed: a group it never showed (created in another tab) is not an edit.
+    # Only the groups the editor listed: a group it never showed (created in another tab) is not an edit. `is_active`
+    # is the group's state in the saved month (`group_plan_pcts`), the same one `_validate_plan_branches` checks.
     return {
         group_id: pct
         for group_id, (_, is_active, pct) in saved_group_settings.get(int(row['company_id']), {}).items()
@@ -424,8 +428,9 @@ def _generated_plan_rows(
     generated for the same key, so the generated rows come first. `replace_existing_plan` keeps no foreign rows.
     The generated-key guard is a guard only: today an edited key has no foreign row left to collide with.
     """
-    # Plan values are generated for every group, archived ones too (their saved percents stay), so that restoring
-    # a group finds its branch plan; reads only show the active groups.
+    # Plan values are generated for every group that existed in the month, the one archived in it too (its saved
+    # percents stay), so that restoring it within the month finds its branch plan; reads only show the active groups.
+    # Each group counts as extra by the flag it had in that month.
     generation_catalog = MetricCatalog(
         list({group.code: (group.code, group.title, group.counts_as_extra) for group in reversed(all_groups)}.values())
     )
@@ -490,7 +495,8 @@ async def _validate_plan_branches(
     """Refuse branches outside the scope, unknown ones, ones gone from the tenant, and a KPI group that is gone.
 
     Returns:
-        Every group (archived too) of the branches' tenants, as a list and by id.
+        Every group of the branches' tenants that existed in the month (archived in it too), as it stood then, as a
+        list and by id. A percent is accepted only for a group that was active in that month.
     """
     allowed = await resolve_allowed_company_ids(db, allowed_company_ids, force_allowed)
     if allowed is not None:
@@ -506,7 +512,7 @@ async def _validate_plan_branches(
     if missing_company_ids:
         raise ValueError(f'company does not exist: {missing_company_ids[0]}')
     tenant_by_company = {int(row.id): row.portal_account_id for row in company_rows}
-    all_groups = await tenant_groups(db, branch_ids)
+    all_groups = await tenant_groups(db, branch_ids, on=period_start)
     group_by_id = {group.id: group for group in all_groups}
     for row in normalized_branches:
         for group_id, pct in row['group_pcts'].items():

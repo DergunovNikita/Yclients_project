@@ -38,7 +38,7 @@ from dashboard_filters import (
 from dashboard_service import _appointment_company_ids, _opz_split_fields, _pct_change
 from manual_fact_values import manual_opz_by_month
 from opz_events import OpzEvent, first_visit_join, scope_opz_events
-from kpi_groups import ACTIVE_GROUP_LINK, IS_EXTRA_GROUP, transaction_group_on
+from kpi_groups import ACTIVE_GROUP_LINK, IS_EXTRA_GROUP, group_timeline, transaction_group_on
 from models import AccountCatalog, Appointment, FinancialTransaction, SyncSourceState, Transaction
 from report_payload import (
     DATE_FORMAT,
@@ -88,6 +88,7 @@ async def _yoy_appointment_facts(
     """Completed visits, clients, extra-service units and first visits: `({year: fields}, {year: {month: fields}})`."""
     annual: dict[int, dict[str, float | int]] = {}
     monthly: dict[int, dict[int, dict[str, float | int]]] = {}
+    timeline = await group_timeline(db)
 
     appointment_year = extract('year', Appointment.date)
     appointment_month = extract('month', Appointment.date)
@@ -115,7 +116,7 @@ async def _yoy_appointment_facts(
             )
             .select_from(Appointment)
             .outerjoin(Transaction, Transaction.appointment_id == Appointment.id)
-            .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on())
+            .outerjoin(ACTIVE_GROUP_LINK, transaction_group_on(timeline))
             .where(*appointment_filters)
             .group_by(appointment_year)
         )

@@ -331,7 +331,7 @@
     "kpiGroup": "KPI group",
     "kpiGroupExtraCol": "Extra",
     "kpiGroups": "KPI groups",
-    "kpiGroupsHint": "Groups created by the owner: each has its own percentage in the branch plan and its own column in Plan/fact. A group with «Counts as extra services» ticked is part of extra services in both plan and fact. A service is attached to a group separately in every branch; an archived group counts nowhere.",
+    "kpiGroupsHint": "Groups created by the owner: each has its own percentage in the branch plan and its own column in Plan/fact. A group with «Counts as extra services» ticked is part of extra services in both plan and fact. A service is attached to a group separately in every branch; an archived group stops counting from the month it was archived. A change to the «Counts as extra services» tick, to the archive or to a service's group takes effect from the 1st of the current month: past months stay as they were counted.",
     "kpiGroupsReadOnly": "Only the owner can change groups.",
     "kpiGroupTitle": "Name",
     "kpiGroupCountsAsExtra": "Counts as extra services",

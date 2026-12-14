@@ -25,6 +25,7 @@ from api import app
 from kpi_group_admin import save_service_management
 from kpi_helpers import extra_service, kpi_group
 from models import (
+    KPI_OPEN_END,
     AccountCatalog,
     Appointment,
     Client,
@@ -2883,15 +2884,19 @@ async def test_dashboard_service_batch_reports_a_lost_first_membership_race_as_c
     async_session,
     monkeypatch,
     client,
+    freeze_now,
 ):
+    freeze_now(datetime(2025, 3, 20, 12))
     await _seed_one_tenant_with_two_services(async_session)
     real_flush = async_session.flush
 
     async def flush_after_rival_insert(*args, **kwargs):
-        # The other tab's first membership row lands after this save looked for one and found none.
+        # The other tab's first membership stretch (it starts with the current month, as every edit does) lands after
+        # this save looked for one and found none.
         monkeypatch.setattr(async_session, 'flush', real_flush)
         await async_session.execute(insert(KpiGroupService).values(
-            company_id=1, service_id=10, group_id=1, updated_at=datetime(2025, 1, 2),
+            company_id=1, service_id=10, valid_from=date(2025, 3, 1), valid_to=KPI_OPEN_END, group_id=1,
+            updated_at=datetime(2025, 1, 2),
         ))
         await real_flush(*args, **kwargs)
 

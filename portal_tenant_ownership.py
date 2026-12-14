@@ -74,7 +74,9 @@ async def _detach_source_credential_company_links(
 async def drop_branch_group_rows(db: AsyncSession, company_id: int) -> None:
     """Forget a branch's KPI group assignments and group pcts when its tenant changes.
 
-    Both tables point to the old tenant's groups; the new tenant reviews the services and sets pcts itself.
+    Both tables point to the old tenant's groups; the new tenant reviews the services and sets pcts itself. Every
+    stretch of a pair's history goes, not only the one in force now: an old stretch left behind would still name a
+    group of the previous tenant on the visits of its months.
     """
     await db.execute(delete(KpiGroupService).where(KpiGroupService.company_id == company_id))
     await db.execute(delete(PlanBranchGroupSetting).where(PlanBranchGroupSetting.company_id == company_id))
