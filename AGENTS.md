@@ -330,7 +330,16 @@ cd web && npm run dev
 - **Режимы синхронизации**: `incremental` (по МСК ежечасно в :35 с 08:35 до 22:35, ночью в 02:35 и 06:35; дочитывает `SYNC_LOOKBACK_DAYS`
   вокруг чекпоинта и убирает в этом окне удалённое в YClients), `refresh` (ночью, перечитывает последние `SYNC_REFRESH_DAYS`), `full`
   (раз в неделю, вся история). См. «Окна синхронизации».
+- **Кто запускает синк — два механизма с разными ролями** (решение владельца 09.12.2026: оставить оба). systemd-таймеры (`deploy/systemd/`, на VM
+  ставятся руками) — основной планировщик и единственный источник `refresh` и `full`; автопостановка воркера (`SYNC_AUTO_ENQUEUE_*`) — страховка на
+  случай остановки таймеров: ставит только `incremental`, пока `last_unscoped_sync_at` старше интервала, поэтому при живых таймерах задач не
+  создаёт (`sync_jobs` почти не растёт). Удалять её — только если деплой сам начнёт ставить таймеры; перед этим — `SYNC_AUTO_ENQUEUE_ENABLED=false`
+  на неделю без кода.
 - **Multi-tenant портал**: `PortalAccount` = тенант, `PortalUser` с ролями (`platform_admin`, `owner`, `branch_admin`, `manager`, `admin`, `barber`); доступ скоупится по филиалам (`company_ids`). Аутентификация email+пароль (не OAuth). `admin` и `barber` — **один уровень доступа под двумя именами**, см. «admin и barber».
+- **Креды YClients — две поверхности, и это сознательно** (решение владельца 09.12.2026). Вкладка «Источники» в настройках — самообслуживание
+  владельца (добавить, включить/выключить, удалить; филиалы подтягиваются все); раздел админки «Команда» — разбор платформенного админа (правка,
+  проверка соединения, выбор филиалов, перенос между тенантами). Бэкенд один (`yclients_credential_routes.py`); возвращаться к вопросу, если
+  владельцев станет больше нескольких или владелец попросит выбор части филиалов.
 - **API auth**: JWT-сессии в httpOnly-cookie (+ Bearer), refresh-токены с ротацией, CSRF для cookie-запросов. Альтернатива — глобальный `X-API-Key` (full-access) и `X-Sync-Token` для `/sync/*`. Скоуп/роли через `require_auth`/`get_dashboard_access`; демо-аккаунт read-only через `forbid_demo`
 - **Почта в console-режиме**: в production (`IS_PRODUCTION`) в лог пишутся только получатель и тема, тело письма (ссылка со
   сбросом/приглашением — bearer-токен) не печатается; вне production виден полный текст. Без SMTP в проде письма не доставляются.
@@ -377,7 +386,18 @@ pytest tests/test_plan_fact_characterization.py tests/test_summary_characterizat
 # база обязана быть локальной, без query-параметров в URL и оканчиваться на `_test` — иначе тесты откажутся запускаться; в CI переменную задаёт сервис PostgreSQL
 TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
   pytest tests/test_postgres_integration.py
+
+# Весь набор на PostgreSQL (opt-in; основной движок тестов по-прежнему SQLite in-memory, без переменной ничего не меняется).
+# Фикстура `async_session` с этой переменной дропает схемы `public` и `system` — защита базы та же, что у TEST_DATABASE_URL.
+# Не параллельно с другим прогоном на той же базе; ~5–10 минут. Ночной и ручной прогон — `.github/workflows/tests-postgres.yml`.
+TEST_DATABASE_URL=postgresql+psycopg2://<user>@127.0.0.1:5433/yclients_pg_test \
+TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_test \
+  pytest tests/
 ```
+В этом режиме внешние ключи по умолчанию выключены (`session_replication_role=replica` на соединениях): тесты кладут `Company(group_id=1)` без
+`Group`, чего прод не примет; `TEST_ASYNC_PG_FK=1` включает их, как в проде (очередь слоя 3 — «по мере касания» — в
+`tech_debt/stage2/S2-13-tests-on-postgres.md`). Явные `id` в тестах PostgreSQL-последовательность не видит: после каждого flush её выравнивает
+`realign_sequences` (`tests/conftest.py`); таблицу схемы `system` тест, который подделывает её отсутствие, дропает с указанием схемы (`DROP TABLE system.portal_branches`): без неё PostgreSQL таблицу не находит (`search_path`).
 
 ## Security
 Раздел «API Authentication» (сессии, `X-Proxy-Secret`, refresh-cookie) лежит в `docs/roles-and-access.md`, «Фронтенд на VM: nginx, same-origin» — в `docs/sync-and-infra.md`.

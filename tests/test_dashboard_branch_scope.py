@@ -171,7 +171,7 @@ async def test_plan_settings_save_rejects_foreign_company_when_branch_company_id
     async_session.add(Group(id=1, title='G'))
     async_session.add(Company(id=1, title='Foreign', group_id=1))
     await async_session.commit()
-    await async_session.execute(text('DROP TABLE portal_branches'))
+    await async_session.execute(text('DROP TABLE system.portal_branches'))
     await async_session.commit()
 
     override_db = session_override(async_session)
@@ -204,7 +204,7 @@ async def test_manual_facts_save_rejects_foreign_company_when_branch_company_ids
     async_session.add(Company(id=1, title='Foreign', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
-    await async_session.execute(text('DROP TABLE portal_branches'))
+    await async_session.execute(text('DROP TABLE system.portal_branches'))
     await async_session.commit()
 
     override_db = session_override(async_session)

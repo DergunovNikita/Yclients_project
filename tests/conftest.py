@@ -14,8 +14,9 @@ from collections.abc import AsyncGenerator
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import Integer, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 import clock
 from clock import utcnow
@@ -98,28 +99,33 @@ PUBLIC_TABLES = [
 
 _LOCAL_DATABASE_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 
+ASYNC_DATABASE_URL_VARIABLE = 'TEST_ASYNC_DATABASE_URL'
+ASYNC_FOREIGN_KEYS_VARIABLE = 'TEST_ASYNC_PG_FK'
+# Leads every statement `realign_sequences` sends, so a test that counts the SQL of the code under test can skip them.
+REALIGN_SEQUENCES_MARKER = '/* realign_sequences */'
 
-def assert_safe_test_database(url) -> None:
-    """Refuse a TEST_DATABASE_URL that is not a local throwaway database.
 
-    The PostgreSQL tests drop the `public` and `system` schemas, so every test that reads
-    TEST_DATABASE_URL must get its URL through here before it connects.
+def assert_safe_test_database(url, variable: str = 'TEST_DATABASE_URL') -> None:
+    """Refuse a test database URL that is not a local throwaway database.
+
+    The PostgreSQL tests drop the `public` and `system` schemas, so every test that reads a database URL
+    from the environment (`variable` names it in the message) must get it through here before it connects.
     """
     from config import DB_NAME
 
     parsed = make_url(url)
     if not parsed.host:
-        raise RuntimeError('TEST_DATABASE_URL must name a host (use 127.0.0.1); refusing to drop schemas')
+        raise RuntimeError(f'{variable} must name a host (use 127.0.0.1); refusing to drop schemas')
     if parsed.host not in _LOCAL_DATABASE_HOSTS:
-        raise RuntimeError(f'TEST_DATABASE_URL host {parsed.host!r} is not local; refusing to drop schemas')
+        raise RuntimeError(f'{variable} host {parsed.host!r} is not local; refusing to drop schemas')
     if parsed.query:
         # libpq/asyncpg let ?host= / ?dbname= override the components checked here.
-        raise RuntimeError('TEST_DATABASE_URL must not carry query parameters; refusing to drop schemas')
+        raise RuntimeError(f'{variable} must not carry query parameters; refusing to drop schemas')
     database = parsed.database or ''
     if not database.endswith('_test'):
-        raise RuntimeError(f'TEST_DATABASE_URL database {database!r} must end with "_test"; refusing to drop schemas')
+        raise RuntimeError(f'{variable} database {database!r} must end with "_test"; refusing to drop schemas')
     if database == DB_NAME:
-        raise RuntimeError(f'TEST_DATABASE_URL points at the application database {database!r}')
+        raise RuntimeError(f'{variable} points at the application database {database!r}')
 
 
 @pytest.fixture(autouse=True)
@@ -166,29 +172,88 @@ def never_write_usage_events_to_the_configured_database(monkeypatch):
     monkeypatch.setattr(report_usage, 'get_async_session_factory', refuse)
 
 
+ASYNC_SESSION_TABLES = PUBLIC_TABLES + [
+    PortalAccount.__table__,
+    PortalBranch.__table__,
+    PortalUser.__table__,
+    PortalUserBranch.__table__,
+    PortalMetricVisibility.__table__,
+    PortalEmailToken.__table__,
+    PortalRefreshToken.__table__,
+    YClientsCredential.__table__,
+    YClientsCredentialCompany.__table__,
+    SyncRun.__table__,
+    SyncJob.__table__,
+    PortalAuditEvent.__table__,
+    SyncJobEvent.__table__,
+    ReportUsageEvent.__table__,
+]
+
+
+def async_postgres_url() -> str | None:
+    """The database `async_session` runs on instead of in-memory SQLite, when the environment names one."""
+    return os.environ.get(ASYNC_DATABASE_URL_VARIABLE) or None
+
+
+async def postgres_engine(url: str) -> AsyncEngine:
+    """An engine on a freshly built PostgreSQL schema; DROPS the `public` and `system` schemas of `url`.
+
+    Foreign keys are off unless TEST_ASYNC_PG_FK=1: most tests insert rows (`Company(group_id=1)` without
+    a `Group`) that production would reject, and SQLite never checked them. `session_replication_role=replica`
+    on every connection skips the FK triggers while the constraints stay in the schema.
+    """
+    assert_safe_test_database(url, ASYNC_DATABASE_URL_VARIABLE)
+    foreign_keys = os.environ.get(ASYNC_FOREIGN_KEYS_VARIABLE) == '1'
+    server_settings = {} if foreign_keys else {'session_replication_role': 'replica'}
+    engine = create_async_engine(url, connect_args={'server_settings': server_settings})
+    async with engine.begin() as conn:
+        for statement in (
+            'DROP SCHEMA IF EXISTS public CASCADE',
+            'CREATE SCHEMA public',
+            'DROP SCHEMA IF EXISTS system CASCADE',
+            'CREATE SCHEMA system',
+        ):
+            await conn.execute(text(statement))
+        await conn.run_sync(Base.metadata.create_all, tables=ASYNC_SESSION_TABLES)
+    return engine
+
+
+def realign_sequences(session, flush_context) -> None:
+    """After a flush, move each touched table's id sequence past the largest id in it.
+
+    Tests insert rows with explicit ids; SQLite hands the next one out as max+1, PostgreSQL's sequence does not
+    know about them and would give 1 again.
+    """
+    connection = session.connection()
+    preparer = connection.dialect.identifier_preparer
+    for table in {instance.__table__ for instance in session.new}:
+        key = list(table.primary_key.columns)
+        if len(key) != 1 or not isinstance(key[0].type, Integer):
+            continue
+        name = preparer.format_table(table)
+        connection.execute(text(
+            f"{REALIGN_SEQUENCES_MARKER} SELECT setval(sequence, GREATEST(top, 1), top >= 1) FROM ("
+            f"SELECT pg_get_serial_sequence('{name}', '{key[0].name}') AS sequence, "
+            f"(SELECT max({preparer.quote(key[0].name)}) FROM {name}) AS top"
+            f") AS ids WHERE sequence IS NOT NULL"
+        ))
+
+
 @pytest_asyncio.fixture
 async def async_session() -> AsyncGenerator[AsyncSession, None]:
-    engine = create_async_engine('sqlite+aiosqlite:///:memory:')
-    async with engine.begin() as conn:
-        await conn.execute(__import__('sqlalchemy').text("ATTACH DATABASE ':memory:' AS system"))
-        await conn.run_sync(Base.metadata.create_all, tables=PUBLIC_TABLES + [
-            PortalAccount.__table__,
-            PortalBranch.__table__,
-            PortalUser.__table__,
-            PortalUserBranch.__table__,
-            PortalMetricVisibility.__table__,
-            PortalEmailToken.__table__,
-            PortalRefreshToken.__table__,
-            YClientsCredential.__table__,
-            YClientsCredentialCompany.__table__,
-            SyncRun.__table__,
-            SyncJob.__table__,
-            PortalAuditEvent.__table__,
-            SyncJobEvent.__table__,
-            ReportUsageEvent.__table__,
-        ])
+    """In-memory SQLite, or PostgreSQL when TEST_ASYNC_DATABASE_URL names a throwaway database (see AGENTS.md)."""
+    postgres_url = async_postgres_url()
+    if postgres_url:
+        engine = await postgres_engine(postgres_url)
+    else:
+        engine = create_async_engine('sqlite+aiosqlite:///:memory:')
+        async with engine.begin() as conn:
+            await conn.execute(text("ATTACH DATABASE ':memory:' AS system"))
+            await conn.run_sync(Base.metadata.create_all, tables=ASYNC_SESSION_TABLES)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with session_factory() as session:
+        if postgres_url:
+            event.listen(session.sync_session, 'after_flush', realign_sequences)
         yield session
     await engine.dispose()
 
