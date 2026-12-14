@@ -365,8 +365,8 @@ async def save_yandex_pay_daily(
     """Write the changed rows of one day in one transaction, or refuse the whole batch.
 
     The rules of `payment_methods.save_yandex_pay` and the manual-fact editors: a row is an edit only where `value`
-    differs from `previous_value` (what the editor showed), a stale `previous_value` refuses the whole batch with
-    `ManualPaymentConflict`, unchanged rows keep their author, keys are written in sorted order.
+    differs from `previous_value` (what the editor showed; absent reads as null), a stale `previous_value` refuses the
+    whole batch with `ManualPaymentConflict`, unchanged rows keep their author, keys are written in sorted order.
 
     Raises:
         ValueError: invalid day, row or amount (`PaymentRowNotOpen` for a closed row).
@@ -378,7 +378,6 @@ async def save_yandex_pay_daily(
     month_start, month_end = month_window(target, target)
     Entry = tuple[Optional[Decimal], Optional[Decimal]]
     normalized: dict[tuple[int, int], Entry] = {}
-    unversioned: set[tuple[int, int]] = set()
     for item in items:
         try:
             item_company_id = int(item.get('company_id'))
@@ -396,8 +395,6 @@ async def save_yandex_pay_daily(
             parse_amount(item.get('value'), 'value'),
             parse_amount(item.get('previous_value'), 'previous_value'),
         )
-        if 'previous_value' not in item:
-            unversioned.add(key)
     if not normalized:
         return
 
@@ -430,11 +427,6 @@ async def save_yandex_pay_daily(
     changed: dict[tuple[int, int], Entry] = {}
     for key, (value, previous) in normalized.items():
         if value == previous:
-            # An editor that predates `previous_value` clears a cell with null, which would read as "untouched".
-            if key in unversioned and current(key) is not None:
-                raise ManualPaymentConflict(CONFLICT_DETAIL)
-            continue
-        if key in unversioned and value == current(key):
             continue
         if current(key) != previous:
             raise ManualPaymentConflict(CONFLICT_DETAIL)

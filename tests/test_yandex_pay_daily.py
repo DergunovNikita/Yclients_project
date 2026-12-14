@@ -398,10 +398,35 @@ async def test_a_stale_previous_value_refuses_the_whole_batch(client, seeded):
     assert stale.json()['detail'] == 'Value was changed by someone else; reload and try again'
     assert await _stored(seeded) == [(ADMIN_A, DAY, 500.0)]
     assert len(await _audits(seeded)) == 1
-    # No lock value at all: filling an empty cell is fine, replacing or clearing a filled one is not.
-    assert (await _save(client, [{'company_id': 1, 'staff_id': ADMIN_A, 'value': 1.0}])).status_code == 409
-    assert (await _save(client, [{'company_id': 1, 'staff_id': ADMIN_A, 'value': None}])).status_code == 409
-    assert (await _save(client, [{'company_id': 1, 'staff_id': ADMIN_B, 'value': 1.0}])).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_an_edit_of_a_row_cleared_meanwhile_is_a_conflict(client, seeded):
+    """The editor showed 500, a colleague cleared it: with no row left, only the comparison with what is stored
+    refuses the edit, and without it the save would insert 700 over a value nobody saw."""
+    await _save(client, [_item(ADMIN_A, 500.0)])
+    await _save(client, [_item(ADMIN_A, None, 500.0)])
+
+    late = await _save(client, [_item(ADMIN_A, 700.0, 500.0)])
+
+    assert late.status_code == 409
+    assert await _stored(seeded) == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_without_previous_value_is_a_row_shown_empty(client, seeded):
+    """No lock value reads as an empty cell: it may fill one, it may not replace a stored sum, and a null with
+    no lock value is an untouched row, so clearing needs `previous_value`."""
+    await _save(client, [_item(ADMIN_A, 500.0)])
+
+    replace = await _save(client, [{'company_id': 1, 'staff_id': ADMIN_A, 'value': 1.0}])
+    clear = await _save(client, [{'company_id': 1, 'staff_id': ADMIN_A, 'value': None}])
+    fill = await _save(client, [{'company_id': 1, 'staff_id': ADMIN_B, 'value': 2.0}])
+
+    assert replace.status_code == 409
+    assert clear.status_code == 200, clear.text
+    assert fill.status_code == 200, fill.text
+    assert await _stored(seeded) == [(ADMIN_A, DAY, 500.0), (ADMIN_B, DAY, 2.0)]
 
 
 @pytest.mark.asyncio
@@ -432,6 +457,7 @@ async def test_closed_rows(client, seeded):
     # An untouched empty closed row does not refuse the batch; one that showed a value is a conflict.
     assert (await _save(client, [_item(MIRROR, None), _item(ADMIN_A, 3.0)])).status_code == 200
     assert (await _save(client, [_item(MIRROR, None, 9.0)])).status_code == 409
+    assert (await _save(client, [_item(MIRROR, 5.0, 9.0)])).status_code == 409
 
 
 @pytest.mark.asyncio
@@ -1485,19 +1511,14 @@ async def test_a_first_entry_lost_to_a_colleague_is_a_conflict_and_the_retry_wor
 
 
 @pytest.mark.asyncio
-async def test_an_editor_without_a_lock_value_sending_back_the_stored_sum_is_not_an_edit(client, seeded):
-    """An old tab posts the sum already in the base and no `previous_value`: that is no edit, not a conflict, and
-    it must not take over the row (author, time) or write an audit event."""
-    await _save(client, [_item(ADMIN_A, 500.0)], role='owner')
-    first = _rows(await _get(client))[ADMIN_A]
+async def test_a_batch_writes_its_rows_in_key_order_whatever_order_the_editor_posts_them(client, seeded):
+    """Two saves over the same rows must wait on each other in one direction only; the payload order (the editor's
+    row order, different for every user's sorting) could cross the waits into a PostgreSQL deadlock, a 500."""
+    response = await _save(client, [_item(20, 3.0, company_id=2), _item(ADMIN_B, 2.0), _item(ADMIN_A, 1.0)])
 
-    again = await _save(client, [{'company_id': 1, 'staff_id': ADMIN_A, 'value': 500.0}], role='branch_admin')
-
-    assert again.status_code == 200, again.text
-    row = _rows(again.json()['data'])[ADMIN_A]
-    assert (row['updated_by'], row['updated_at']) == (first['updated_by'], first['updated_at'])
-    assert await _stored(seeded) == [(ADMIN_A, DAY, 500.0)]
-    assert len(await _audits(seeded)) == 1
+    assert response.status_code == 200, response.text
+    written = (await seeded.execute(select(ManualPaymentDailyAmount).order_by(ManualPaymentDailyAmount.id))).scalars()
+    assert [(row.company_id, row.staff_id) for row in written] == [(1, ADMIN_A), (1, ADMIN_B), (2, 20)]
 
 
 @pytest.mark.asyncio

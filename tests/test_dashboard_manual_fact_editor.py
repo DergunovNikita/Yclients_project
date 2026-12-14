@@ -665,7 +665,7 @@ async def test_manual_fact_conflict_on_insert_undoes_the_delete_of_the_same_batc
 
 @pytest.mark.asyncio
 async def test_manual_fact_save_without_previous_value_reads_as_an_empty_cell(async_session, client):
-    """An older SPA that does not send previous_value may still fill an empty cell.
+    """A row with no previous_value is a row whose editor showed an empty cell: it may fill one.
 
     It may not overwrite a stored value, though: that would be the lost update again.
     """
@@ -683,53 +683,6 @@ async def test_manual_fact_save_without_previous_value_reads_as_an_empty_cell(as
     assert overwrite.status_code == 409
     assert fill.status_code == 200
     assert {row['staff_id']: row['value'] for row in fill.json()['data']['rows']} == {2: 5.0, 3: 2.0}
-
-
-@pytest.mark.asyncio
-async def test_manual_fact_save_without_previous_value_ignores_untouched_stored_rows(async_session, client):
-    """An older SPA posts every rendered row, stored ones included, and sends no `previous_value`.
-
-    A row that merely repeats the stored value is not an edit; refusing it would make every save
-    of a month that already holds a value a 409 until the tab is reloaded.
-    """
-    await _seed_two_admins_with_a_value(async_session)
-
-    response = await client.post(
-        '/dashboard/plan/reviews_fact',
-        json={
-            'day': '2025-01-15',
-            'company_id': 1,
-            'items': [
-                {'company_id': 1, 'staff_id': 2, 'value': 5},
-                {'company_id': 1, 'staff_id': 3, 'value': 2},
-            ],
-        },
-    )
-
-    assert response.status_code == 200, response.text
-    assert {row['staff_id']: row['value'] for row in response.json()['data']['rows']} == {2: 5.0, 3: 2.0}
-    stored = (await async_session.execute(select(ManualFactMetric))).scalars().all()
-    # Anna's row was neither rewritten nor re-signed.
-    assert {row.staff_id: row.updated_by_user_id for row in stored if row.staff_id == 2} == {2: 100}
-
-
-@pytest.mark.asyncio
-async def test_manual_fact_save_without_previous_value_cannot_silently_drop_a_clear(async_session, client):
-    """An older SPA clearing a stored cell sends `value: null` and no `previous_value`.
-
-    Null equals the missing previous value, so it used to read as "untouched": the save came
-    back 200 with the value still there and no word about the lost edit.
-    """
-    await _seed_two_admins_with_a_value(async_session)
-
-    response = await client.post(
-        '/dashboard/plan/reviews_fact',
-        json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 2, 'value': None}]},
-    )
-
-    assert response.status_code == 409
-    stored = (await async_session.execute(select(ManualFactMetric))).scalars().all()
-    assert [(row.staff_id, row.value) for row in stored] == [(2, 5.0)]
 
 
 @pytest.mark.asyncio
