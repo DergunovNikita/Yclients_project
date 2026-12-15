@@ -82,18 +82,6 @@ test('the first branch is the earliest in the tenant order, not in the stored id
   assert.equal(firstBranchPosition(null, branches), null);
 });
 
-test('only roles whose set of visible metrics differs are reported, in loaded order', async () => {
-  const { changedVisibility } = await import('../src/adminPage.js');
-  const loaded = { owner: ['revenue'], manager: ['avg_check'], admin: [] };
-  assert.deepEqual(changedVisibility(loaded, { owner: ['revenue'], manager: ['avg_check'], admin: [] }), []);
-  assert.deepEqual(
-    changedVisibility(loaded, { owner: ['revenue'], manager: ['avg_check', 'revenue'], admin: ['cosmo_sum'] }),
-    [['manager', ['avg_check', 'revenue']], ['admin', ['cosmo_sum']]],
-  );
-  assert.deepEqual(changedVisibility(loaded, { owner: [], manager: ['avg_check'], admin: [] }), [['owner', []]]);
-  assert.deepEqual(changedVisibility({ owner: ['a', 'b'] }, { owner: ['b', 'a'] }), []);
-});
-
 test('a form snapshot changes with any field and is stable otherwise', async () => {
   const { fieldsSnapshot } = await import('../src/adminPage.js');
   const text = { type: 'text', value: 'a' };

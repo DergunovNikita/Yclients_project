@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import INT32_MAX, INT32_MIN, Int32Id
 from auth_deps import forbid_demo, get_dashboard_access
-from auth_hierarchy import CREDENTIAL_ADMIN_ROLES, USER_ADMIN_ROLES
+from auth_hierarchy import CREDENTIAL_ADMIN_ROLES
 from auth_scope import (
     AccessContext,
     PAYMENT_TOTALS_DENIED_DETAIL,
@@ -28,6 +28,7 @@ from auth_scope import (
     can_view_financials,
     can_view_yandex_pay,
     effective_staff_selection,
+    has_capability,
     hidden_money_codes,
     manual_fact_staff_keys,
     query_scope,
@@ -127,6 +128,13 @@ from payment_methods import (
     save_yandex_pay,
 )
 from portal_audit import log_portal_audit
+from role_capabilities import (
+    ALL_CAPABILITY_CODES,
+    CAPABILITIES,
+    CAPABILITY_SECTIONS,
+    default_capability_map,
+    stored_capability_map,
+)
 from report_payload import ReportCalculationError, ReportInputError
 from report_usage import fetch_report_usage, track_report_usage
 from sync_control import transactional_state_key
@@ -175,9 +183,12 @@ def _parse_range(start: date, end: date) -> tuple[date, date]:
     return start, end
 
 
-def _require_settings_admin(ctx: AccessContext) -> None:
-    if not (ctx.full_access or ctx.role in USER_ADMIN_ROLES):
-        raise HTTPException(status_code=403, detail='Settings are not allowed for this role')
+def _require_capability(
+    ctx: AccessContext, *codes: str, detail: str = 'Settings are not allowed for this role'
+) -> None:
+    """403 unless the caller holds one of the `role_capabilities` codes; the structural checks of the route stay."""
+    if not any(has_capability(ctx, code) for code in codes):
+        raise HTTPException(status_code=403, detail=detail)
 
 
 def _require_manual_fact_access(ctx: AccessContext) -> frozenset[tuple[int, int]] | None:
@@ -192,6 +203,7 @@ def _require_manual_fact_access(ctx: AccessContext) -> frozenset[tuple[int, int]
     gets an empty table, while the portal keeps the tabs off their screen entirely
     (`manual_fact_entry_keys`).
     """
+    _require_capability(ctx, 'manual_facts.edit', detail='Manual facts are not available')
     staff_keys = manual_fact_staff_keys(ctx)
     if staff_keys is not None and not staff_keys:
         raise HTTPException(status_code=403, detail='Manual facts are not available')
@@ -494,7 +506,7 @@ async def dashboard_services(
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
     """Current branch service catalog with each service's KPI group and the groups to pick from."""
-    _require_settings_admin(ctx)
+    _require_capability(ctx, 'services.manage')
     scope = query_scope(ctx, company_id)
     with _value_error_as_400():
         data = await fetch_dashboard_services(
@@ -516,7 +528,7 @@ async def dashboard_services_save(
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
     """Atomically persist the KPI group of each changed service."""
-    _require_settings_admin(ctx)
+    _require_capability(ctx, 'services.manage')
     allowed_company_ids, _ = user_branch_ids(ctx)
     with _value_error_as_400():
         try:
@@ -539,7 +551,8 @@ async def dashboard_kpi_groups(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    _require_settings_admin(ctx)
+    # The Services view reads the groups to pick from; `kpi_groups.manage` requires `services.manage`.
+    _require_capability(ctx, 'services.manage')
     portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
     return {'success': True, 'data': {'groups': await list_groups(db, portal_account_id)}}
 
@@ -551,7 +564,7 @@ async def dashboard_kpi_group_create(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    _require_visibility_admin(ctx, 'manage KPI groups')
+    _require_capability(ctx, 'kpi_groups.manage', detail='Not allowed to manage KPI groups')
     portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
     with _value_error_as_400():
         try:
@@ -575,7 +588,7 @@ async def dashboard_kpi_groups_save(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    _require_visibility_admin(ctx, 'manage KPI groups')
+    _require_capability(ctx, 'kpi_groups.manage', detail='Not allowed to manage KPI groups')
     portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
     with _value_error_as_400():
         try:
@@ -829,7 +842,7 @@ async def dashboard_plan_settings(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    _require_settings_admin(ctx)
+    _require_capability(ctx, 'plan.settings')
     require_financial_access(ctx)
     branch_ids, force_allowed = user_branch_ids(ctx)
     with _value_error_as_400():
@@ -849,7 +862,7 @@ async def dashboard_plan_settings_save(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    _require_settings_admin(ctx)
+    _require_capability(ctx, 'plan.settings')
     require_financial_access(ctx)
     branch_ids, force_allowed = user_branch_ids(ctx)
     with _value_error_as_400():
@@ -1163,16 +1176,13 @@ async def dashboard_metric_visibility(
 ):
     _require_visibility_admin(ctx)
     portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
-    stored = {
-        row.role: [code for code in (row.visible_codes or []) if code in ALL_MONEY_CODES]
-        for row in (
-            await db.execute(
-                select(PortalMetricVisibility).where(
-                    PortalMetricVisibility.portal_account_id == portal_account_id
-                )
-            )
-        ).scalars()
-    }
+    rows = (
+        await db.execute(
+            select(PortalMetricVisibility).where(PortalMetricVisibility.portal_account_id == portal_account_id)
+        )
+    ).scalars().all()
+    stored = {row.role: [code for code in (row.visible_codes or []) if code in ALL_MONEY_CODES] for row in rows}
+    overrides = {row.role: row.capability_overrides for row in rows}
     roles = {
         role: stored.get(role, sorted(default_money_codes_for_role(role)))
         for role in CONFIGURABLE_MONEY_ROLES
@@ -1183,6 +1193,23 @@ async def dashboard_metric_visibility(
             'money_metrics': [{'code': m['code'], 'label': m['label']} for m in MONEY_METRICS],
             'roles': roles,
             'defaults': {role: sorted(default_money_codes_for_role(role)) for role in CONFIGURABLE_MONEY_ROLES},
+            'capability_sections': [{'code': code, 'label': label} for code, label in CAPABILITY_SECTIONS],
+            'capabilities': [
+                {
+                    'code': capability.code,
+                    'label': capability.label,
+                    'section': capability.section,
+                    'roles': list(capability.configurable_roles),
+                    'requires': list(capability.requires),
+                    'requires_money': list(capability.requires_money),
+                }
+                for capability in CAPABILITIES
+            ],
+            # What the owner ticked, not what survives the dependencies: the editor shows the switches as saved.
+            'role_capabilities': {
+                role: stored_capability_map(role, overrides.get(role)) for role in CONFIGURABLE_MONEY_ROLES
+            },
+            'capability_defaults': {role: default_capability_map(role) for role in CONFIGURABLE_MONEY_ROLES},
         },
     }
 
@@ -1202,6 +1229,16 @@ async def dashboard_metric_visibility_save(
     if unknown:
         raise HTTPException(status_code=400, detail=f'Unknown money metric codes: {unknown}')
     visible_codes = sorted({code for code in payload.visible_codes if code in ALL_MONEY_CODES})
+    capabilities = payload.capabilities
+    if capabilities is not None:
+        unknown_capabilities = sorted(set(capabilities) - ALL_CAPABILITY_CODES)
+        if unknown_capabilities:
+            raise HTTPException(status_code=400, detail=f'Unknown capability codes: {unknown_capabilities}')
+        not_configurable = sorted(set(capabilities) - set(default_capability_map(payload.role)))
+        if not_configurable:
+            raise HTTPException(
+                status_code=400, detail=f'Capabilities are not configurable for this role: {not_configurable}'
+            )
 
     row = (
         await db.execute(
@@ -1216,12 +1253,16 @@ async def dashboard_metric_visibility_save(
             portal_account_id=portal_account_id,
             role=payload.role,
             visible_codes=visible_codes,
+            capability_overrides=capabilities,
             updated_at=utcnow(),
         )
         db.add(row)
     else:
         row.visible_codes = visible_codes
+        if capabilities is not None:
+            row.capability_overrides = capabilities
         row.updated_at = utcnow()
+    stored_capabilities = row.capability_overrides
     await log_portal_audit(
         db,
         actor_user_id=ctx.user_id,
@@ -1229,7 +1270,7 @@ async def dashboard_metric_visibility_save(
         action='metric_visibility.updated',
         target_type='role',
         target_id=payload.role,
-        metadata={'visible_codes': visible_codes},
+        metadata={'visible_codes': visible_codes} | ({} if capabilities is None else {'capabilities': capabilities}),
     )
     try:
         await db.commit()
@@ -1237,7 +1278,10 @@ async def dashboard_metric_visibility_save(
         # Two first saves of the same (tenant, role) both saw no row; the second one hits the unique index.
         await db.rollback()
         raise HTTPException(status_code=409, detail=METRIC_VISIBILITY_CONFLICT_DETAIL) from None
-    return {'success': True, 'data': {'role': payload.role, 'visible_codes': visible_codes}}
+    return {
+        'success': True,
+        'data': {'role': payload.role, 'visible_codes': visible_codes, 'capabilities': stored_capabilities},
+    }
 
 
 @router.get('/branch-order')

@@ -754,7 +754,7 @@ def is_service_staff_name(value) -> bool:
 
 
 class PortalMetricVisibility(Base):
-    """Per-tenant override of which money metrics a subordinate role may see."""
+    """Per-tenant owner settings of a subordinate role: visible money metrics and capability switches."""
 
     __tablename__ = 'portal_metric_visibility'
     __table_args__ = (
@@ -770,6 +770,8 @@ class PortalMetricVisibility(Base):
     )
     role = Column(String(32), nullable=False)
     visible_codes = Column(JSON, nullable=False, default=list)
+    # `{capability code: bool}` of `role_capabilities`; NULL = the role's defaults.
+    capability_overrides = Column(JSON(none_as_null=True), nullable=True)
     updated_at = Column(DateTime, nullable=False)
 
 

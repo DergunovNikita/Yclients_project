@@ -10,7 +10,7 @@ Roles are written out as literals, not taken from `auth_hierarchy`: a table buil
 that constant when it is widened, which is the very change this test is here to stop.
 
 What is read is the dependency chain and nothing else:
-- a role narrowing inside a route body (`_require_settings_admin`, `_require_visibility_admin`, `_require_owner` and the
+- a role narrowing inside a route body (`_require_capability`, `_require_visibility_admin`, `_require_owner` and the
   like) is not seen: `dashboard` and the onboarding routes read `any ...` here and are narrowed further in the code;
 - the wiring is pinned, not what a gate does once it runs: that `require_roles` refuses a role outside its set is for
   the behavioural tests (`test_auth_admin_users.py` and the like), and which roles `require_sync_roles` lets through
@@ -103,8 +103,9 @@ ACCESS_CONTRACT: list[tuple[str, tuple[str, ...]]] = [
         'POST /sync/trigger',
     )),
     # Every dashboard route takes any principal; the access context scopes its data, and some narrow further in the
-    # body: the settings ones to `_require_settings_admin` (platform admin, owner, branch admin or the API key) or to
-    # `_require_visibility_admin` (platform admin, owner or the API key), the editors to the rows the caller owns, the
+    # body: the settings ones to `_require_capability` (a `role_capabilities` code; owner, platform admin and the
+    # API key hold all) or to `_require_visibility_admin` (platform admin, owner or the API key), the editors to
+    # the rows the caller owns, the
     # reports to the ones their role may open. None of that is visible to a dependency walk.
     (DASHBOARD, (
         'GET /dashboard/branches',

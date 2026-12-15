@@ -31,6 +31,7 @@ from auth_scope import (
     can_view_financials,
     can_view_report_usage,
     can_view_yandex_pay,
+    has_capability,
 )
 from dashboard_filters import DateRange, StaffSelection
 from dashboard_service import _appointment_company_ids
@@ -38,6 +39,7 @@ from models import Company, Staff
 from payment_methods import DAILY_ENTRY_FROM
 from report_common import mark_dismissed_staff
 from report_payload import ReportInputError, ReportRequest
+from role_capabilities import REPORT_CAPABILITY_GROUPS, report_capability
 
 REPORT_GRANULARITIES = {'day', 'week', 'month'}
 
@@ -51,6 +53,9 @@ def _report_now() -> datetime:
 # Platform-admin only (`can_view_report_usage`) and built by the route with a tenant, unlike every other report.
 REPORT_USAGE_ID = 'report_usage'
 REPORT_GROUP_ORDER = ('finance', 'services', 'team', 'operations', 'clients', 'goods', 'diagnostics')
+# A group the owner can switch per role is a capability `reports.<group>`; only the platform-only group has none.
+if {group for group, _ in REPORT_CAPABILITY_GROUPS} != set(REPORT_GROUP_ORDER) - {'diagnostics'}:
+    raise RuntimeError('REPORT_GROUP_ORDER and the report capabilities of role_capabilities disagree')
 
 
 ReportBuilder = Callable[[ReportRequest], Awaitable[dict[str, Any]]]
@@ -426,6 +431,7 @@ YANDEX_PAY_REPORTS = frozenset({'yandex_pay_shifts'})
 
 
 _DEMO_REPORT_DETAIL = 'Report is not available in the demo tenant'
+REPORT_GROUP_DENIED_DETAIL = 'Reports of this group are not allowed for this role'
 
 
 def report_access_denied(ctx: AccessContext, canonical_id: str) -> tuple[int, str] | None:
@@ -436,6 +442,10 @@ def report_access_denied(ctx: AccessContext, canonical_id: str) -> tuple[int, st
     """
     if ctx.is_demo and canonical_id in DEMO_UNAVAILABLE_REPORTS:
         return 404, _DEMO_REPORT_DETAIL
+    definition = REPORT_REGISTRY.get(canonical_id)
+    group_capability = report_capability(definition.group) if definition is not None else None
+    if group_capability is not None and not has_capability(ctx, group_capability):
+        return 403, REPORT_GROUP_DENIED_DETAIL
     if report_requires_financials(canonical_id) and not can_view_financials(ctx):
         return 403, FINANCIALS_DENIED_DETAIL
     if canonical_id in BRANCH_PAYMENT_REPORTS and not can_view_branch_payments(ctx):

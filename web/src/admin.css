@@ -697,3 +697,25 @@ body.admin-modal-open {
 .staff-link__empty {
   color: var(--muted);
 }
+
+/* Access matrix: capabilities are rows, roles columns; a section title row separates the groups. */
+table.admin-table.admin-access tbody th[scope="row"] {
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+table.admin-table.admin-access tbody tr.admin-access__section th {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.admin-access__na {
+  color: var(--muted);
+}
+
+.admin-access input:disabled {
+  opacity: 0.5;
+}

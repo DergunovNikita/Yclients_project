@@ -31,7 +31,14 @@ const LABELS = {
   all: 'All', unreviewed: 'Unrev', none: 'No group', extra: 'Extra', archived: (name) => `${name} (archive)`,
 };
 
-test('only the owner, the platform admin and the API key edit groups; demo never', () => {
+test('with a permissions list only kpi_groups.manage edits groups, whatever the role; demo never', () => {
+  assert.equal(canEditKpiGroups({ role: 'branch_admin', permissions: ['kpi_groups.manage'] }), true);
+  assert.equal(canEditKpiGroups({ role: 'owner', permissions: ['services.manage'] }), false);
+  assert.equal(canEditKpiGroups({ role: 'branch_admin', permissions: ['kpi_groups.manage'], isDemo: true }), false);
+  assert.equal(canEditKpiGroups({ hasApiKey: true, permissions: undefined }), true);
+});
+
+test('without a permissions list (an older server) only the owner, the platform admin and the API key edit groups', () => {
   assert.equal(canEditKpiGroups({ role: 'owner' }), true);
   assert.equal(canEditKpiGroups({ role: 'platform_admin' }), true);
   assert.equal(canEditKpiGroups({ role: 'branch_admin' }), false);

@@ -23,6 +23,7 @@ from auth_scope import (
     AccessContext,
     can_view_branch_payments,
     can_view_yandex_pay,
+    has_capability,
     manual_fact_staff_keys,
 )
 from auth_service import (
@@ -117,6 +118,7 @@ def _user_payload(
     yandex_pay_scope: str | None = None,
     yandex_pay_daily_from: str | None = None,
     needs_staff_link: bool = False,
+    permissions: list[str] | None = None,
 ) -> dict:
     payload = {
         'id': user.id,
@@ -138,6 +140,8 @@ def _user_payload(
         'manageable': manageable,
         'password_changed': user.password_changed_at is not None,
         'needs_staff_link': needs_staff_link,
+        # Effective `role_capabilities` codes; only the caller's own `/auth/me` fills it, other payloads say `None`.
+        'permissions': permissions,
     }
     return payload
 
@@ -370,6 +374,8 @@ async def _manual_fact_scope(
         # The cached context belongs to someone else (API key, dependency override): the
         # safe answer for an access decision is the one that shows nothing.
         return 'none', None
+    if not has_capability(ctx, 'manual_facts.edit'):
+        return 'none', None
     staff_keys = manual_fact_staff_keys(ctx)
     if staff_keys is None:
         return 'branch', None
@@ -407,6 +413,7 @@ async def me(
             branch_payments_access=ctx.user_id == user.id and can_view_branch_payments(ctx),
             yandex_pay_scope=await _yandex_pay_scope(db, user, ctx),
             yandex_pay_daily_from=DAILY_ENTRY_FROM.isoformat(),
+            permissions=sorted(ctx.capabilities) if ctx.user_id == user.id else [],
         ),
     }
 

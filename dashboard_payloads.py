@@ -12,6 +12,8 @@ from api_types import INT32_MAX, INT32_MIN, MAX_BODY_ITEMS, Int32Id
 class MetricVisibilityPayload(BaseModel):
     role: str
     visible_codes: list[str] = Field(max_length=MAX_BODY_ITEMS)
+    # `None` leaves the stored switches alone (a client that predates them); a dict replaces them.
+    capabilities: dict[str, StrictBool] | None = Field(default=None, max_length=MAX_BODY_ITEMS)
 
 
 class BranchOrderPayload(BaseModel):

@@ -185,6 +185,39 @@
 [...document.querySelectorAll('[hidden]')].filter((el) => getComputedStyle(el).display !== 'none')
 ```
 
+### Матрица ролей и возможностей
+Поверх денежной видимости (`portal_metric_visibility`: тенант × роль → `visible_codes`) владелец настраивает **возможности** — «роль × возможность».
+Хранится в той же строке: колонка `capability_overrides` (JSON `{код: bool}`, `NULL` = умолчания; миграция `0067`), читается тем же запросом
+и тем же резолвером (`auth_deps._resolve_role_access`: деньги и возможности — один select на запрос, роли без настройки его пропускают),
+кладётся в `AccessContext.capabilities`; проверка — `has_capability(ctx, код)` (ключ API держит всё).
+
+- **Каталог — код, не данные** (`role_capabilities.py`, `CAPABILITIES`): `reports.<группа>` по каждой группе отчётов, кроме `diagnostics`
+  (`finance`, `services`, `team`, `operations`, `clients`, `goods`; сверка с `REPORT_GROUP_ORDER` — при импорте `dashboard_reports`, новая группа без
+  возможности не стартует), `plan.settings`, `services.manage`, `kpi_groups.manage`, `payments.branch_totals`, `manual_facts.edit`. У каждой — умолчание
+  (`default_roles`, **в точности нынешнее поведение**: до выдачи настроек ничего не изменилось), потолок (`configurable_roles`) и зависимости.
+- **Потолок.** Вернее всего ограничивает не запись, а чтение: `effective_capabilities` игнорирует сохранённое значение для пары (роль, код), которой
+  нет в `configurable_roles`, даже если оно попало в базу; так же — неизвестные коды и значения не `bool`. `platform_admin` и `owner` имеют всё всегда,
+  сохранённое их не сужает. Менеджеру `kpi_groups.manage` не выдать (только `branch_admin`), `admin` и `barber` — только отчёты и ручные факты.
+- **Зависимости считаются при чтении, не при записи.** `requires_money` (`plan.settings`, `payments.branch_totals` — нужна `revenue`) и `requires`
+  (`kpi_groups.manage` — нужна `services.manage`): возможность без своей зависимости выпадает, цепочка досчитывается до неподвижной точки. PUT их
+  не проверяет, поэтому `GET /dashboard/metric-visibility` отдаёт `role_capabilities` как **отмечено** владельцем (не урезано зависимостями), а
+  `/auth/me` → `permissions` — как **действует**.
+- **Что гейтится.** `services.manage` — `GET|PATCH /dashboard/services`; `kpi_groups.manage` — `POST|PATCH /dashboard/kpi-groups` (чтение — `services.manage`:
+  `kpi_groups.manage` её требует); `plan.settings` — `GET|POST /dashboard/plan/settings` (замок выручки `require_financial_access` остаётся); `payments.branch_totals` —
+  добавка к `can_view_branch_payments` (отчёт `payment_methods`, редактор «Яндекс Пэй» по месяцам, флаг `/auth/me`); `manual_facts.edit` — редакторы
+  отзывов и доп. ОПЗ (403 `Manual facts are not available`) и `manual_fact_scope = none` в `/auth/me`; `manual_fact_staff_keys` **не меняется**
+  (им пользуется и дневной редактор Яндекс Пэй, он не зависит от этой возможности); `reports.<группа>` — `report_access_denied`: каталог и
+  `/dashboard/reports/data` отвечают одним правилом (403 `Reports of this group are not allowed for this role`). «Использование отчётов» остаётся на своём замке.
+- **Никогда не настраивается:** сама матрица (`/dashboard/metric-visibility`, `/dashboard/branch-order` — `_require_visibility_admin`), админка
+  `/auth/admin/*`, креды и `/sync/*`, скоуп по строкам сотрудников (`STAFF_VIEW_ROLES`), изоляция тенантов, правила демо.
+- **API.** `PUT /dashboard/metric-visibility` принимает необязательное `capabilities: {код: bool}`: без поля колонка не трогается (старый клиент),
+  с полем — **заменяется** присланным объектом (пустой `{}` сбрасывает); неизвестный код и код вне потолка роли — 400, не `bool` — 422; аудит
+  `metric_visibility.updated` несёт `capabilities`, когда они присланы. `GET` добавляет `capability_sections`, `capabilities`, `role_capabilities`,
+  `capability_defaults`; прежние ключи не менялись.
+- **Новая возможность:** строка в `CAPABILITIES` (умолчание = нынешнее поведение, потолок — минимум нужного), гейт на сервере (`has_capability` /
+  `_require_capability`; сужение, которое уже есть, остаётся — возможность его только дополняет), тест «отказ и выдача» на настоящем маршруте, запись
+  здесь. Фронт читает `permissions` из `/auth/me` и каталог из GET — прятать блок клиентом без серверного гейта нельзя.
+
 ### Фильтры филиал / сотрудник / роль: множественный выбор (фронтенд)
 Эти три селекта на Обзоре, в План/факте и в просмотрщике отчётов — `<select multiple>` под `customSelect.js`; **пустой выбор = «все»**, пункта
 `""` нет («Все …» — плейсхолдер). Выбор — массив строк, читать/писать его можно только через `multiSelect.js` (`selectedValues`,
@@ -291,7 +324,7 @@
   `127.0.0.1:5173`; бэкенду нужен тот же ключ в `API_KEY` (`.env`), а `AUTH_REQUIRE_LOGIN` при заданном `API_KEY` по умолчанию `false`. `web/src/dashboardApi.js` читает его только при
   `import.meta.env.DEV` (`apiKey`; в боевой сборке всегда пусто, значение в бандл не попадает) и подставляет заголовок в каждый запрос дашборда. Пока `apiKey` непуст,
   `startSession` (`main.js`) не запрашивает пользователя и не шлёт на вход: `currentUser` остаётся `null`, а доступ решает параметр `hasApiKey` у
-  «читателей доступа» — `viewAccess.js` (`hasSettingsAdminAccess`), `manualFactAccess.js`, `yandexPayAccess.js`, `branchPaymentsAccess.js`, `kpiGroups.js`
+  «читателей доступа» — `viewAccess.js` (`canAccessView` через `holdsPermission` из `permissions.js`), `manualFactAccess.js`, `yandexPayAccess.js`, `branchPaymentsAccess.js`, `kpiGroups.js`
   (`canEditKpiGroups`): «пользователя нет, но есть ключ» даёт всё, как `full_access` на сервере. Боевая сборка в эту ветку попасть не может; тесты
   каждого читателя держат эту ветку.
 - Конкретные значения токенов/ключей/cookie-доменов — только через `.env`; prod-настройки и операционный доступ держать в приватных доках
@@ -368,7 +401,7 @@
 - **Литералы ролей `platform_admin` / `owner` в коде не пишутся**: `PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`,
   `CREDENTIAL_ADMIN_ROLES` из `auth_hierarchy` (литерал живёт в коде приложения только в определениях — `models.PORTAL_ROLES`, `ROLE_LEVEL` — и в миграциях; тесты в счёт не идут: роли там данные
   сценария, а в таблице `ACCESS_CONTRACT` литералами нарочно; `models` не должен импортировать `auth_hierarchy`: цикл). `CREDENTIAL_ADMIN_ROLES` — и те, кто
-  записывает настройки тенанта на дашборде (видимость, порядок филиалов, KPI-группы; читать KPI-группы может и `branch_admin`), и единственные роли, которые
+  записывает настройки тенанта на дашборде (видимость, порядок филиалов; KPI-группы — по умолчанию они, `branch_admin` получает запись возможностью `kpi_groups.manage`, читает по умолчанию), и единственные роли, которые
   ходят в `/sync/*` сессией. «Роль без личной строки `staff`» (`POST /auth/admin/users` не заводит `admin` / `barber`) — `models.PORTAL_MIRROR_POSITIONS`,
   а не `BRANCH_SCOPE_ROLES`: тот решает скоуп данных, и будущая роль вне него молча перестала бы создаваться.
 - **Открытые пути — один набор** `OPEN_PATHS` (`open_paths.py`), точные совпадения; его читают `auth_deps.require_auth` и `api.require_api_key`.
@@ -379,9 +412,9 @@
   `require_roles` с конкретным набором ролей. Тест читает цепочку зависимостей `route.dependant` и падает на маршруте без записи, на смене набора
   ролей (в том числе правкой `USER_ADMIN_ROLES` / `CREDENTIAL_ADMIN_ROLES`: в таблице роли литералами, она за константой не следует) и на
   пропавшей проверке. Нового маршрута «заодно» нет: запись — решение о том, кому он открыт. Не видно тесту сужение роли внутри тела —
-  `_require_settings_admin`, `_require_visibility_admin`, `_require_owner` онбординга, гейты отчётов и ручных фактов: оно проверяется поведенческими
+  `_require_capability`, `_require_visibility_admin`, `_require_owner` онбординга, гейты отчётов и ручных фактов: оно проверяется поведенческими
   тестами или не проверяется вовсе. Демо read-only держит `test_demo_write_contract.py`, гейты отчётов — `test_report_access_contract.py`.
 - **Ключ API и роли маршрутов.** У маршрутов с `require_roles` пользователь обязателен (`get_current_user`: без сессии 401), так что ключ API туда не проходит.
-  Гейты внутри тела (`_require_settings_admin`, `_require_visibility_admin`) читают `AccessContext` и принимают ключ как `full_access`. Это следствие
+  Гейты внутри тела (`_require_capability`, `_require_visibility_admin`) читают `AccessContext` и принимают ключ как `full_access`. Это следствие
   устройства, а не отдельное решение, и таблица `ACCESS_CONTRACT` видит только первую половину: новый маршрут выбирает, пускать ли только человека с ролью
   (`require_roles`) или ещё и ключ API (гейт в теле), — на KPI-группах это описано в `docs/kpi-groups.md`.

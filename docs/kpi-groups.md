@@ -182,8 +182,8 @@ ON-условия, которые присоединяют `ACTIVE_GROUP_LINK` (
   оставляет; `null` для непросмотренной услуги — правка (услуга становится просмотренной). Тенанты строк берут
   `pg_advisory_xact_lock(7302, тенант)` (по возрастанию id, чтобы пакеты не ждали друг друга крест-накрест): группу не успеют архивировать
   между проверкой и записью.
-- `GET|POST|PATCH /dashboard/kpi-groups`: GET — `_require_settings_admin` (`branch_admin` читает), POST и PATCH — только `owner`,
-  `platform_admin` и ключ API (`_require_visibility_admin`); тенант — как у `/dashboard/metric-visibility` (`X-Portal-Account-Id` у ключа
+- `GET|POST|PATCH /dashboard/kpi-groups`: GET — `_require_capability('services.manage')` (`kpi_groups.manage` её требует: вкладка «Услуги» читает группы, из которых выбирает; `branch_admin` читает по умолчанию), POST и PATCH — возможность `kpi_groups.manage`
+  (по умолчанию её нет ни у кого, кроме `owner`, `platform_admin` и ключа API; владелец может выдать её `branch_admin`, см. «Матрица ролей и возможностей» в `docs/roles-and-access.md`); тенант — как у `/dashboard/metric-visibility` (`X-Portal-Account-Id` у ключа
   API и платформенного админа). POST — `{title, counts_as_extra}`, код `kpi_<id>`, `sort_order` = max + 1; PATCH — `changes`
   (`title` / `counts_as_extra` / `is_active` / `sort_order`, без дублей id, явный `null` запрещён; группа чужого тенанта — 404).
   Записи — с `forbid_demo`, под `pg_advisory_xact_lock(7302, тенант)` (`_lock_tenants`; `FOR UPDATE` у тенанта без групп не блокирует

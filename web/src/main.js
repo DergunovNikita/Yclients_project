@@ -59,6 +59,7 @@ import {
   validGroupFilter,
 } from './kpiGroups.js';
 import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } from './dashboardRequestState.js';
+import { canOpenReportGroup } from './permissions.js';
 import { reportSearchParams } from './reports/filters.js';
 import { runViewLoad } from './viewLoad.js';
 import {
@@ -154,7 +155,6 @@ import {
   BRANCH_PAYMENT_VIEWS,
   canAccessView,
   defaultYandexPayView,
-  hasSettingsAdminAccess,
   isYandexPayView,
   MANUAL_FACT_VIEWS,
   SETTINGS_VIEWS,
@@ -675,10 +675,9 @@ function setViewLinksHidden(view, hidden) {
 
 function applyDashboardPermissions() {
   const ctx = accessCtx();
-  const hideSettings = !hasSettingsAdminAccess(ctx.user, ctx.hasApiKey);
-  SETTINGS_VIEWS.forEach((view) => setViewLinksHidden(view, hideSettings));
-  els.planSettingsView.hidden = hideSettings;
-  els.serviceManagementView.hidden = hideSettings;
+  SETTINGS_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view, ctx)));
+  els.planSettingsView.hidden = !canAccessView('planSettings', ctx);
+  els.serviceManagementView.hidden = !canAccessView('serviceManagement', ctx);
   MANUAL_FACT_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view, ctx)));
   els.reviewFactsView.hidden = !canAccessView('reviewFacts', ctx);
   els.opzFactsView.hidden = !canAccessView('opzFacts', ctx);
@@ -1063,7 +1062,12 @@ function renderVisitMetrics(summary) {
 }
 
 function renderClientsMetrics(summary) {
-  renderCards(els.clientsMetrics, clientsCards(summary, (reportId) => overviewReportUrl(reportId, summary.level_filter)));
+  // The cards link to a clients report; a role the owner shut that group for gets the cards without the dead link.
+  const linkOpens = canOpenReportGroup(currentUser, Boolean(apiKey) && !currentUser, 'clients');
+  renderCards(
+    els.clientsMetrics,
+    clientsCards(summary, (reportId) => (linkOpens ? overviewReportUrl(reportId, summary.level_filter) : null)),
+  );
 }
 
 function renderAppointmentsMetrics(summary) {
@@ -2486,6 +2490,7 @@ async function saveServiceManagement() {
 function kpiGroupsEditable() {
   return canEditKpiGroups({
     role: currentUser?.role,
+    permissions: currentUser?.permissions,
     hasApiKey: Boolean(apiKey) && !currentUser,
     isDemo: currentUser?.is_demo === true,
   });

@@ -24,6 +24,7 @@ from database import get_async_db
 from open_paths import OPEN_PATHS
 from models import PortalMetricVisibility, PortalRefreshToken, PortalUser
 from plan_config import ALL_MONEY_CODES, CONFIGURABLE_MONEY_ROLES, default_money_codes_for_role
+from role_capabilities import effective_capabilities
 from sync_security import secure_equals
 
 
@@ -91,7 +92,7 @@ async def _user_from_token(
             if company_id in (branch_ids or ())
         ]
         staff_id = in_scope[0] if in_scope else (staff_rows[0][1] if staff_rows else None)
-    money_metrics = await _resolve_money_metrics(db, user.portal_account_id, user.role)
+    money_metrics, capabilities = await _resolve_role_access(db, user.portal_account_id, user.role)
     return user, AccessContext.from_user(
         user.id,
         user.role,
@@ -101,26 +102,34 @@ async def _user_from_token(
         money_metrics=money_metrics,
         staff_keys=staff_keys,
         is_demo=bool(user.is_demo),
+        capabilities=capabilities,
     )
 
 
-async def _resolve_money_metrics(
+async def _resolve_role_access(
     db: AsyncSession,
     portal_account_id: int | None,
     role: str,
-) -> frozenset[str]:
-    """Resolve visible money metrics: tenant config override, else role default."""
-    if role not in CONFIGURABLE_MONEY_ROLES or portal_account_id is None:
-        return default_money_codes_for_role(role)
-    stored = await db.scalar(
-        select(PortalMetricVisibility.visible_codes).where(
-            PortalMetricVisibility.portal_account_id == portal_account_id,
-            PortalMetricVisibility.role == role,
-        )
-    )
-    if stored is None:
-        return default_money_codes_for_role(role)
-    return frozenset(code for code in stored if code in ALL_MONEY_CODES)
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Visible money metrics and effective capabilities: the tenant's stored row over the role defaults.
+
+    One select serves both, so a request pays no extra query; roles that cannot be configured skip it.
+    """
+    money = default_money_codes_for_role(role)
+    overrides = None
+    if role in CONFIGURABLE_MONEY_ROLES and portal_account_id is not None:
+        stored = (
+            await db.execute(
+                select(PortalMetricVisibility.visible_codes, PortalMetricVisibility.capability_overrides).where(
+                    PortalMetricVisibility.portal_account_id == portal_account_id,
+                    PortalMetricVisibility.role == role,
+                )
+            )
+        ).one_or_none()
+        if stored is not None:
+            visible_codes, overrides = stored
+            money = frozenset(code for code in visible_codes if code in ALL_MONEY_CODES)
+    return money, effective_capabilities(role, overrides, money)
 
 
 def _extract_access_token(request: Request, authorization: str | None) -> str | None:

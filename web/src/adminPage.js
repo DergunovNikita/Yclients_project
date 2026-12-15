@@ -65,20 +65,6 @@ export function firstBranchPosition(companyIds, branches) {
   return Math.min(...positions);
 }
 
-/**
- * Roles whose visible metrics differ between what the server sent (`loaded`) and what is ticked now (`current`),
- * as `[role, codes]` in the loaded order. Both are `{role: codes[]}`; code order does not matter.
- */
-export function changedVisibility(loaded, current) {
-  return Object.keys(loaded)
-    .filter((role) => {
-      const before = new Set(loaded[role] || []);
-      const after = new Set(current[role] || []);
-      return before.size !== after.size || [...after].some((code) => !before.has(code));
-    })
-    .map((role) => [role, [...(current[role] || [])]]);
-}
-
 /** What a form holds right now, to compare with the same snapshot taken when it was opened. */
 export function fieldsSnapshot(fields) {
   return JSON.stringify(fields.map((field) => {

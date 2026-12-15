@@ -1,6 +1,7 @@
 // Pure logic of the «Услуги» tab around KPI groups: select options, filters, diffs and who may edit.
 // Kept free of the DOM so the node tests can drive it.
 import { changedRows, decideDraftRestore } from './editorDrafts.js';
+import { holdsPermission } from './permissions.js';
 
 const KPI_GROUP_TITLE_MAX = 60;
 const INT32_MAX = 2147483647;
@@ -8,13 +9,13 @@ const INT32_MAX = 2147483647;
 const UNREVIEWED_VALUE = 'unreviewed';
 const NO_GROUP_VALUE = 'none';
 
-// Backend: owner, platform_admin and the API-key session edit groups; branch_admin only reads them.
+// The owner configures who edits groups (`kpi_groups.manage`); the roles are the rule from before `permissions` existed.
 const KPI_GROUP_EDIT_ROLES = ['platform_admin', 'owner'];
 
-export function canEditKpiGroups({ role, hasApiKey = false, isDemo = false } = {}) {
+export function canEditKpiGroups({ role, permissions, hasApiKey = false, isDemo = false } = {}) {
   if (isDemo) return false;
-  if (!role) return Boolean(hasApiKey);
-  return KPI_GROUP_EDIT_ROLES.includes(role);
+  const user = role || permissions ? { role, permissions } : null;
+  return holdsPermission(user, hasApiKey, 'kpi_groups.manage', KPI_GROUP_EDIT_ROLES);
 }
 
 export function sortedGroups(groups = []) {

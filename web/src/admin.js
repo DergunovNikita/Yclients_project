@@ -20,7 +20,6 @@ import {
   canManageMetricVisibility as canManageMetricVisibilityWith,
   canManageUsers as canManageUsersWith,
   canManageYclientsCredentials as canManageYclientsCredentialsWith,
-  changedVisibility,
   createModalManager,
   fieldsSnapshot,
   filterInitialPasswords as filterInitialPasswordsWith,
@@ -35,6 +34,14 @@ import {
   staffLinkLabel as staffLinkLabelWith,
   tenantRequestGuard,
 } from './adminPage.js';
+import {
+  accessCell,
+  buildAccessMatrix,
+  changedAccess,
+  createAccessState,
+  MONEY_SECTION,
+  setAccessValue,
+} from './accessMatrix.js';
 import { buildCsv } from './adminSecurity.js';
 import { renderAlert } from './errorDetails.js';
 import { looksLikeEmail, passwordProblem, withBusyButton } from './formHelpers.js';
@@ -300,6 +307,37 @@ const MONEY_METRIC_LABELS = {
   cosmo_sum: () => t('admin.moneyCosmoSum'),
   yandex_pay: () => t('admin.moneyYandexPay'),
 };
+
+// Known capability and section codes have an i18n key; anything newer from the server shows its own label.
+const CAPABILITY_LABELS = {
+  'reports.finance': 'admin.capReportsFinance',
+  'reports.services': 'admin.capReportsServices',
+  'reports.team': 'admin.capReportsTeam',
+  'reports.operations': 'admin.capReportsOperations',
+  'reports.clients': 'admin.capReportsClients',
+  'reports.goods': 'admin.capReportsGoods',
+  'plan.settings': 'admin.capPlanSettings',
+  'services.manage': 'admin.capServicesManage',
+  'kpi_groups.manage': 'admin.capKpiGroupsManage',
+  'payments.branch_totals': 'admin.capPaymentsBranchTotals',
+  'manual_facts.edit': 'admin.capManualFactsEdit',
+};
+const SECTION_LABELS = {
+  [MONEY_SECTION]: 'admin.sectionMoney',
+  reports: 'admin.sectionReports',
+  editors: 'admin.sectionEditors',
+};
+
+function accessRowLabel(row) {
+  if (row.kind === 'money') return moneyMetricLabel(row);
+  const key = CAPABILITY_LABELS[row.code];
+  return key ? t(key) : row.label || row.code;
+}
+
+function accessSectionLabel(section) {
+  const key = SECTION_LABELS[section.code];
+  return key ? t(key) : section.label || section.code;
+}
 
 function canManageMetricVisibility() {
   return canManageMetricVisibilityWith(adminMeta, currentUserRole);
@@ -1029,36 +1067,39 @@ async function loadMetricVisibility() {
   });
 }
 
-// The table is the server's answer plus whatever is ticked since: «loaded» limited to the metrics on screen, «current» read off the boxes.
-function loadedMetricVisibility() {
-  const known = new Set((metricVisibilityData?.money_metrics || []).map((metric) => metric.code));
-  return Object.fromEntries(Object.entries(metricVisibilityData?.roles || {})
-    .map(([role, codes]) => [role, (codes || []).filter((code) => known.has(code))]));
-}
-
-function currentMetricVisibility() {
-  const current = Object.fromEntries(Object.keys(loadedMetricVisibility()).map((role) => [role, []]));
-  metricVisibilityBody.querySelectorAll('input[data-mv-role]').forEach((input) => {
-    if (input.checked) current[input.dataset.mvRole].push(input.dataset.mvCode);
-  });
-  return current;
-}
+// The matrix is the server's answer (`metricVisibilityMatrix`, `metricVisibilityLoaded`) plus whatever is ticked since
+// (`metricVisibilityState`); every cell is drawn from the state, so a dependent box keeps its value while it is off.
+let metricVisibilityMatrix = null;
+let metricVisibilityLoaded = null;
+let metricVisibilityState = null;
 
 function metricVisibilityChanges() {
-  return metricVisibilityData ? changedVisibility(loadedMetricVisibility(), currentMetricVisibility()) : [];
+  return metricVisibilityMatrix ? changedAccess(metricVisibilityMatrix, metricVisibilityLoaded, metricVisibilityState) : [];
 }
 
 const isMetricVisibilityDirty = () => metricVisibilityChanges().length > 0;
+
+// Checked / disabled follow the state and the prerequisites; while saving every box is locked (the table is re-read
+// after the save, and a box ticked meanwhile would be wiped without a trace).
+function syncMetricVisibilityCells() {
+  if (!metricVisibilityMatrix) return;
+  metricVisibilityBody.querySelectorAll('input[data-mv-role]').forEach((input) => {
+    const row = metricVisibilityMatrix.rows.find((item) => item.kind === input.dataset.mvKind && item.code === input.dataset.mvCode);
+    const cell = accessCell(metricVisibilityMatrix, metricVisibilityState, input.dataset.mvRole, row);
+    input.checked = cell.checked;
+    input.disabled = cell.disabled || metricVisibilitySaving;
+    const hint = cell.missing.length ? t('admin.accessNeeds', { names: cell.missing.map(accessRowLabel).join(', ') }) : '';
+    input.title = hint;
+    input.setAttribute('aria-label', hint ? `${accessRowLabel(row)}: ${hint}` : accessRowLabel(row));
+  });
+}
 
 function updateMetricVisibilityEditor() {
   const dirty = isMetricVisibilityDirty();
   metricVisibilitySaveBtn.disabled = !dirty || metricVisibilitySaving;
   metricVisibilityDiscardBtn.disabled = !dirty || metricVisibilitySaving;
   metricVisibilitySaveBtn.textContent = metricVisibilitySaving ? t('common.saving') : t('admin.save');
-  // The table is re-read after the save; a box ticked meanwhile would be wiped without a trace.
-  metricVisibilityBody.querySelectorAll('input[data-mv-role]').forEach((input) => {
-    input.disabled = metricVisibilitySaving;
-  });
+  syncMetricVisibilityCells();
   const dock = editorSaveDockState({
     activeView: 'metricVisibility',
     editors: { metricVisibility: { dirty, saving: metricVisibilitySaving } },
@@ -1070,28 +1111,46 @@ function updateMetricVisibilityEditor() {
   floatingSaveButton.textContent = dock.saving ? t('common.saving') : t('dash.saveChanges');
 }
 
+function accessCellHtml(role, row) {
+  const cell = accessCell(metricVisibilityMatrix, metricVisibilityState, role, row);
+  if (!cell.available) {
+    return `<td class="admin-access__na" title="${escapeHtml(t('admin.accessNotAvailable'))}">` +
+      `<span role="img" aria-label="${escapeHtml(t('admin.accessNotAvailable'))}">—</span></td>`;
+  }
+  return `<td><label><input type="checkbox" data-mv-role="${escapeHtml(role)}" data-mv-kind="${row.kind}" ` +
+    `data-mv-code="${escapeHtml(row.code)}" /></label></td>`;
+}
+
 function renderMetricVisibility() {
   if (!metricVisibilityData || !metricVisibilityHead || !metricVisibilityBody) return;
-  const metrics = metricVisibilityData.money_metrics || [];
-  const roles = metricVisibilityData.roles || {};
+  metricVisibilityMatrix = buildAccessMatrix(metricVisibilityData);
+  metricVisibilityState = createAccessState(metricVisibilityData, metricVisibilityMatrix);
+  metricVisibilityLoaded = metricVisibilityState;
+  const { roles, sections } = metricVisibilityMatrix;
 
   metricVisibilityHead.innerHTML =
-    `<th>${escapeHtml(t('admin.colRole'))}</th>` +
-    metrics.map((metric) => `<th>${escapeHtml(moneyMetricLabel(metric))}</th>`).join('');
+    `<th>${escapeHtml(t('admin.colAccess'))}</th>` +
+    roles.map((role) => `<th>${escapeHtml(roleLabel(role))}</th>`).join('');
 
-  metricVisibilityBody.innerHTML = Object.keys(roles)
-    .map((role) => {
-      const visible = new Set(roles[role] || []);
-      const cells = metrics
-        .map(
-          (metric) =>
-            `<td><label><input type="checkbox" data-mv-role="${escapeHtml(role)}" ` +
-            `data-mv-code="${escapeHtml(metric.code)}"${visible.has(metric.code) ? ' checked' : ''} /></label></td>`
-        )
-        .join('');
-      return `<tr><td>${escapeHtml(roleLabel(role))}</td>${cells}</tr>`;
-    })
+  metricVisibilityBody.innerHTML = sections
+    .map((section) =>
+      `<tr class="admin-access__section"><th colspan="${roles.length + 1}" scope="colgroup">` +
+      `${escapeHtml(accessSectionLabel(section))}</th></tr>` +
+      section.rows
+        .map((row) =>
+          `<tr><th scope="row">${escapeHtml(accessRowLabel(row))}</th>` +
+          roles.map((role) => accessCellHtml(role, row)).join('') + '</tr>')
+        .join(''))
     .join('');
+  updateMetricVisibilityEditor();
+}
+
+function onMetricVisibilityChange(event) {
+  const input = event.target.closest?.('input[data-mv-role]');
+  if (input && metricVisibilityMatrix) {
+    const row = metricVisibilityMatrix.rows.find((item) => item.kind === input.dataset.mvKind && item.code === input.dataset.mvCode);
+    metricVisibilityState = setAccessValue(metricVisibilityState, input.dataset.mvRole, row, input.checked);
+  }
   updateMetricVisibilityEditor();
 }
 
@@ -1112,11 +1171,8 @@ async function saveMetricVisibility() {
   updateMetricVisibilityEditor();
   let failure = null;
   try {
-    for (const [role, codes] of changes) {
-      await authFetch('/dashboard/metric-visibility', {
-        method: 'PUT',
-        body: JSON.stringify({ role, visible_codes: codes }),
-      });
+    for (const body of changes) {
+      await authFetch('/dashboard/metric-visibility', { method: 'PUT', body: JSON.stringify(body) });
     }
   } catch (error) {
     failure = error;
@@ -1136,7 +1192,7 @@ async function saveMetricVisibility() {
   updateMetricVisibilityEditor();
 }
 
-metricVisibilityBody.addEventListener('change', updateMetricVisibilityEditor);
+metricVisibilityBody.addEventListener('change', onMetricVisibilityChange);
 metricVisibilitySaveBtn.addEventListener('click', saveMetricVisibility);
 floatingSaveButton.addEventListener('click', saveMetricVisibility);
 metricVisibilityDiscardBtn.addEventListener('click', discardMetricVisibility);
@@ -1631,6 +1687,9 @@ tenantSelect.addEventListener('change', async () => {
   // The old tenant's table must not stay clickable (or savable) under the new tenant while the new one loads or fails.
   // The same goes for every other list: rows of the old tenant could be edited or deleted under the new tenant's header.
   metricVisibilityData = null;
+  metricVisibilityMatrix = null;
+  metricVisibilityLoaded = null;
+  metricVisibilityState = null;
   metricVisibilityBody.innerHTML = '';
   updateMetricVisibilityEditor();
   users = [];

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
 from models import PortalAccount
 from plan_config import ALL_MONEY_CODES, PAYLOAD_MONEY_CODES, default_money_codes_for_role
+from role_capabilities import ALL_CAPABILITY_CODES, effective_capabilities
 
 # Roles scoped to a whole branch rather than to one staff row. The complement is what
 # `AccessContext.staff_id` / `staff_keys` are resolved for, so this decides the manual-fact
@@ -38,6 +39,7 @@ class AccessContext:
     money_metrics: frozenset[str] = ALL_MONEY_CODES  # visible money metric codes
     staff_keys: tuple[tuple[int, int], ...] = ()  # (company_id, staff_id) rows the user owns
     is_demo: bool = False  # the shared read-only demo account
+    capabilities: frozenset[str] = frozenset()  # `role_capabilities` codes held; empty = fail closed
 
     @classmethod
     def api_key(cls) -> AccessContext:
@@ -50,6 +52,7 @@ class AccessContext:
             full_access=True,
             company_ids=None,
             money_metrics=ALL_MONEY_CODES,
+            capabilities=ALL_CAPABILITY_CODES,
         )
 
     @classmethod
@@ -63,10 +66,13 @@ class AccessContext:
         money_metrics: frozenset[str] | None = None,
         staff_keys: tuple[tuple[int, int], ...] = (),
         is_demo: bool = False,
+        capabilities: frozenset[str] | None = None,
     ) -> AccessContext:
         is_platform_admin = role == PLATFORM_ADMIN_ROLE
         if money_metrics is None:
             money_metrics = default_money_codes_for_role(role)
+        if capabilities is None:
+            capabilities = effective_capabilities(role, None, money_metrics)
         return cls(
             user_id=user_id,
             role=role,
@@ -78,6 +84,7 @@ class AccessContext:
             money_metrics=frozenset(money_metrics),
             staff_keys=tuple(staff_keys),
             is_demo=is_demo,
+            capabilities=frozenset(capabilities),
         )
 
 
@@ -202,6 +209,11 @@ def manual_fact_staff_keys(ctx: AccessContext) -> frozenset[tuple[int, int]] | N
     )
 
 
+def has_capability(ctx: AccessContext, code: str) -> bool:
+    """Whether the principal holds a `role_capabilities` capability (the API key holds them all)."""
+    return ctx.full_access or code in ctx.capabilities
+
+
 def can_view_money_metric(ctx: AccessContext, code: str) -> bool:
     """Return whether the current principal may see a specific money metric."""
     return ctx.full_access or code in ctx.money_metrics
@@ -231,7 +243,9 @@ def can_view_branch_payments(ctx: AccessContext) -> bool:
     guards the report catalog, the report data, the editor and the `/auth/me` flag, so the four
     never disagree.
     """
-    return ctx.full_access or (ctx.role in BRANCH_SCOPE_ROLES and can_view_financials(ctx))
+    return ctx.full_access or (
+        ctx.role in BRANCH_SCOPE_ROLES and can_view_financials(ctx) and has_capability(ctx, 'payments.branch_totals')
+    )
 
 
 def can_view_yandex_pay(ctx: AccessContext) -> bool:

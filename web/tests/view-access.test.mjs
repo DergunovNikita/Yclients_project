@@ -5,7 +5,6 @@ import {
   accessibleView,
   canAccessView,
   defaultYandexPayView,
-  hasSettingsAdminAccess,
   isYandexPayView,
   viewFromLocation,
 } from '../src/viewAccess.js';
@@ -24,7 +23,7 @@ function ctxFor(user, overrides = {}) {
 const SETTINGS_VIEWS = ['planSettings', 'serviceManagement'];
 const OPEN_VIEWS = ['overview', 'plan', 'reports'];
 
-test('settings tabs follow the role, and only the settings-admin roles open them', () => {
+test('without a permissions list (an older server) the settings tabs fall back to the role: only the settings-admin roles open them', () => {
   for (const role of ['owner', 'branch_admin', 'platform_admin']) {
     for (const view of SETTINGS_VIEWS) assert.equal(canAccessView(view, ctxFor({ role })), true, `${role} ${view}`);
   }
@@ -86,11 +85,33 @@ test('without a portal user the api-key build opens everything but the hidden ta
   }
 });
 
-test('the api key does not lift the role limits of a signed-in user', () => {
-  assert.equal(hasSettingsAdminAccess(null, true), true);
-  assert.equal(hasSettingsAdminAccess(null, false), false);
-  assert.equal(hasSettingsAdminAccess({ role: 'manager' }, true), false);
-  assert.equal(hasSettingsAdminAccess({ role: 'owner' }, false), true);
+test('the api key does not lift the limits of a signed-in user', () => {
+  for (const view of SETTINGS_VIEWS) {
+    assert.equal(canAccessView(view, ctxFor(null, { hasApiKey: true })), true, view);
+    assert.equal(canAccessView(view, ctxFor(null)), false, view);
+    assert.equal(canAccessView(view, ctxFor({ role: 'manager' }, { hasApiKey: true })), false, view);
+    assert.equal(canAccessView(view, ctxFor({ role: 'owner', permissions: [] }, { hasApiKey: true })), false, view);
+  }
+});
+
+test('with a permissions list each settings tab needs its own permission, whatever the role', () => {
+  const manager = ctxFor({ role: 'manager', permissions: ['plan.settings'] });
+  assert.equal(canAccessView('planSettings', manager), true);
+  assert.equal(canAccessView('serviceManagement', manager), false);
+  assert.equal(accessibleView('serviceManagement', manager), 'overview');
+
+  const services = ctxFor({ role: 'barber', permissions: ['services.manage', 'kpi_groups.manage'] });
+  assert.equal(canAccessView('serviceManagement', services), true);
+  assert.equal(canAccessView('planSettings', services), false);
+
+  // A role that used to open both loses them when the owner took the permissions away.
+  const stripped = ctxFor({ role: 'branch_admin', permissions: ['reports.finance'] });
+  for (const view of SETTINGS_VIEWS) assert.equal(canAccessView(view, stripped), false, view);
+});
+
+test('a non-array permissions value is no answer: the role rule decides', () => {
+  assert.equal(canAccessView('planSettings', ctxFor({ role: 'owner', permissions: null })), true);
+  assert.equal(canAccessView('planSettings', ctxFor({ role: 'manager', permissions: 'plan.settings' })), false);
 });
 
 test('the Yandex Pay tab opens the editor that is entered today', () => {
@@ -173,4 +194,12 @@ test('the hidden tab, an unknown hash and a hash of a closed view all open the o
 
 test('the reports path wins over a hash on the same address', () => {
   assert.equal(viewFromLocation({ pathname: '/reports/x', hash: '#plan-fact' }, ctxFor({ role: 'barber' })), 'reports');
+});
+
+test('the Overview link to a clients report follows reports.clients; an older server or the API key keeps it', async () => {
+  const { canOpenReportGroup } = await import('../src/permissions.js');
+  assert.equal(canOpenReportGroup({ role: 'manager', permissions: ['reports.team'] }, false, 'clients'), false);
+  assert.equal(canOpenReportGroup({ role: 'manager', permissions: ['reports.clients'] }, false, 'clients'), true);
+  assert.equal(canOpenReportGroup({ role: 'manager' }, false, 'clients'), true);
+  assert.equal(canOpenReportGroup(null, true, 'clients'), true);
 });

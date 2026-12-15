@@ -4,10 +4,13 @@
 import { USER_ADMIN_ROLES } from './auth.js';
 import { canViewBranchPayments } from './branchPaymentsAccess.js';
 import { canEnterManualFacts } from './manualFactAccess.js';
+import { holdsPermission } from './permissions.js';
 import { canEnterYandexPay, defaultYandexPayMode } from './yandexPayAccess.js';
 
-const SETTINGS_ADMIN_ROLES = new Set(USER_ADMIN_ROLES);
-export const SETTINGS_VIEWS = new Set(['planSettings', 'serviceManagement']);
+// Each settings view needs its own server-sent permission (the owner configures them per role on the Team page);
+// `USER_ADMIN_ROLES` is the rule they had before and still applies when the server sends no `permissions`.
+const SETTINGS_VIEW_PERMISSIONS = { planSettings: 'plan.settings', serviceManagement: 'services.manage' };
+export const SETTINGS_VIEWS = new Set(Object.keys(SETTINGS_VIEW_PERMISSIONS));
 // Manual facts are not settings: a staff member enters their own value and the branch
 // manager corrects it, so these two tabs follow the server-side scope instead of the role.
 export const MANUAL_FACT_VIEWS = new Set(['reviewFacts', 'opzFacts']);
@@ -23,18 +26,14 @@ const YANDEX_PAY_MODE_VIEWS = { daily: 'yandexPayFacts', monthly: 'yandexPayMont
 // and the values already entered (they still count in reports) stay.
 const HIDDEN_VIEWS = new Set(['opzFacts']);
 
-export function hasSettingsAdminAccess(user, hasApiKey) {
-  if (hasApiKey && !user) return true;
-  return SETTINGS_ADMIN_ROLES.has(user?.role);
-}
-
 export function canAccessView(view, ctx) {
   if (HIDDEN_VIEWS.has(view)) return false;
   if (view === YANDEX_PAY_TAB) return canAccessView(defaultYandexPayView(ctx), ctx);
   if (MANUAL_FACT_VIEWS.has(view)) return canEnterManualFacts(ctx.user, ctx);
   if (YANDEX_PAY_VIEWS.has(view)) return canEnterYandexPay(ctx.user, ctx);
   if (BRANCH_PAYMENT_VIEWS.has(view)) return canViewBranchPayments(ctx.user, ctx);
-  return !SETTINGS_VIEWS.has(view) || hasSettingsAdminAccess(ctx.user, ctx.hasApiKey);
+  const permission = SETTINGS_VIEW_PERMISSIONS[view];
+  return !permission || holdsPermission(ctx.user, ctx.hasApiKey, permission, USER_ADMIN_ROLES);
 }
 
 export function defaultYandexPayView(ctx) {
