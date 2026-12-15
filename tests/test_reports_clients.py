@@ -7,7 +7,7 @@ from datetime import date, datetime
 import pytest
 
 import dashboard_service
-from report_helpers import cards, note_titles, table_rows
+from report_helpers import cards, note_titles, notes_titled, table_rows
 from models import Appointment, Company, FinancialTransaction, Group, Staff
 from report_payload import ReportRequest
 from reports_clients import (
@@ -264,6 +264,41 @@ async def test_only_mature_clients_with_no_return_are_churned(async_session):
 
     old_period = await build_revenue_at_risk(request(async_session, date(2025, 9, 1), date(2025, 9, 30)))
     assert NOTE_RECENT_CLIENTS_PENDING not in note_titles(old_period)
+
+
+@pytest.mark.asyncio
+async def test_the_pending_note_starts_the_day_after_the_last_day_a_client_could_have_left(async_session):
+    """Churn cutoff is 2025-10-17: a window ending on it is complete, one day later it has clients still able to return.
+
+    A note one day early would warn about a window that has no recent clients; one day late would stay silent
+    about the first day that has them.
+    """
+    await _base(async_session)
+
+    on_cutoff = await build_revenue_at_risk(request(async_session, date(2025, 10, 1), date(2025, 10, 17)))
+    day_after = await build_revenue_at_risk(request(async_session, date(2025, 10, 1), date(2025, 10, 18)))
+
+    assert NOTE_RECENT_CLIENTS_PENDING not in note_titles(on_cutoff)
+    (pending,) = notes_titled(day_after, NOTE_RECENT_CLIENTS_PENDING)
+    assert pending['kind'] == 'info'  # a window that is merely young is not a problem to warn about
+
+
+@pytest.mark.asyncio
+async def test_the_pending_cutoff_turns_with_the_branch_day_not_the_utc_one(async_session):
+    """At 22:30 UTC it is already the 16th in Moscow: the day before which clients may have left moves with it."""
+    await _base(async_session)
+    late_evening = datetime(2026, 1, 15, 22, 30)
+
+    # Moscow's today is 16.01, so the cutoff is 18.10 (UTC's would be 17.10).
+    on_cutoff = await build_revenue_at_risk(
+        request(async_session, date(2025, 10, 1), date(2025, 10, 18), factual_at=late_evening)
+    )
+    after = await build_revenue_at_risk(
+        request(async_session, date(2025, 10, 1), date(2025, 10, 19), factual_at=late_evening)
+    )
+
+    assert NOTE_RECENT_CLIENTS_PENDING not in note_titles(on_cutoff)
+    assert NOTE_RECENT_CLIENTS_PENDING in note_titles(after)
 
 
 @pytest.mark.asyncio

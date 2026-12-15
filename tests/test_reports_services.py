@@ -9,7 +9,8 @@ import pytest_asyncio
 import dashboard_reports
 import dashboard_service
 import reports_services
-from report_helpers import cards as _cards, note_titles, table as _table
+from report_helpers import cards as _cards, note_titles, notes_titled, table as _table
+from report_payload import ReportRequest
 from models import Appointment, Company, FinancialTransaction, Group, ServiceCatalog, Staff, Transaction
 
 NOW = datetime(2026, 9, 15, 12, 0)
@@ -287,6 +288,62 @@ async def test_combos_table_is_capped_and_says_so(async_session):
 
     assert len(_table(data, 'combos')['rows']) == reports_services.COMBO_TABLE_LIMIT
     assert reports_services.NOTE_PAIRS_CAPPED in note_titles(data)
+
+
+@pytest.mark.asyncio
+async def test_combos_table_exactly_at_the_cap_does_not_claim_to_be_cut(async_session, monkeypatch):
+    """A note about "the most frequent pairs" on a table that holds every pair sends the reader looking for a tail."""
+    monkeypatch.setattr(reports_services, 'COMBO_TABLE_LIMIT', 3)
+    async_session.add_all([Group(id=1, title='G'), Company(id=1, title='Salon', group_id=1)])
+    await async_session.flush()
+    async_session.add_all([_visit(1, None), _visit(2, None)])
+    await async_session.flush()
+    # Visit 1: three services make exactly three pairs.
+    async_session.add_all([_line(1, 1, 100, 'A'), _line(2, 1, 101, 'B'), _line(3, 1, 102, 'C')])
+    await async_session.commit()
+
+    at_the_cap = await _report(async_session, 'service_combos')
+
+    assert len(_table(at_the_cap, 'combos')['rows']) == 3
+    assert reports_services.NOTE_PAIRS_CAPPED not in note_titles(at_the_cap)
+
+    # Visit 2 brings a fourth pair: the table keeps three and says the rest were cut.
+    async_session.add_all([_line(4, 2, 100, 'A'), _line(5, 2, 103, 'D')])
+    await async_session.commit()
+    async_session.info.clear()
+
+    over_the_cap = await _report(async_session, 'service_combos')
+
+    assert len(_table(over_the_cap, 'combos')['rows']) == 3
+    (capped,) = notes_titled(over_the_cap, reports_services.NOTE_PAIRS_CAPPED)
+    assert capped['kind'] == 'info'  # the cut is a fact about the table, not a fault of the data
+
+
+@pytest.mark.asyncio
+async def test_the_comparison_run_of_combos_does_not_claim_its_uncut_table_is_cut(async_session, monkeypatch):
+    """The comparison run keeps every pair (it looks the current ones up by name): a "top pairs" note would lie."""
+    monkeypatch.setattr(reports_services, 'COMBO_TABLE_LIMIT', 3)
+    async_session.add_all([Group(id=1, title='G'), Company(id=1, title='Salon', group_id=1)])
+    await async_session.flush()
+    async_session.add(_visit(1, None))
+    await async_session.flush()
+    async_session.add_all([_line(index + 1, 1, 100 + index, f'S{index}') for index in range(4)])  # six pairs
+    await async_session.commit()
+
+    def combos_request(*, for_comparison):
+        return ReportRequest(
+            db=async_session, base={'cards': [], 'charts': [], 'tables': [], 'notes': []}, start=WINDOW[0],
+            end=WINDOW[1], company_id=1, staff_id=None, granularity='day', allowed_company_ids=[1], factual_at=NOW,
+            for_comparison=for_comparison,
+        )
+
+    comparison = await reports_services.build_service_combos(combos_request(for_comparison=True))
+    primary = await reports_services.build_service_combos(combos_request(for_comparison=False))
+
+    assert len(_table(comparison, 'combos')['rows']) == 6
+    assert reports_services.NOTE_PAIRS_CAPPED not in note_titles(comparison)
+    assert len(_table(primary, 'combos')['rows']) == 3
+    assert reports_services.NOTE_PAIRS_CAPPED in note_titles(primary)
 
 
 @pytest.mark.asyncio

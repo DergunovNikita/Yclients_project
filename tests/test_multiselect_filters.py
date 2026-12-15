@@ -5,6 +5,8 @@ import pytest
 
 import dashboard_filters
 import dashboard_service
+import reports_clients
+import reports_feedback
 import reports_goods
 import reports_team
 from api import app
@@ -506,6 +508,27 @@ async def test_the_notes_of_a_filtered_report_speak_of_one_person_for_one_and_of
 
     assert 'этого сотрудника как продавца' in note_texts(one)
     assert 'выбранных сотрудников как продавцов' in note_texts(group)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('report_id, builder', [
+    ('retention_3_6_12', reports_clients),
+    ('revenue_at_risk', reports_clients),
+    ('nps_dashboard', reports_feedback),
+])
+async def test_the_staff_filter_note_tells_a_group_from_one_person(async_session, report_id, builder):
+    """A group read as one master (or one master as a group) means the form is chosen by something other than the
+    selection's kind: the note's text must differ between the two. Which form is which is the wording's business."""
+    await _seed(async_session)
+
+    def note_texts(data):
+        return [note['text'] for note in notes_titled(data, builder.NOTE_STAFF_FILTER)]
+
+    one = note_texts(await _data(async_session, REPORT, **_report(report_id=report_id, staff_id=2)))
+    group = note_texts(await _data(async_session, REPORT, **_report(report_id=report_id, staff_ids='2,4')))
+
+    assert len(one) == len(group) == 1
+    assert one != group
 
 
 @pytest.mark.asyncio

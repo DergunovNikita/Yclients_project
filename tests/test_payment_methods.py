@@ -15,7 +15,7 @@ import payment_methods
 from auth_scope import AccessContext, can_view_branch_payments
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
-from report_common import month_label
+from report_common import format_day, month_label
 from report_helpers import note_titles, notes_titled, table as _table
 from reports_payments import (
     NOTE_ABOVE_CASHLESS,
@@ -1411,6 +1411,49 @@ async def test_the_partial_month_note_is_shown_only_when_a_total_stops_short_of_
     await seeded.execute(delete(ManualPaymentAmount))
     await _store(seeded, 1, 600.0)
     assert NOTE_PARTIAL_MONTH not in await titles()
+
+
+def test_a_day_carries_its_year_only_when_it_is_not_the_year_the_reader_is_looking_at():
+    """`format_day` is the one place the note's dates are written; a swapped rule hides or adds the year everywhere."""
+    day = date(2026, 10, 7)
+
+    same_year, earlier_year, later_year = format_day(day, 2026), format_day(day, 2027), format_day(day, 2025)
+
+    assert '2026' not in same_year
+    assert '2026' in earlier_year and '2026' in later_year  # a reference year on either side of the day's own
+    assert same_year in earlier_year  # the long form only adds the year
+
+
+@pytest.mark.asyncio
+async def test_the_partial_month_note_writes_its_dates_against_the_year_the_period_ends_in(client, seeded):
+    """A period ending next year must name the year of a day that is not in it, or "14.09" reads as 2027.
+
+    The note's dates take the period's end as the year the reader is looking at (not the date's own year).
+    """
+    await _store(seeded, 1, 90.0, month=9, through=date(2026, 9, 14))  # FROZEN_NOW is 15.09.2026
+    through, revenue_through, period_end_year = date(2026, 9, 14), date(2026, 9, 15), 2027
+    # The check below is vacuous if the date reads the same with and without the period's year.
+    assert format_day(through, period_end_year) != format_day(through, through.year)
+    assert format_day(revenue_through, period_end_year) != format_day(revenue_through, revenue_through.year)
+
+    payload = (await _report(client, start=date(2026, 9, 1), end=date(2027, 1, 31), company_id=1)).json()['data']
+
+    (note,) = notes_titled(payload, NOTE_PARTIAL_MONTH)
+    assert format_day(through, period_end_year) in note['text']  # the day the total reaches
+    assert format_day(revenue_through, period_end_year) in note['text']  # the day revenue is counted to
+
+
+@pytest.mark.asyncio
+async def test_a_total_that_reaches_the_day_revenue_is_counted_to_gets_no_warning_about_a_lag(client, seeded):
+    """Revenue counted to 15.09 against a total that also reaches 15.09 cannot run ahead of it: the sentence about
+    the share being understated would be about nothing."""
+    await _store(seeded, 1, 90.0, month=9, through=date(2026, 9, 15))  # FROZEN_NOW is 15.09.2026
+    day = date(2026, 9, 15)
+
+    payload = (await _report(client, start=date(2026, 9, 1), end=date(2027, 1, 31), company_id=1)).json()['data']
+
+    (note,) = notes_titled(payload, NOTE_PARTIAL_MONTH)  # the month is still partial: the total stops short of 30.09
+    assert note['text'].count(format_day(day, 2027)) == 1  # named once, as where the data reaches; not as revenue's day
 
 
 # --- rows the monthly editor cannot have sent, and saves that change nothing -----------------------------------------

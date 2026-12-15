@@ -1,6 +1,6 @@
 """KPI group management API: group CRUD, the service listing filters, assignments, permissions and audit."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -34,6 +34,20 @@ PASSWORD_HASH = hash_password('Passw0rd12345!')
 GROUPS = '/dashboard/kpi-groups'
 SERVICES = '/dashboard/services'
 NOW = datetime(2026, 1, 1)
+
+# Midday UTC, so the branch's business day is the same date in Moscow.
+TODAY_MOMENT = datetime(2026, 6, 10, 12, 0)
+TODAY = TODAY_MOMENT.date()
+DAY = timedelta(days=1)
+# 01:30 on the 11th in Moscow: the business day has already turned while UTC is still on the 10th.
+PAST_MIDNIGHT_IN_MOSCOW = datetime(2026, 6, 10, 22, 30)
+
+
+async def _set_window(session, company_id, start, end):
+    branch = await session.get(Company, company_id)
+    branch.reporting_start_date, branch.reporting_end_date = start, end
+    await session.commit()
+    session.info.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -183,6 +197,31 @@ async def test_the_unreviewed_count_ignores_filters_and_branches_that_left(clien
     assert (await _listed(client, kpi_group='none', q='haircut'))['unreviewed_count'] == 2
     # The departed branch's reviewed service and the foreign tenant's one are not listed or counted.
     assert all(row['company_id'] not in (3, 40) for row in everything['rows'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('now, start, end, listed', [
+    pytest.param(TODAY_MOMENT, TODAY, None, True, id='opening day'),
+    pytest.param(TODAY_MOMENT, TODAY + DAY, None, False, id='not opened yet'),
+    pytest.param(TODAY_MOMENT, None, TODAY, True, id='last day'),
+    pytest.param(TODAY_MOMENT, None, TODAY - DAY, False, id='left yesterday'),
+    pytest.param(PAST_MIDNIGHT_IN_MOSCOW, None, TODAY, False, id='last day, turned in Moscow'),
+])
+async def test_the_listing_shows_a_branch_on_every_day_of_its_window_and_only_then(
+    client, seeded, freeze_now, now, start, end, listed
+):
+    """Both ends of the branch's window are inclusive days: an off-by-one hides a branch for its first or last day
+    (or shows one that is not ours yet), and the catalogue is what the owner regroups services in."""
+    freeze_now(now)
+    await _set_window(seeded, 2, start, end)
+
+    data = await _listed(client)
+
+    assert ((2, 10) in _keys(data)) is listed
+    # Branch 2's unreviewed service counts toward the backlog only while the branch is listed.
+    assert data['unreviewed_count'] == (2 if listed else 1)
+    # Picking the branch in the filter does not bring a branch outside its window back.
+    assert ((2, 10) in _keys(await _listed(client, company_id=2))) is listed
 
 
 @pytest.mark.asyncio
@@ -336,6 +375,26 @@ async def test_a_branch_that_left_or_is_not_the_callers_is_refused(client):
 
     assert departed.status_code == 400 and departed.json()['detail'] == 'company is not allowed'
     assert foreign.status_code == 400 and foreign.json()['detail'] == 'company is not allowed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('now, end, allowed', [
+    pytest.param(TODAY_MOMENT, TODAY, True, id='last day'),
+    pytest.param(TODAY_MOMENT, TODAY - DAY, False, id='left yesterday'),
+    pytest.param(PAST_MIDNIGHT_IN_MOSCOW, TODAY, False, id='last day, turned in Moscow'),
+])
+async def test_a_branch_can_still_be_regrouped_on_the_last_day_of_its_window(
+    client, seeded, freeze_now, now, end, allowed
+):
+    """A stale tab must not regroup a branch that left yesterday, but the last day itself is still the tenant's."""
+    freeze_now(now)
+    await _set_window(seeded, 2, None, end)
+
+    response = await _patch_services(client, [{'company_id': 2, 'service_id': 11, 'kpi_group_id': 1}])
+
+    assert (response.status_code == 200) is allowed, response.text
+    if not allowed:
+        assert response.json()['detail'] == 'company is not allowed'
 
 
 # --- group CRUD ----------------------------------------------------------------------------------------------------
