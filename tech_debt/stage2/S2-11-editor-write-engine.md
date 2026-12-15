@@ -51,7 +51,7 @@
 ## Решение владельца (2026-12-09)
 A — да: убрать ветку `unversioned` в `_write_manual_facts` и `save_yandex_pay_daily`, тесты, AGENTS.md, выровнять тело запроса; B — нет.
 
-Сделана на ветке `claude/s2-11-unversioned-fc1f5b` (ревью 9/10, один проход), не влита; полный прогон `pytest tests` — 2242 passed, 28 skipped, `tests/test_postgres_integration.py` на `yclients_pg_test` — 27 passed, `ruff check .` чист.
+Сделана на ветке `claude/s2-11-unversioned-fc1f5b` (ревью 9/10, один проход), в `main` с 14.12.2026 (шаг S2-11 по D1); полный прогон `pytest tests` — 2242 passed, 28 skipped, `tests/test_postgres_integration.py` на `yclients_pg_test` — 27 passed, `ruff check .` чист.
 
 - Ветка `unversioned` удалена в `manual_fact_editor` (`parse_manual_items` отдаёт только строки, `select_changed_rows(rows, stored)`) и в `yandex_pay_daily.save_yandex_pay_daily`; отсутствующий `previous_value` читается как `null`. Роутеры ручных фактов и дневного Яндекс Пэй отдают сервису `model_dump()` (поведение не меняется: сервис читает поля через `.get`). `exclude_unset` остался только у KPI-групп. Правило записано в `docs/manual-facts-and-payments.md`; в `AGENTS.md` абзаца об отсутствующем `previous_value` уже не было, он жил в `docs/`.
 - Race-тесты дневного Яндекс Пэй (проигранная вставка, `rowcount != 1`) уже стояли в `tests/test_yandex_pay_daily.py`; перед правкой мутации «убрать проверку `rowcount`» и «убрать обработку `IntegrityError`» они ловили. Не ловился порядок записи по ключу — добавлен тест (мутант «порядок payload» теперь убит).

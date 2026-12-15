@@ -54,4 +54,4 @@
 AST-обходом) в `dashboard_routes.py`/`reports_*`/`payment_methods.py`/`yandex_pay_daily.py` передают `force_allowed`. Если ключ API на проде не используется — отдельно закрыть его путь (вариант 3).
 
 ## Решение владельца (2026-12-09)
-Вариант 1 сделан: `tests/test_force_allowed_contract.py` и абзац в AGENTS.md; ветка `claude/s2-12-force-allowed-test-69dc1a` (ревью 7,5 → 8,5), в `main` не влита. Варианты 2–3 не делались.
+Вариант 1 сделан: `tests/test_force_allowed_contract.py` и абзац в AGENTS.md; ветка `claude/s2-12-force-allowed-test-69dc1a` (ревью 7,5 → 8,5), в `main` с 14.12.2026 (шаг 1 по D1). Варианты 2–3 не делались.
