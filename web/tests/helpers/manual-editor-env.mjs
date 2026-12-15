@@ -132,6 +132,7 @@ export function makeEnv() {
       return {
         signal: `signal-${id}`,
         isCurrent: () => !env.stale.has(id),
+        hasSuccessor: () => env.requestCount > id,
         finish: () => log.push(['requestFinish', id]),
       };
     },

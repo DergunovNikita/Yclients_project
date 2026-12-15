@@ -61,7 +61,10 @@ function createPage({ syncStatus = () => Promise.resolve() } = {}) {
     return { load, requests };
   }
 
-  return { log, host, count, loader };
+  // What `setActiveView` and the end of a session do to a view's request: cancel it, with nothing started in its place.
+  const abort = (view) => scopes.get(view).abort();
+
+  return { log, host, count, loader, abort };
 }
 
 test('the loader lifts at the render point, before the load waits for the sync status', async () => {
@@ -212,6 +215,64 @@ test('a request replaced while the load waits for the sync status leaves the new
 
   second.resolve({ data: 'newer' });
   assert.equal(await newer, true);
+  assert.equal(page.count('loading:false'), 1);
+  assert.equal(page.count('loader:stop'), 1);
+});
+
+test('a load cancelled by a tab switch gives the refresh button back; the tab switch stops the loader itself', async () => {
+  // Nothing replaces the request, so no newer load will ever enable the button it disabled.
+  const page = createPage();
+  const reply = deferred();
+  const { load, requests } = page.loader([reply]);
+
+  const run = load();
+  page.abort('plan');
+  assert.equal(requests[0].signal.aborted, true);
+  reply.reject(SUPERSEDED);
+  assert.equal(await run, false);
+
+  assert.equal(page.log.some((line) => typeof line === 'object'), false, 'a cancelled load is not an error');
+  assert.equal(page.count('loading:false'), 1);
+  assert.equal(page.count('loader:stop'), 0, 'the loader of a cancelled request is stopped by whoever cancelled it');
+});
+
+test('a load cancelled after it drew, while it waits for the sync status, still gives the button back', async () => {
+  // The loader is already lifted, but the button is held until the load ends; the cancelled request is not current.
+  const sync = deferred();
+  const page = createPage({ syncStatus: () => sync.promise });
+  const reply = deferred();
+  const { load } = page.loader([reply]);
+
+  const run = load();
+  reply.resolve({ data: 'payload' });
+  await flush();
+  assert.ok(page.log.includes('render:payload'));
+  assert.equal(page.count('loading:false'), 0);
+
+  page.abort('plan');
+  sync.resolve();
+  assert.equal(await run, true);
+  assert.equal(page.count('loading:false'), 1);
+});
+
+test('a cancelled load that ends after the view loaded again leaves the button to the newer load', async () => {
+  const sync = deferred();
+  const page = createPage({ syncStatus: () => sync.promise });
+  const first = deferred();
+  const second = deferred();
+  const { load } = page.loader([first, second]);
+
+  const cancelled = load();
+  first.resolve({ data: 'older' });
+  await flush();
+  page.abort('plan');
+  const returned = load();
+  sync.resolve();
+  assert.equal(await cancelled, true);
+  assert.equal(page.count('loading:false'), 0, 'the newer load is still running');
+
+  second.resolve({ data: 'newer' });
+  assert.equal(await returned, true);
   assert.equal(page.count('loading:false'), 1);
   assert.equal(page.count('loader:stop'), 1);
 });

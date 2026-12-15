@@ -43,6 +43,24 @@ test('a newer filter request aborts and invalidates the stale request', () => {
   assert.equal(second.isCurrent(), false);
 });
 
+test('only a request that a newer one followed has a successor, whatever became of the newer one', () => {
+  const scope = createLatestRequestScope();
+  const first = scope.start();
+  assert.equal(first.hasSuccessor(), false);
+
+  scope.abort();
+  assert.equal(first.hasSuccessor(), false, 'aborted with nothing after it: no one else will end its work');
+
+  const second = scope.start();
+  assert.equal(first.hasSuccessor(), true);
+  assert.equal(second.hasSuccessor(), false);
+
+  second.finish();
+  scope.abort();
+  assert.equal(first.hasSuccessor(), true, 'the newer request ending does not give its place back');
+  assert.equal(second.hasSuccessor(), false);
+});
+
 test('branch data loads after staff success or failure, but not after stale refreshes', () => {
   assert.equal(staffRefreshAllowsDataLoad('ready', '1', '1'), true);
   assert.equal(staffRefreshAllowsDataLoad('failed', '1', 1), true);

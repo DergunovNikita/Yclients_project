@@ -51,6 +51,8 @@ export function createLatestRequestScope() {
       return {
         signal: request.controller.signal,
         isCurrent: () => current?.id === request.id,
+        // Aborting leaves no request current, so "not current" alone cannot tell a cancelled request from a replaced one.
+        hasSuccessor: () => sequence > request.id,
         finish: () => {
           if (current?.id === request.id) current = null;
         },
