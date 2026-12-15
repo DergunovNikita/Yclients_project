@@ -366,9 +366,10 @@
   ранга: 403 подтвердил бы, что чужая учётка есть); `assert_can_manage_user` — 403. «Сам» раньше тенанта: у владельца без тенанта на своей строке иначе
   читалось бы «чужой тенант». Порядок держит `test_a_target_user_is_checked_in_the_same_order_on_every_route`.
 - **Литералы ролей `platform_admin` / `owner` в коде не пишутся**: `PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`,
-  `CREDENTIAL_ADMIN_ROLES` из `auth_hierarchy` (литерал живёт только в определениях — `models.PORTAL_ROLES`, `ROLE_LEVEL` — и в миграциях; `models`
-  не должен импортировать `auth_hierarchy`: цикл). `CREDENTIAL_ADMIN_ROLES` — и те, кто задаёт настройки тенанта на дашборде (видимость, порядок
-  филиалов, KPI-группы), и единственные роли, которые ходят в `/sync/*` сессией. «Роль без личной строки `staff`» (`POST /auth/admin/users` не заводит `admin` / `barber`) — `models.PORTAL_MIRROR_POSITIONS`,
+  `CREDENTIAL_ADMIN_ROLES` из `auth_hierarchy` (литерал живёт в коде приложения только в определениях — `models.PORTAL_ROLES`, `ROLE_LEVEL` — и в миграциях; тесты в счёт не идут: роли там данные
+  сценария, а в таблице `ACCESS_CONTRACT` литералами нарочно; `models` не должен импортировать `auth_hierarchy`: цикл). `CREDENTIAL_ADMIN_ROLES` — и те, кто
+  записывает настройки тенанта на дашборде (видимость, порядок филиалов, KPI-группы; читать KPI-группы может и `branch_admin`), и единственные роли, которые
+  ходят в `/sync/*` сессией. «Роль без личной строки `staff`» (`POST /auth/admin/users` не заводит `admin` / `barber`) — `models.PORTAL_MIRROR_POSITIONS`,
   а не `BRANCH_SCOPE_ROLES`: тот решает скоуп данных, и будущая роль вне него молча перестала бы создаваться.
 - **Открытые пути — один набор** `OPEN_PATHS` (`open_paths.py`), точные совпадения; его читают `auth_deps.require_auth` и `api.require_api_key`.
   Новый публичный маршрут добавляется туда осознанно: префиксов нет, `/auth/logout-all` — обычный защищённый маршрут.
@@ -380,3 +381,7 @@
   пропавшей проверке. Нового маршрута «заодно» нет: запись — решение о том, кому он открыт. Не видно тесту сужение роли внутри тела —
   `_require_settings_admin`, `_require_visibility_admin`, `_require_owner` онбординга, гейты отчётов и ручных фактов: оно проверяется поведенческими
   тестами или не проверяется вовсе. Демо read-only держит `test_demo_write_contract.py`, гейты отчётов — `test_report_access_contract.py`.
+- **Ключ API и роли маршрутов.** У маршрутов с `require_roles` пользователь обязателен (`get_current_user`: без сессии 401), так что ключ API туда не проходит.
+  Гейты внутри тела (`_require_settings_admin`, `_require_visibility_admin`) читают `AccessContext` и принимают ключ как `full_access`. Это следствие
+  устройства, а не отдельное решение, и таблица `ACCESS_CONTRACT` видит только первую половину: новый маршрут выбирает, пускать ли только человека с ролью
+  (`require_roles`) или ещё и ключ API (гейт в теле), — на KPI-группах это описано в `docs/kpi-groups.md`.

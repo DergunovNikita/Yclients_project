@@ -26,8 +26,9 @@ TENANT_OWNER_ROLE = 'owner'
 USER_ADMIN_ROLES = (PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE, 'branch_admin')
 # Narrower than USER_ADMIN_ROLES: YClients credentials are tenant-level secrets, so a
 # branch_admin (scoped to a subset of branches) may not administer them. The same two roles
-# set the tenant-wide dashboard settings (metric visibility, branch order, KPI groups) and are the only
-# signed-in roles that may use `/sync/*` (`auth_deps.require_sync_roles`).
+# write the tenant-wide dashboard settings (metric visibility, branch order, KPI groups; reading is wider:
+# `GET /dashboard/kpi-groups` is open to `branch_admin` too) and are the only signed-in roles that may use
+# `/sync/*` (`auth_deps.require_sync_roles`).
 CREDENTIAL_ADMIN_ROLES = (PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE)
 
 
