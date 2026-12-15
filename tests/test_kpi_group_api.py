@@ -397,6 +397,24 @@ async def test_a_branch_can_still_be_regrouped_on_the_last_day_of_its_window(
         assert response.json()['detail'] == 'company is not allowed'
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('start, allowed', [
+    pytest.param(TODAY, True, id='opening day'),
+    pytest.param(TODAY + DAY, False, id='not opened yet'),
+])
+async def test_a_branch_cannot_be_regrouped_before_its_window_opens(client, seeded, freeze_now, start, allowed):
+    """The listing does not offer a branch that is not the tenant's yet, so a request for it can only be hand-made;
+    it is refused the way a branch that left is, and the opening day itself is already the tenant's."""
+    freeze_now(TODAY_MOMENT)
+    await _set_window(seeded, 2, start, None)
+
+    response = await _patch_services(client, [{'company_id': 2, 'service_id': 11, 'kpi_group_id': 1}])
+
+    assert (response.status_code == 200) is allowed, response.text
+    if not allowed:
+        assert response.json()['detail'] == 'company is not allowed'
+
+
 # --- group CRUD ----------------------------------------------------------------------------------------------------
 
 

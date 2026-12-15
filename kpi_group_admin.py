@@ -560,10 +560,11 @@ async def _editable_service_catalog(
 ) -> ServiceCatalog:
     if allowed_company_ids is not None and company_id not in set(allowed_company_ids):
         raise ValueError('company is not allowed')
-    # The listing hides a branch that has left the tenant; a stale tab must not regroup its services,
-    # which would rewrite the extra-service figures of history the reports still show.
+    # The listing shows only the branches that are the tenant's today (`_today_branches_clause`), and so must the write:
+    # a stale tab or a hand-made request must not regroup a branch that has left (that would rewrite the extra-service
+    # figures of history the reports still show) nor one that is not the tenant's yet.
     window = (await fetch_reporting_windows(db, [company_id])).get(company_id)
-    if window is not None and window.left_before(factual_branch_date()):
+    if window is not None and not window.covers(factual_branch_date()):
         raise ValueError('company is not allowed')
     catalog = await db.get(ServiceCatalog, {'company_id': company_id, 'service_id': service_id})
     if catalog is None:
