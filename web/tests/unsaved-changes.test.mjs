@@ -233,7 +233,7 @@ test('one edit re-checks the draft once: change for toggles, input for typed cel
 });
 
 test('the services editor drives the dock like any other, and only on its own view', () => {
-  // How main.js folds the two Services panels into one `{ dirty, saving }` is covered by the browser check only.
+  // How the two Services panels fold into one `{ dirty, saving }` is held by services-editors.test.mjs.
   const dock = (state, extra = {}) => editorSaveDockState({
     activeView: 'serviceManagement',
     editors: editorsOf({ serviceManagement: state }),

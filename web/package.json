@@ -17,6 +17,7 @@
     "html-to-image": "1.11.13"
   },
   "devDependencies": {
+    "happy-dom": "^21.0.4",
     "vite": "^8.1.6"
   }
 }
