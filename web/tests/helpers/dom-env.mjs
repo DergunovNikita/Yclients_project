@@ -52,10 +52,12 @@ export const SERVICES_IDS = {
   serviceManagementSave: 'service-management-save',
 };
 
+const PAGES = { 'index.html': INDEX_HTML };
+
 const GLOBALS = ['window', 'document', 'localStorage', 'sessionStorage'];
 
-/** A fresh page; its window, document and storages become the globals the modules read. */
-export function createPage() {
+/** A fresh page (index.html unless another page of web/ is named); its window, document and storages become the globals the modules read. */
+export function createPage(htmlFile = 'index.html') {
   const window = new Window({
     settings: {
       disableJavaScriptEvaluation: true,
@@ -64,7 +66,8 @@ export function createPage() {
       disableComputedStyleRendering: true,
     },
   });
-  window.document.write(INDEX_HTML);
+  PAGES[htmlFile] ??= readFileSync(new URL(`../../${htmlFile}`, import.meta.url), 'utf8');
+  window.document.write(PAGES[htmlFile]);
   globalThis.window = window;
   globalThis.document = window.document;
   globalThis.localStorage = window.localStorage;
