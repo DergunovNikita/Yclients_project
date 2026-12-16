@@ -298,3 +298,34 @@ test('without bind() the controls do nothing yet', async () => {
   p.tick(p.box('manager', 'revenue', 'money'), true);
   assert.equal(p.editor.dirty, false);
 });
+
+test('reset() empties the table and the state: the old tenant cannot be ticked or saved while the new one loads', async () => {
+  const p = setup();
+  await p.load();
+  p.tick(p.box('manager', 'revenue', 'money'), true);
+  assert.equal(p.editor.dirty, true);
+  p.editor.reset();
+  assert.equal(p.allInputs().length, 0, 'no box of the old tenant stays on the page');
+  assert.equal(p.editor.dirty, false);
+  assert.equal(p.els.metricVisibilitySaveBtn.disabled, true);
+  p.click(p.els.metricVisibilitySaveBtn);
+  await tick();
+  assert.equal(p.sent().length, 0);
+});
+
+test('discard hides the old error, and a manager sees the section again once the load starts', async () => {
+  const p = setup();
+  await p.load();
+  p.tick(p.box('manager', 'revenue', 'money'), true);
+  p.script({ error: 'boom-failure' }, { ok: payload() });
+  p.click(p.els.metricVisibilitySaveBtn);
+  await tick();
+  await tick();
+  assert.equal(p.els.metricVisibilityError.hidden, false);
+  p.click(p.els.metricVisibilityDiscardBtn);
+  assert.equal(p.els.metricVisibilityError.hidden, true);
+
+  p.els.metricVisibilitySection.hidden = true;
+  await p.load();
+  assert.equal(p.els.metricVisibilitySection.hidden, false);
+});
