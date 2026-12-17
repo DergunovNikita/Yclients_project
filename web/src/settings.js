@@ -9,7 +9,7 @@ import {
   guardUnsavedPage,
   USER_ADMIN_ROLES,
 } from './auth.js';
-import { branchOrderChanged, moveBranch } from './branchOrder.js';
+import { createBranchOrderEditor } from './branchOrderEditor.js';
 import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { initAppPage, roleLabel, t } from './i18n.js';
@@ -59,7 +59,7 @@ function selectTab(name) {
   if (name === 'security') loadSessions();
   if (name === 'sources') loadCredentials();
   // Coming back to the tab keeps a reorder that is not saved yet.
-  if (name === 'branches' && !branchOrderChanged(branchOrderSaved, branchOrderWorking)) loadBranchOrder();
+  if (name === 'branches' && !branchOrderEditor.dirty) branchOrderEditor.load();
 }
 
 els.tabs.forEach((tab) => {
@@ -288,97 +288,18 @@ els.addCredForm.addEventListener('submit', async (event) => {
 });
 
 // «Порядок филиалов»: the owner reorders the tenant's branches; the server stores the position of each.
-let branchOrderSaved = [];
-let branchOrderWorking = [];
-
-const branchOrderUnsaved = () => branchOrderChanged(branchOrderSaved, branchOrderWorking);
-guardUnsavedPage(branchOrderUnsaved);
-
-function renderBranchOrder() {
-  const last = branchOrderWorking.length - 1;
-  els.branchOrderList.innerHTML = branchOrderWorking
-    .map(
-      (branch, index) =>
-        '<li class="branch-order-item">' +
-        `<span class="branch-order-item__title">${escapeHtml(branch.title)}</span>` +
-        '<span class="branch-order-item__buttons">' +
-        `<button type="button" class="btn btn--ghost btn--sm" data-bo-move="-1" data-bo-index="${index}"` +
-        ` aria-label="${escapeHtml(t('settings.branchOrderUp'))}"${index === 0 ? ' disabled' : ''}>↑</button>` +
-        `<button type="button" class="btn btn--ghost btn--sm" data-bo-move="1" data-bo-index="${index}"` +
-        ` aria-label="${escapeHtml(t('settings.branchOrderDown'))}"${index === last ? ' disabled' : ''}>↓</button>` +
-        '</span></li>',
-    )
-    .join('');
-  els.branchOrderSave.disabled = !branchOrderChanged(branchOrderSaved, branchOrderWorking);
-  els.branchOrderReset.disabled = !branchOrderSaved.some((branch) => branch.sort_order !== null);
-}
-
-function setBranchOrderTenantMissing(missing) {
-  els.branchOrderTenantHint.hidden = !missing;
-  els.branchOrderList.hidden = missing;
-  els.branchOrderSave.hidden = missing;
-  els.branchOrderReset.hidden = missing;
-}
-
-// Resolves to whether the list was read: the caller must not announce a success over a failed reload.
-async function loadBranchOrder() {
-  clearAlert(els.branchOrderError);
-  try {
-    const payload = await authFetch('/dashboard/branch-order');
-    branchOrderSaved = payload.data || [];
-    branchOrderWorking = [...branchOrderSaved];
-    setBranchOrderTenantMissing(false);
-    renderBranchOrder();
-    return true;
-  } catch (error) {
-    // 400 on read: a platform admin has no tenant selected; the server's detail is English.
-    if (error.status === 400 && currentUser?.role === 'platform_admin') {
-      branchOrderSaved = [];
-      branchOrderWorking = [];
-      setBranchOrderTenantMissing(true);
-      return false;
-    }
-    showError(els.branchOrderError, error.message);
-    return false;
-  }
-}
-
-async function saveBranchOrder(button, companyIds, successKey = 'settings.branchOrderSaved') {
-  clearAlert(els.branchOrderError);
-  clearAlert(els.branchOrderSuccess);
-  try {
-    // Only the request is busy: the reload below re-renders the buttons with their own disabled state.
-    await withBusyButton(button, () =>
-      authFetch('/dashboard/branch-order', {
-        method: 'PUT',
-        body: JSON.stringify({ company_ids: companyIds }),
-      }),
-    );
-    if (await loadBranchOrder()) {
-      els.branchOrderSuccess.textContent = t(successKey);
-      els.branchOrderSuccess.hidden = false;
-    }
-  } catch (error) {
-    // 400: the tenant's branches changed since this tab loaded; 403: the read-only demo owner. Both details are English.
-    if (error.status === 400) await loadBranchOrder();
-    const known = { 400: 'settings.branchOrderStale', 403: 'settings.branchOrderForbidden' }[error.status];
-    showError(els.branchOrderError, known ? t(known) : error.message);
-  }
-}
-
-els.branchOrderList.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-bo-move]');
-  if (!button) return;
-  branchOrderWorking = moveBranch(branchOrderWorking, Number(button.dataset.boIndex), Number(button.dataset.boMove));
-  renderBranchOrder();
+const branchOrderEditor = createBranchOrderEditor({
+  els: {
+    branchOrderList: els.branchOrderList,
+    branchOrderError: els.branchOrderError,
+    branchOrderSuccess: els.branchOrderSuccess,
+    branchOrderTenantHint: els.branchOrderTenantHint,
+    branchOrderSave: els.branchOrderSave,
+    branchOrderReset: els.branchOrderReset,
+  },
+  host: { authFetch, currentUser: () => currentUser },
 });
-
-els.branchOrderSave.addEventListener('click', () =>
-  saveBranchOrder(els.branchOrderSave, branchOrderWorking.map((branch) => branch.id)),
-);
-
-els.branchOrderReset.addEventListener('click', () =>
-  saveBranchOrder(els.branchOrderReset, [], 'settings.branchOrderResetDone'),
-);
+guardUnsavedPage(() => branchOrderEditor.dirty);
+branchOrderEditor.bind();
 
 if (requireAuthRedirect()) loadProfile();
