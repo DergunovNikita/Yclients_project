@@ -4,6 +4,8 @@
 // the page calls them (bare `history`, so the model replaces the global); `go()` is asynchronous and moves the URL,
 // then fires `popstate` with that entry's state, then `hashchange` when only the fragment changed; `navigateHash()` is
 // the user editing the fragment (a new entry with no state, then `hashchange`; `popstate` before it only when asked).
+// happy-dom queues a `hashchange` of its own, on a timer and with the URL it had then, whenever the URL changes (`setURL`);
+// a browser fires exactly one, in order, so those are swallowed and only the model's own reach the page.
 // What is NOT modelled: cross-document navigation, `beforeunload`, scroll restoration, the 50-entry cap.
 // Install it right after `createPage()` and before the page script is imported; `page.close()` restores the global.
 export function installHistoryModel(page, { state = null } = {}) {
@@ -20,6 +22,19 @@ export function installHistoryModel(page, { state = null } = {}) {
     return left.hash !== right.hash && left.pathname === right.pathname && left.search === right.search;
   };
 
+  let delivering = false;
+  const deliverHashChange = (event) => {
+    delivering = true;
+    try {
+      window.dispatchEvent(event);
+    } finally {
+      delivering = false;
+    }
+  };
+  window.addEventListener('hashchange', (event) => {
+    if (!delivering) event.stopImmediatePropagation();
+  });
+
   const traverse = (delta) => {
     const target = index + delta;
     if (target < 0 || target >= entries.length) return;
@@ -28,7 +43,7 @@ export function installHistoryModel(page, { state = null } = {}) {
     showUrl(entries[index].url);
     window.dispatchEvent(new window.PopStateEvent('popstate', { state: structuredClone(entries[index].state) }));
     if (sameDocumentExceptHash(oldUrl, entries[index].url)) {
-      window.dispatchEvent(new window.HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: entries[index].url }));
+      deliverHashChange(new window.HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: entries[index].url }));
     }
   };
 
@@ -59,7 +74,7 @@ export function installHistoryModel(page, { state = null } = {}) {
       showUrl(newUrl);
       later(() => {
         if (popstate) window.dispatchEvent(new window.PopStateEvent('popstate', { state: null }));
-        window.dispatchEvent(new window.HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: newUrl }));
+        deliverHashChange(new window.HashChangeEvent('hashchange', { oldURL: oldUrl, newURL: newUrl }));
       });
     },
     history: {
