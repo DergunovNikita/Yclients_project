@@ -344,6 +344,31 @@ test('a report link and a report opened from the catalog each push an entry, so 
   reportLink.remove();
 });
 
+test('after Back, a refused address-bar change puts back the URL of the entry the page is on, not the one it left', async () => {
+  await openPlanTab();
+  const services = count('GET /dashboard/services');
+  click(link('serviceManagement'));
+  await until(() => count('GET /dashboard/services') === services + 1, 'services to load');
+  await settled();
+  const plan = count('GET /dashboard/plan/settings');
+  model.history.go(-1);
+  await until(() => count('GET /dashboard/plan/settings') === plan + 1 && planCell(), 'plan settings to load after Back');
+  await settled();
+  makeDirty();
+  model.navigateHash('#overview', { popstate: true });
+  await answerDialog('stay');
+  await settled();
+  assert.equal(hashOf(model.current), '#plan-settings');
+  assert.deepEqual(activeViews(), ['plan-settings']);
+  assert.equal(floatingSaveShown(), true);
+
+  const bundle = count('GET /dashboard/bundle');
+  model.navigateHash('#overview', { popstate: true });
+  await answerDialog('leave');
+  await until(() => count('GET /dashboard/bundle') === bundle + 1, 'the overview to load');
+  await settled();
+});
+
 test('no handler threw and every request was one the test knew', () => {
   assert.deepEqual(page.unstubbed, []);
   assert.deepEqual(failures, []);
