@@ -39,6 +39,9 @@ import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } fro
 import { runViewLoad } from './viewLoad.js';
 
 import { escapeHtml } from './html.js';
+import { createDashboardHistory, dashboardPath } from './dashboardHistory.js';
+import { bindCardHints } from './cardHints.js';
+import { createTenantSelector } from './tenantSelector.js';
 import { createOverviewRenderer } from './overviewRenderer.js';
 import {
   branchToday,
@@ -104,7 +107,6 @@ import {
   editorIsDirty,
   editorIsSaving,
   editorSaveDockState,
-  historyNavigationDecision,
   shouldHandleSameTabNavigation,
 } from './unsavedChanges.js';
 
@@ -339,7 +341,6 @@ let activeView = 'overview';
 const jumpNav = mountJumpNav();
 let branchOptions = [];
 let reportsController = null;
-let selectedTenant = null;
 let retryCurrentView = null;
 // Reads the remembered Plan/fact mode here, where the page used to read it; the view is drawn and bound further down.
 const planFactView = createPlanFactView({
@@ -380,12 +381,6 @@ const viewLoaders = Object.fromEntries(Object.entries({
   yandexPayFacts: els.yandexPayView,
   yandexPayMonthly: els.yandexPayMonthlyView,
 }).map(([view, viewEl]) => [view, mountLoader(viewEl.querySelector(':scope > .view-loader'), { t })]));
-const HISTORY_POSITION_KEY = 'dashboardPosition';
-let historyPosition = 0;
-let currentHistoryUrl = window.location.href;
-let suppressedHistoryTraversal = null;
-let handlingHistoryNavigation = false;
-let historyCorrectionPromise = null;
 const showUnsavedChangesDialog = () => askUnsavedLeave(els.unsavedChangesDialog, {
   fallbackMessage: t('dash.unsavedChangesMessage'),
 });
@@ -471,47 +466,6 @@ function runDashboardNavigation(action) {
   return protectedChangesGuard.run(action);
 }
 
-function dashboardPath(view) {
-  const paths = {
-    overview: '/#overview',
-    plan: '/#plan-fact',
-    planSettings: '/#plan-settings',
-    serviceManagement: '/#services',
-    reviewFacts: '/#review-facts',
-    opzFacts: '/#opz-facts',
-    yandexPayFacts: '/#yandex-pay-daily',
-    yandexPayMonthly: '/#yandex-pay-monthly',
-    reports: '/reports',
-  };
-  return paths[view] || paths.overview;
-}
-
-function replaceDashboardHistory(state, url = window.location.href) {
-  history.replaceState({
-    ...(history.state || {}),
-    ...state,
-    [HISTORY_POSITION_KEY]: historyPosition,
-  }, '', url);
-  currentHistoryUrl = new URL(url, window.location.href).href;
-}
-
-function pushDashboardHistory(state, url) {
-  historyPosition += 1;
-  history.pushState({ ...state, [HISTORY_POSITION_KEY]: historyPosition }, '', url);
-  currentHistoryUrl = new URL(url, window.location.href).href;
-}
-
-function restoreHistoryPosition(delta) {
-  if (!delta) return Promise.resolve();
-  return new Promise((resolve) => {
-    suppressedHistoryTraversal = {
-      expectedPosition: historyPosition,
-      resolve,
-    };
-    history.go(delta);
-  });
-}
-
 // Whatever the editors hold that is not on the server yet: the session layer asks before it wipes the page for a dead
 // session, and the browser asks before the tab closes.
 guardUnsavedPage(() => anyEditorUnsaved(editorsByView));
@@ -528,6 +482,22 @@ window.addEventListener('portal:session-transition', () => {
 
 // Read on every call: the branch day moves under an open tab, and `today` picks the Yandex Pay editor.
 const accessCtx = () => ({ user: currentUser, hasApiKey: Boolean(apiKey), today: inputDateValue(branchToday()) });
+const tenantSelector = createTenantSelector({
+  els: { tenantSwitcher: els.tenantSwitcher, tenantSelect: els.tenantSelect, tenantMeta: els.tenantMeta },
+  host: { currentUser: () => currentUser, runNavigation: runDashboardNavigation, showError },
+});
+const dashboardHistory = createDashboardHistory({
+  host: {
+    runNavigation: runDashboardNavigation,
+    protectedSavePending,
+    hasProtectedDirtyChanges,
+    activeView: () => activeView,
+    accessCtx,
+    setActiveView,
+    ensureStaffForView,
+    loadCurrentView,
+  },
+});
 
 function setViewLinksHidden(view, hidden) {
   els.viewLinks
@@ -1100,67 +1070,6 @@ function accountDisplayName(user) {
   return user?.email?.split('@')[0] || '';
 }
 
-function tenantOptionLabel(tenant) {
-  const branchText = t('dash.branchesMeta', { count: tenant.branch_count || 0 });
-  return `${tenant.label || `Tenant ${tenant.id}`} · ${branchText}`;
-}
-
-async function setupPlatformTenantSelector() {
-  selectedTenant = null;
-  if (els.tenantSwitcher) {
-    els.tenantSwitcher.hidden = true;
-  }
-
-  if (currentUser?.role !== 'platform_admin') {
-    setSelectedPortalAccountId('');
-    return true;
-  }
-
-  const payload = await authFetch('/auth/portal-accounts');
-  const tenants = payload.data || [];
-  if (!els.tenantSwitcher || !els.tenantSelect) {
-    return tenants.length > 0;
-  }
-
-  els.tenantSwitcher.hidden = false;
-  els.tenantSelect.innerHTML = '';
-  tenants.forEach((tenant) => {
-    const option = document.createElement('option');
-    option.value = tenant.id;
-    option.textContent = tenantOptionLabel(tenant);
-    els.tenantSelect.appendChild(option);
-  });
-
-  if (!tenants.length) {
-    setSelectedPortalAccountId('');
-    els.tenantSelect.disabled = true;
-    if (els.tenantMeta) {
-      els.tenantMeta.textContent = t('dash.noBusinessNetworks');
-    }
-    showError(t('dash.noPlatformTenants'));
-    return false;
-  }
-
-  const storedTenantId = getSelectedPortalAccountId();
-  selectedTenant = tenants.find((tenant) => String(tenant.id) === storedTenantId)
-    || tenants.find((tenant) => Number(tenant.branch_count || 0) > 0)
-    || tenants[0];
-  setSelectedPortalAccountId(selectedTenant.id);
-  els.tenantSelect.disabled = false;
-  els.tenantSelect.value = String(selectedTenant.id);
-  if (els.tenantMeta) {
-    els.tenantMeta.textContent = selectedTenant.branch_count
-      ? t('dash.selectedNetworkData')
-      : t('dash.selectedNetworkNoBranches');
-  }
-
-  if (!selectedTenant.branch_count) {
-    showError(t('dash.selectedNetworkNoConnectedBranches'));
-    return false;
-  }
-  return true;
-}
-
 async function startSession() {
   clearError();
   if (!apiKey) {
@@ -1202,7 +1111,7 @@ async function startSession() {
     applyDashboardPermissions();
 
     try {
-      const canLoadTenantData = await setupPlatformTenantSelector();
+      const canLoadTenantData = await tenantSelector.setup();
       if (!canLoadTenantData) return;
     } catch (error) {
       showError(error.message);
@@ -1213,9 +1122,7 @@ async function startSession() {
     applyDashboardPermissions();
   }
   setActiveView(viewFromLocation(window.location, accessCtx()));
-  const existingPosition = Number(history.state?.[HISTORY_POSITION_KEY]);
-  historyPosition = Number.isFinite(existingPosition) ? existingPosition : 0;
-  replaceDashboardHistory({ view: activeView });
+  dashboardHistory.initPosition();
   // Safe to run concurrently because loadStaff() reads the branch selection SYNCHRONOUSLY,
   // before its first await, so the value it sends is deterministically empty regardless of
   // which request resolves first. That synchronous read is the load-bearing part, not the
@@ -1241,8 +1148,8 @@ async function init() {
   reportsController = initReports({
     clearError,
     showError,
-    pushHistory: pushDashboardHistory,
-    replaceHistory: replaceDashboardHistory,
+    pushHistory: dashboardHistory.pushDashboardHistory,
+    replaceHistory: dashboardHistory.replaceDashboardHistory,
     currentUser: () => currentUser,
   });
   mountLanguageSwitcher(document.getElementById('lang-switcher'), {
@@ -1261,14 +1168,7 @@ async function init() {
 }
 
 filterEls.overview.load.addEventListener('click', () => loadDashboard());
-els.tenantSelect?.addEventListener('change', async () => {
-  const requestedTenantId = els.tenantSelect.value;
-  const changed = await runDashboardNavigation(async () => {
-    setSelectedPortalAccountId(requestedTenantId);
-    window.location.reload();
-  });
-  if (!changed) els.tenantSelect.value = String(selectedTenant?.id || '');
-});
+tenantSelector.bind();
 [filterEls.overview.start, filterEls.overview.end].forEach((input) => {
   input.addEventListener('change', () => {
     clearOverviewPeriodChoice();
@@ -1444,40 +1344,7 @@ els.floatingEditorSaveButton.addEventListener('click', () => editorsByView[activ
 planSettingsEditor.bind();
 servicesEditors.bind();
 
-function closeCardHints(except = null) {
-  document.querySelectorAll('[data-card-hint].is-open').forEach((button) => {
-    if (button === except) return;
-    button.classList.remove('is-open');
-  });
-}
-
-// Hover and focus are handled in CSS; this only covers touch, where neither fires.
-document.addEventListener('click', (event) => {
-  const hint = event.target.closest('[data-card-hint]');
-  closeCardHints(hint);
-  if (!hint) return;
-  hint.classList.toggle('is-open');
-});
-
-// Escape must dismiss a tooltip opened by hover too, and CSS :hover cannot be cleared
-// from script — so suppress the whole layer until the user moves on. Any pointer move,
-// keystroke or focus change lifts it: leaving it to the pointer alone would lock a
-// keyboard-only user out of every hint for the rest of the session.
-function releaseCardHints() {
-  document.body.classList.remove('hints-dismissed');
-}
-
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') {
-    releaseCardHints();
-    return;
-  }
-  closeCardHints();
-  if (document.body.classList.contains('hints-dismissed')) return;
-  document.body.classList.add('hints-dismissed');
-  document.addEventListener('pointermove', releaseCardHints, { once: true });
-  document.addEventListener('focusin', releaseCardHints, { once: true });
-});
+bindCardHints();
 
 document.addEventListener('click', async (event) => {
   const link = event.target.closest('[data-report-link]');
@@ -1486,7 +1353,7 @@ document.addEventListener('click', async (event) => {
   if (!href || !href.startsWith('/reports')) return;
   event.preventDefault();
   await runDashboardNavigation(async () => {
-    pushDashboardHistory({ view: 'reports' }, href);
+    dashboardHistory.pushDashboardHistory({ view: 'reports' }, href);
     setActiveView('reports');
     await ensureStaffForView('reports');
     await loadCurrentView();
@@ -1502,7 +1369,7 @@ els.viewLinks.forEach((link) => {
     event.preventDefault();
     if (!canAccessView(view, accessCtx())) {
       await runDashboardNavigation(async () => {
-        replaceDashboardHistory({ view: 'overview' }, dashboardPath('overview'));
+        dashboardHistory.replaceDashboardHistory({ view: 'overview' }, dashboardPath('overview'));
         setActiveView('overview');
         await ensureStaffForView('overview');
         await loadCurrentView();
@@ -1510,7 +1377,7 @@ els.viewLinks.forEach((link) => {
       return;
     }
     await runDashboardNavigation(async () => {
-      pushDashboardHistory({ view }, dashboardPath(view));
+      dashboardHistory.pushDashboardHistory({ view }, dashboardPath(view));
       setActiveView(view);
       await ensureStaffForView(view);
       await loadCurrentView();
@@ -1528,116 +1395,5 @@ els.profileSettingsLink?.addEventListener('click', async (event) => {
   });
 });
 
-function navigationNeedsGuard() {
-  return protectedSavePending()
-    || hasProtectedDirtyChanges();
-}
-
-window.addEventListener('popstate', async (event) => {
-  const targetPosition = Number(event.state?.[HISTORY_POSITION_KEY]);
-  const needsGuard = navigationNeedsGuard();
-  const decision = historyNavigationDecision({
-    targetPosition,
-    currentPosition: historyPosition,
-    restorationPosition: suppressedHistoryTraversal?.expectedPosition ?? null,
-    handlingNavigation: handlingHistoryNavigation,
-    needsGuard,
-  });
-
-  if (decision.type === 'completeRestoration') {
-    historyPosition = decision.position;
-    const { resolve } = suppressedHistoryTraversal;
-    suppressedHistoryTraversal = null;
-    resolve();
-    return;
-  }
-
-  if (decision.type === 'restore') {
-    if (!decision.delta) return;
-    if (suppressedHistoryTraversal) {
-      history.go(decision.delta);
-      return;
-    }
-    const correction = restoreHistoryPosition(decision.delta);
-    historyCorrectionPromise = correction;
-    try {
-      await correction;
-    } finally {
-      if (historyCorrectionPromise === correction) historyCorrectionPromise = null;
-    }
-    return;
-  }
-
-  if (decision.type === 'guard') {
-    handlingHistoryNavigation = true;
-    try {
-      await restoreHistoryPosition(decision.delta);
-      await runDashboardNavigation(async () => {
-        if (historyCorrectionPromise) await historyCorrectionPromise;
-        history.go(-decision.delta);
-      });
-    } finally {
-      handlingHistoryNavigation = false;
-    }
-    return;
-  }
-
-  if (decision.type === 'guardUnknown') {
-    const targetUrl = window.location.href;
-    const nextView = viewFromLocation(window.location, accessCtx());
-    replaceDashboardHistory({ view: activeView }, currentHistoryUrl);
-    handlingHistoryNavigation = true;
-    try {
-      await runDashboardNavigation(async () => {
-        pushDashboardHistory({ view: nextView }, targetUrl);
-        setActiveView(nextView);
-        await ensureStaffForView(nextView);
-        await loadCurrentView();
-      });
-    } finally {
-      handlingHistoryNavigation = false;
-    }
-    return;
-  }
-
-  if (decision.position !== null) historyPosition = decision.position;
-  currentHistoryUrl = window.location.href;
-  const nextView = viewFromLocation(window.location, accessCtx());
-  if (nextView === activeView && nextView !== 'reports') return;
-  setActiveView(nextView);
-  await ensureStaffForView(nextView);
-  await loadCurrentView();
-});
-window.addEventListener('hashchange', async (event) => {
-  const taggedPosition = Number(history.state?.[HISTORY_POSITION_KEY]);
-  if (Number.isFinite(taggedPosition)) return;
-
-  const nextView = viewFromLocation(window.location, accessCtx());
-  const targetPosition = historyPosition + 1;
-  history.replaceState({
-    ...(history.state || {}),
-    view: nextView,
-    [HISTORY_POSITION_KEY]: targetPosition,
-  }, '', event.newURL);
-
-  const needsGuard = navigationNeedsGuard();
-  if (!needsGuard) {
-    historyPosition = targetPosition;
-    currentHistoryUrl = event.newURL;
-    setActiveView(nextView);
-    await ensureStaffForView(nextView);
-    await loadCurrentView();
-    return;
-  }
-
-  handlingHistoryNavigation = true;
-  try {
-    await restoreHistoryPosition(-1);
-    await runDashboardNavigation(async () => {
-      history.go(1);
-    });
-  } finally {
-    handlingHistoryNavigation = false;
-  }
-});
+dashboardHistory.bind();
 init();
