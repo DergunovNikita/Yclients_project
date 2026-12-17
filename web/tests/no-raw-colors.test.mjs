@@ -85,7 +85,7 @@ test('pages and stylesheets use theme tokens, not colour literals', () => {
   assert.deepEqual(offences, []);
 });
 
-const CHART_SOURCES = ['src/main.js', 'src/overviewRenderer.js', 'src/chartKit.js', 'src/reports/charts.js', 'src/reports/chartSpec.js', 'src/chartTheme.js'];
+const CHART_SOURCES = ['src/main.js', 'src/overviewRenderer.js', 'src/chartKit.js', 'src/planFactView.js', 'src/reports/charts.js', 'src/reports/chartSpec.js', 'src/chartTheme.js'];
 const COLOR_LITERAL = /(['"])(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\([^'"]*\))\1/i;
 
 test('chart sources take colours from the theme, not from string literals', () => {

@@ -14,13 +14,9 @@ import {
 // Side-effect only: registers the global responsive tick/legend plugin shared with the
 // report viewer's charts.js — see chartResponsive.js for how/why it applies before layout.
 import './chartResponsive.js';
-import { setChartEmptyState } from './chartEmpty.js';
-import { chartColor } from './chartTheme.js';
 import { createChartKit } from './chartKit.js';
-import { chartEmptyState } from './reports/chartSpec.js';
 import { enhanceSelect, setSelectExclusive } from './customSelect.js';
 import { mountJumpNav } from './jumpNav.js';
-import { planBoard } from './planBoard.js';
 import {
   acquireStartupSession,
   authFetch,
@@ -43,26 +39,7 @@ import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } fro
 import { runViewLoad } from './viewLoad.js';
 
 import { escapeHtml } from './html.js';
-import {
-  PLAN_SCOPE_ORDER,
-  planScopeLabel,
-  renderMergedStaffSection,
-  renderPlanBoardSection,
-  renderPlanDiagnostics,
-  renderPlanSection,
-  renderPlanTable,
-  renderSelectedStaffPlanTable,
-  renderStaffWithoutRowsNote,
-} from './planFactHtml.js';
-import { alignedColumnWidths, unionColumnKeys } from './planTableColumns.js';
-import { formatMetricValue } from './overviewCards.js';
 import { createOverviewRenderer } from './overviewRenderer.js';
-import {
-  filterPlanFactForDisplay,
-  hideMoneyPlanMetrics,
-  normalizeHiddenPlanMetricCodes,
-  setPlanMetricHidden,
-} from './planMetricVisibility.js';
 import {
   branchToday,
   defaultReportDates,
@@ -84,13 +61,6 @@ import './periodStep.css';
 import { insideMonthPicker, mountMonthPicker } from './monthPicker.js';
 import './monthPicker.css';
 import { branchesForPeriod } from './reportingWindow.js';
-// Shared with Reports: a financials_hidden field (e.g. revenue.service_revenue for the manager
-// default, see docs/roles-and-access.md) renders as "—" instead of a misleading "0 ₽", and formatDate pins a
-// date-only string to local midnight so it does not render a day early west of UTC.
-import {
-  formatDate,
-  formatNumber,
-} from './reports/format.js';
 import { entersManualFactsForSelf } from './manualFactAccess.js';
 import { canViewBranchPayments } from './branchPaymentsAccess.js';
 import { canEnterYandexPay, entersYandexPayForSelf } from './yandexPayAccess.js';
@@ -107,13 +77,12 @@ import {
   YANDEX_PAY_VIEWS,
 } from './viewAccess.js';
 import { createManualEditors } from './manualEditors.js';
+import { createPlanFactView } from './planFactView.js';
 import { createPlanSettingsEditor } from './planSettingsEditor.js';
 import { createServicesEditors } from './servicesEditors.js';
 import './editorDrafts.css';
 import './loader.css';
 import './tableSnapshot.css';
-import { keepFactRows } from './planSnapshot.js';
-import { openTableSnapshot } from './tableSnapshot.js';
 import { mountLoader, stopLoaderWithRequest } from './loader.js';
 import { bindDraftFlush, createDraftController } from './editorDrafts.js';
 import { formatBranchDateTime } from './timestamps.js';
@@ -366,30 +335,19 @@ const serviceFilterDropdowns = [
 const chartKit = createChartKit();
 const { charts, chartRedraws, dropChartInstance, destroyChart } = chartKit;
 
-// Plan/fact metrics live on different scales (money vs counts vs %), so each
-// scale gets its own chart to stay readable.
-const PLAN_SCALE_GROUPS = [
-  // Money metrics differ in magnitude between themselves (revenue vs avg check),
-  // so each gets its own chart, laid out in a single row.
-  { format: 'money', labelKey: 'dash.scaleMoney', color: 'chart-1', perMetric: true },
-  { format: 'number', labelKey: 'dash.scaleCount', color: 'chart-2' },
-  { format: 'percent', labelKey: 'dash.scalePercent', color: 'chart-3' },
-];
-
 let activeView = 'overview';
 const jumpNav = mountJumpNav();
 let branchOptions = [];
 let reportsController = null;
 let selectedTenant = null;
 let retryCurrentView = null;
-let currentPlanFactPayload = null;
-// Scope line of the rendered plan/fact view; the fact-only snapshot captions itself with it.
-let planScopeText = '';
-let hiddenPlanMetricCodes = new Set();
-// "table" (plan/fact rows) or "board" (plan values only, one column per person); remembered per viewer.
-const PLAN_VIEW_KEY = 'portal-plan-fact-view/v1';
-const PLAN_VIEW_MODES = ['table', 'board'];
-let planViewMode = readPlanViewMode();
+// Reads the remembered Plan/fact mode here, where the page used to read it; the view is drawn and bound further down.
+const planFactView = createPlanFactView({
+  els,
+  filterEls,
+  host: { fetchJson, filterParams, setFilterLoading, viewLoadHost: () => viewLoadHost },
+  chartKit,
+});
 // The own staff rows of a personal account holding administrator rows in several branches, once startSession found it: its branch
 // and employee selects on the Overview and Plan/fact then hold one choice (applyPersonalBranchDefault). Null for everyone else.
 let multiBranchAdministratorRows = null;
@@ -564,10 +522,7 @@ window.addEventListener('portal:session-transition', () => {
   servicesEditors.abortRequests();
   Object.values(viewLoaders).forEach((loader) => loader.stop());
   reportsController?.clear();
-  currentPlanFactPayload = null;
-  hiddenPlanMetricCodes = new Set();
-  setPlanColumnPickerOpen(false);
-  renderPlanColumnPicker();
+  planFactView.resetForSession();
   cancelPeriodReloads();
 });
 
@@ -819,497 +774,6 @@ const overviewRenderer = createOverviewRenderer({
   chartKit,
 });
 chartKit.bind();
-
-function planMetricOptions() {
-  return currentPlanFactPayload?.metrics || [];
-}
-
-function setPlanColumnPickerOpen(open, { restoreFocus = false } = {}) {
-  if (!els.planColumnMenu || !els.planColumnToggle) return;
-  const nextOpen = Boolean(open && !els.planColumnToggle.disabled);
-  els.planColumnMenu.hidden = !nextOpen;
-  els.planColumnToggle.setAttribute('aria-expanded', String(nextOpen));
-  if (!nextOpen && restoreFocus) els.planColumnToggle.focus();
-}
-
-function updatePlanColumnPickerState() {
-  const metrics = planMetricOptions();
-  hiddenPlanMetricCodes = normalizeHiddenPlanMetricCodes(metrics, hiddenPlanMetricCodes);
-  const hiddenCount = hiddenPlanMetricCodes.size;
-  const visibleCount = metrics.length - hiddenCount;
-
-  els.planColumnToggle.disabled = metrics.length === 0;
-  // The same hidden set is a set of columns in the table and of rows on the plan board.
-  const boardMode = planViewMode === 'board';
-  els.planColumnLabel.textContent = t(boardMode ? 'dash.rows' : 'dash.columns');
-  els.planColumnToggle.setAttribute(
-    'aria-label',
-    t(boardMode ? 'dash.rowsButtonAria' : 'dash.columnsButtonAria', { count: hiddenCount }),
-  );
-  els.planColumnCount.textContent = t('dash.columnsHiddenCount', { count: hiddenCount });
-  els.planColumnCount.hidden = hiddenCount === 0;
-
-  els.planColumnList.querySelectorAll('[data-plan-metric-code]').forEach((input) => {
-    const hidden = hiddenPlanMetricCodes.has(input.dataset.planMetricCode);
-    input.checked = !hidden;
-    input.disabled = !hidden && visibleCount <= 1;
-  });
-
-  const hideMoneyResult = hideMoneyPlanMetrics(metrics, hiddenPlanMetricCodes);
-  els.planColumnsHideMoney.disabled = hideMoneyResult.size === hiddenPlanMetricCodes.size
-    && [...hideMoneyResult].every((code) => hiddenPlanMetricCodes.has(code));
-  els.planColumnsShowAll.disabled = hiddenCount === 0;
-  if (!metrics.length) setPlanColumnPickerOpen(false);
-}
-
-function renderPlanColumnPicker() {
-  const metrics = planMetricOptions();
-  hiddenPlanMetricCodes = normalizeHiddenPlanMetricCodes(metrics, hiddenPlanMetricCodes);
-  els.planColumnList.innerHTML = metrics
-    .map((metric) => `
-      <label class="plan-column-option">
-        <input
-          type="checkbox"
-          data-plan-metric-code="${escapeHtml(metric.code)}"
-          ${hiddenPlanMetricCodes.has(metric.code) ? '' : 'checked'}
-        />
-        <span>${escapeHtml(metric.label)}</span>
-      </label>
-    `)
-    .join('');
-  updatePlanColumnPickerState();
-}
-
-function renderCurrentPlanFact() {
-  renderPlanFact(filterPlanFactForDisplay(currentPlanFactPayload, hiddenPlanMetricCodes));
-}
-
-function applyPlanMetricVisibility(nextHiddenCodes) {
-  hiddenPlanMetricCodes = nextHiddenCodes;
-  renderCurrentPlanFact();
-  updatePlanColumnPickerState();
-}
-
-function chartValue(value) {
-  return Number(value || 0);
-}
-
-function buildStaffPlanChart(canvas, metrics, factToken) {
-  const format = metrics[0]?.format || 'number';
-  const labels = metrics.map((metric) => metric.label);
-  const planData = metrics.map((metric) => chartValue(metric.plan));
-  const factData = metrics.map((metric) => chartValue(metric.fact));
-  const emptyState = chartEmptyState(labels, [{ data: planData }, { data: factData }]);
-  setChartEmptyState(canvas, emptyState);
-  if (emptyState) return null;
-  return new Chart(canvas, {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: t('dash.plan'),
-          data: planData,
-          backgroundColor: chartColor('chart-plan'),
-          borderRadius: 4,
-        },
-        {
-          label: t('dash.fact'),
-          data: factData,
-          backgroundColor: chartColor(factToken),
-          borderRadius: 4,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, ticks: { callback: (value) => formatMetricValue(value, format) } } },
-      plugins: {
-        tooltip: {
-          callbacks: { label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, format)}` },
-        },
-      },
-    },
-  });
-}
-
-function buildGoodsKpiChart(canvas, goodsKpis) {
-  const labels = goodsKpis.map((metric) => metric.label);
-  const planData = goodsKpis.map((metric) => chartValue(metric.plan));
-  const factData = goodsKpis.map((metric) => chartValue(metric.fact));
-  const emptyState = chartEmptyState(labels, [{ data: planData }, { data: factData }]);
-  setChartEmptyState(canvas, emptyState);
-  if (emptyState) return null;
-  return new Chart(canvas, {
-    type: 'bar',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: t('dash.plan'),
-          data: planData,
-          backgroundColor: chartColor('chart-plan'),
-          borderRadius: 4,
-        },
-        {
-          label: t('dash.fact'),
-          data: factData,
-          backgroundColor: chartColor('chart-3'),
-          borderRadius: 4,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true } },
-      plugins: {
-        tooltip: {
-          callbacks: {
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, goodsKpis[ctx.dataIndex]?.format)}`,
-            afterBody: (items) => {
-              const item = goodsKpis[items[0]?.dataIndex];
-              return item ? [t('dash.completionTooltip', { value: formatMetricValue(item.completion_pct, 'percent') })] : [];
-            },
-          },
-        },
-      },
-    },
-  });
-}
-
-// Draws the plan/fact charts into the canvases renderPlanInsights has already put on the page.
-function drawPlanCharts(staffPlanScaleGroups, goodsKpis) {
-  charts.staffPlanGroups.forEach((chart) => chart.destroy());
-  charts.staffPlanGroups = [];
-  dropChartInstance('goodsKpi');
-
-  staffPlanScaleGroups.forEach((group) => {
-    const canvas = document.getElementById(group.canvasId);
-    if (!canvas) return;
-    const chart = buildStaffPlanChart(canvas, group.metrics, group.color);
-    if (chart) charts.staffPlanGroups.push(chart);
-  });
-
-  const goodsCanvas = document.getElementById('goods-kpi-chart');
-  if (goodsCanvas && goodsKpis.length) charts.goodsKpi = buildGoodsKpiChart(goodsCanvas, goodsKpis);
-}
-
-function renderPlanInsights(planFact) {
-  charts.staffPlanGroups.forEach((chart) => chart.destroy());
-  charts.staffPlanGroups = [];
-  destroyChart('goodsKpi');
-  chartRedraws.delete('planCharts');
-  if (!els.planInsights) return;
-
-  // The goods KPI is a branch figure: next to the rows of one level or of chosen people it would describe other people.
-  const goodsKpis = planFact?.level_filter || planFact?.staff_filter ? [] : planFact?.goods_kpi_execution || [];
-  const selectedStaffPlan = planFact?.selected_staff_plan;
-  const panels = [];
-
-  const hasSelectedStaffCharts = Boolean(selectedStaffPlan?.metrics?.length);
-  const staffPlanScaleGroups = [];
-  if (hasSelectedStaffCharts) {
-    const visibleMetrics = selectedStaffPlan.metrics.filter(
-      (metric) => (metric.plan !== null && metric.plan !== undefined) || chartValue(metric.fact) !== 0,
-    );
-    const title = t('dash.planVsFactTitle', { name: selectedStaffPlan.title || t('dash.staffFallbackLower') });
-    const meta = escapeHtml(selectedStaffPlan.category_label || '');
-    PLAN_SCOPE_ORDER.forEach((scope) => {
-      const scopeMetrics = visibleMetrics.filter(
-        (metric) => (metric.calculation_scope || 'personal') === scope,
-      );
-      PLAN_SCALE_GROUPS.forEach((scale) => {
-        const groupMetrics = scopeMetrics.filter(
-          (metric) => (metric.format || 'number') === scale.format,
-        );
-        if (!groupMetrics.length) return;
-        const heading = escapeHtml(`${title} · ${planScopeLabel(scope)} · ${t(scale.labelKey)}`);
-        if (scale.perMetric) {
-          const cells = groupMetrics
-            .map((metric, index) => {
-              const canvasId = `selected-staff-plan-${scope}-${scale.format}-${index}`;
-              staffPlanScaleGroups.push({ canvasId, metrics: [metric], color: scale.color });
-              return `<div class="chart-box short"><canvas id="${canvasId}"></canvas></div>`;
-            })
-            .join('');
-          panels.push(`
-            <div class="panel wide">
-              <div class="panel-title"><h2>${heading}</h2><span class="meta">${meta}</span></div>
-              <div class="plan-scale-row">${cells}</div>
-            </div>
-          `);
-        } else {
-          const canvasId = `selected-staff-plan-${scope}-${scale.format}`;
-          staffPlanScaleGroups.push({ canvasId, metrics: groupMetrics, color: scale.color });
-          panels.push(`
-            <div class="panel wide">
-              <div class="panel-title"><h2>${heading}</h2><span class="meta">${meta}</span></div>
-              <div class="chart-box short"><canvas id="${canvasId}"></canvas></div>
-            </div>
-          `);
-        }
-      });
-    });
-  }
-
-  // The goods KPI chart repeats the count chart's KPI-group metrics,
-  // so only show it in the network/branch view, never for a selected employee.
-  if (goodsKpis.length && !selectedStaffPlan) {
-    panels.push(`
-      <div class="panel wide">
-        <div class="panel-title">
-          <h2>${t('dash.goodsKpiCompletion')}</h2>
-          <span class="meta">${goodsKpis.length} KPI</span>
-        </div>
-        <div class="chart-box short"><canvas id="goods-kpi-chart"></canvas></div>
-      </div>
-    `);
-  }
-
-  els.planInsights.innerHTML = panels.join('');
-
-  chartRedraws.set('planCharts', () => drawPlanCharts(staffPlanScaleGroups, goodsKpis));
-  drawPlanCharts(staffPlanScaleGroups, goodsKpis);
-}
-
-// The 1st sticky column's width varies by locale/content (e.g. Italian "Dimensione" won't
-// break), so the 2nd column's `left` reads a CSS variable that this keeps in sync with it
-// instead of a hardcoded offset. Both the observer and the initial measurement below share
-// stickyColumnWidth() — getBoundingClientRect(), the border-box size `left` has to match
-// under this page's `box-sizing: border-box` — never a ResizeObserver entry's own
-// contentRect, which excludes padding and undershoots by exactly that much.
-//
-// A ResizeObserver, not a plain window resize listener: renderPlanFact can run while the
-// Plan/actual view is still `display: none` (branch cell measures 0 then), and only the
-// observer fires again once the view is shown and the cell gets its real layout box.
-function stickyColumnWidth(cell) {
-  return cell.getBoundingClientRect().width;
-}
-
-const planTableStickyObserver = new ResizeObserver((entries) => {
-  entries.forEach((entry) => {
-    const width = stickyColumnWidth(entry.target);
-    if (!width) return;
-    entry.target.closest('.plan-table')?.style.setProperty('--plan-col1-width', `${width}px`);
-  });
-});
-
-// A table that fits is not a scroll container, so its sticky header follows the page; one that does not fit
-// scrolls inside a height-limited box instead (see .table-scroll--sticky-head in dashboard.css).
-// The width is compared with the box's inner width *including* the room a vertical scrollbar would take: the
-// table is as wide as max(min-content, room), so the answer is the same whether or not the box scrolls right now.
-// `scroll.scrollWidth <= scroll.clientWidth` would not be: a table between the two widths would stay in whichever
-// state it was in (not fitting with a scrollbar, fitting without one) until the next resize.
-function syncPlanTableFit(scroll) {
-  const table = scroll.querySelector('.plan-table');
-  if (!table) return;
-  const style = getComputedStyle(scroll);
-  const inner = scroll.offsetWidth - (parseFloat(style.borderLeftWidth) || 0) - (parseFloat(style.borderRightWidth) || 0);
-  scroll.classList.toggle('table-scroll--fits', table.offsetWidth <= inner + 1);
-  // The sticky header's real height: a jump to a sub-header row must land below it (see dashboard.css).
-  const head = table.querySelector('thead');
-  if (head) scroll.style.setProperty('--plan-head-height', `${head.offsetHeight}px`);
-}
-
-function columnKey(cell, index) {
-  return cell.dataset.metric || `col${index}`;
-}
-
-// The branch table and the staff table below it carry the same metric columns; left to auto layout, each spreads
-// its spare room by its own content and the columns drift apart. Measured at min-content (what the cells need),
-// then laid out fixed with one width per column key (see planTableColumns.js). The board's tables are people
-// columns, not metrics, and stay on auto layout. Re-run on every resize: the spare room depends on the box width.
-function alignPlanTableColumns(root) {
-  const tables = [...root.querySelectorAll('.plan-table:not(.plan-board)')];
-  if (tables.length < 2) return;
-  tables.forEach((table) => {
-    table.querySelector(':scope > colgroup')?.remove();
-    table.style.tableLayout = '';
-    table.style.width = 'min-content';
-  });
-  const minWidths = new Map();
-  const keysByTable = tables.map((table) => [...(table.tHead?.rows[0]?.cells || [])].map((cell, index) => {
-    const key = columnKey(cell, index);
-    minWidths.set(key, Math.max(minWidths.get(key) || 0, Math.ceil(cell.getBoundingClientRect().width)));
-    return key;
-  }));
-  const allKeys = unionColumnKeys(keysByTable);
-  tables.forEach((table, index) => {
-    const scroll = table.closest('.table-scroll');
-    const inner = scroll ? scroll.clientWidth : 0;
-    // Hidden view (nothing measured yet): back to auto layout; the fit observer runs this again once it is shown.
-    if (!inner || ![...minWidths.values()].some(Boolean)) {
-      table.style.width = '';
-      return;
-    }
-    const widths = alignedColumnWidths(keysByTable[index], allKeys, minWidths, inner);
-    const colgroup = document.createElement('colgroup');
-    widths.forEach((width) => {
-      const col = document.createElement('col');
-      col.style.width = `${width}px`;
-      colgroup.append(col);
-    });
-    table.prepend(colgroup);
-    table.style.tableLayout = 'fixed';
-    table.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`;
-  });
-}
-
-const planTableFitObserver = new ResizeObserver((entries) => {
-  alignPlanTableColumns(els.planFactTable);
-  entries.forEach((entry) => syncPlanTableFit(entry.target.closest('.table-scroll') || entry.target));
-});
-
-function syncPlanTableStickyOffsets() {
-  // Disconnect first: each render replaces the table markup wholesale, so the previous
-  // .branch-cell elements are already detached and would otherwise pile up as dead
-  // observations for as long as the page stays open.
-  planTableStickyObserver.disconnect();
-  planTableFitObserver.disconnect();
-  alignPlanTableColumns(els.planFactTable);
-  document.querySelectorAll('.plan-table').forEach((table) => {
-    const scroll = table.closest('.table-scroll');
-    if (scroll) {
-      scroll.classList.add('table-scroll--sticky-head');
-      syncPlanTableFit(scroll);
-      planTableFitObserver.observe(scroll);
-      planTableFitObserver.observe(table);
-    }
-    const branchCell = table.querySelector('.branch-cell');
-    if (!branchCell) return;
-    // box: 'border-box' — the default (content-box) would miss a future CSS edit that
-    // changes only padding at the 560px breakpoint without also changing `width`; today's
-    // rule changes both, but observing the box we actually measure above is what makes
-    // that true by construction instead of by coincidence.
-    planTableStickyObserver.observe(branchCell, { box: 'border-box' });
-    const width = stickyColumnWidth(branchCell);
-    if (width) table.style.setProperty('--plan-col1-width', `${width}px`);
-  });
-}
-
-function readPlanViewMode() {
-  try {
-    const stored = localStorage.getItem(PLAN_VIEW_KEY);
-    return PLAN_VIEW_MODES.includes(stored) ? stored : 'table';
-  } catch {
-    return 'table';
-  }
-}
-
-function syncPlanViewButtons() {
-  els.planViewButtons.forEach((button) => {
-    button.setAttribute('aria-pressed', String(button.dataset.planView === planViewMode));
-  });
-  // The board shows plans only: no "План / факт" heading over it (the pressed "Планы" button names the view).
-  els.planFactTitle.hidden = planViewMode === 'board';
-}
-
-function setPlanViewMode(mode) {
-  if (!PLAN_VIEW_MODES.includes(mode) || mode === planViewMode) return;
-  planViewMode = mode;
-  try {
-    localStorage.setItem(PLAN_VIEW_KEY, mode);
-  } catch {
-    // The choice just is not remembered.
-  }
-  syncPlanViewButtons();
-  updatePlanColumnPickerState();
-  if (currentPlanFactPayload) renderCurrentPlanFact();
-}
-
-function renderPlanBoard(planFact) {
-  const { sections } = planBoard(planFact);
-  if (!sections.length) return `<div class="empty">${t('dash.noPlanForPeriod')}</div>`;
-  const isBranchView = planFact.view_scope === 'staff';
-  return sections.map((boardSection) => renderPlanBoardSection(boardSection, isBranchView)).join('');
-}
-
-// Nothing to take a picture of until a table is on screen (empty period, nothing rendered yet).
-function syncPlanSnapshotButton() {
-  els.planSnapshot.hidden = !els.planFactTable.querySelector('table');
-}
-
-function openPlanSnapshot() {
-  // The heading is hidden over the board (the pressed "Планы" button names the view), but the picture has no buttons.
-  const heading = els.planFactTitle.textContent.trim();
-  const board = planViewMode === 'board';
-  // The table's picture is the fact alone, for the period on screen; the board stays as it is.
-  const period = currentPlanFactPayload?.period;
-  const factPeriod = period?.start && period?.end
-    ? (period.start === period.end ? formatDate(period.start) : `${formatDate(period.start)} – ${formatDate(period.end)}`)
-    : '';
-  const title = board ? `${heading} · ${t('dash.planViewBoard')}` : t('dash.fact');
-  const meta = board ? els.planMeta.textContent.trim() : [planScopeText, factPeriod].filter(Boolean).join(' · ');
-  openTableSnapshot({
-    nodes: [els.planFactTable],
-    title,
-    meta,
-    fileParts: [title, meta],
-    trigger: els.planSnapshot,
-    prepare: board ? undefined : keepFactRows,
-  });
-}
-
-function renderPlanFact(planFact) {
-  const groups = planFact?.groups || [];
-  const metrics = planFact?.metrics || [];
-  // The board is plan-only: the fact-based diagnostics belong to the table.
-  const diagnosticsHtml = planViewMode === 'board' ? '' : renderPlanDiagnostics(planFact?.diagnostics || []);
-  const withoutRowsHtml = renderStaffWithoutRowsNote(planFact?.staff_without_rows);
-  if (!groups.length && !planFact?.parent_group) {
-    renderPlanInsights(null);
-    els.planFactTable.innerHTML = `${diagnosticsHtml}<div class="empty">${t('dash.noPlanForPeriod')}</div>${withoutRowsHtml}`;
-    els.planMeta.textContent = '';
-    syncPlanSnapshotButton();
-    return;
-  }
-  // The charts compare plan with fact; the board is plan-only.
-  renderPlanInsights(planViewMode === 'board' ? null : planFact);
-
-  const metricSets = planFact?.metric_sets || {};
-  if (planViewMode === 'board') {
-    els.planFactTable.innerHTML = renderPlanBoard(planFact) + withoutRowsHtml;
-  } else if (planFact?.view_scope === 'staff') {
-    const sections = [];
-    if (planFact.selected_staff_plan) {
-      sections.push(renderSelectedStaffPlanTable(planFact.selected_staff_plan));
-    } else {
-      if (planFact.parent_group) {
-        const branchTitle = planFact.branch?.title || planFact.parent_group.title || t('dash.branch');
-        sections.push(renderPlanSection(
-          branchTitle,
-          [planFact.parent_group],
-          metricSets.branch || metrics,
-          ['plan-branch', 'dash.jumpBranch'],
-        ));
-      }
-      sections.push(renderMergedStaffSection(groups, metricSets, metrics));
-    }
-
-    els.planFactTable.innerHTML = diagnosticsHtml + (
-      sections.join('') || `<div class="empty">${t('dash.noStaffForBranch')}</div>`
-    ) + withoutRowsHtml;
-  } else {
-    els.planFactTable.innerHTML = diagnosticsHtml + renderPlanTable(groups, metrics);
-  }
-
-  const planPeriod = planFact?.plan_period;
-  const planPeriodText = planPeriod ? t('dash.planPeriodMeta', { start: planPeriod.start, end: planPeriod.end }) : '';
-  const selectedStaff = planFact?.selected_staff;
-  const staffGroup = planFact?.staff_filter;
-  const staffText = staffGroup
-    ? t('dash.staffGroupScope', { count: formatNumber(staffGroup.staff_count) })
-    : selectedStaff?.name || t('dash.staffPlural');
-  const scopeText = planFact?.view_scope === 'staff'
-    ? `${planFact.branch?.title || (planFact.level_filter || staffGroup ? t('dash.allBranches') : t('dash.branch'))} · ${staffText}`
-    : t('dash.networkAndBranches');
-  planScopeText = scopeText;
-  els.planMeta.textContent = t('dash.planMeta', { scope: scopeText, count: groups.length, period: planPeriodText });
-  syncPlanTableStickyOffsets();
-  syncPlanSnapshotButton();
-}
 
 async function loadBranches() {
   const request = viewRequestScopes.branches.start();
@@ -1599,23 +1063,6 @@ function setActiveView(view) {
 // Overview and Plan/fact each load one payload and draw it; the lifecycle (see viewLoad.js) is shared.
 const viewLoadHost = { beginViewRequest, clearError, loadSyncStatus, markViewLoaded, showError, isSupersededRequest };
 
-// The scope (branches, people, levels) rides along on this request and the Overview bundle only.
-function loadPlanFact() {
-  const filter = filterEls.plan;
-  const retry = () => loadPlanFact();
-  return runViewLoad({
-    view: 'plan',
-    setLoading: (on) => setFilterLoading(filter, on),
-    fetch: ({ signal }) => fetchJson('/dashboard/widget/plan_fact', filterParams(filter), { retry, signal }),
-    render: (data) => {
-      currentPlanFactPayload = data;
-      renderPlanColumnPicker();
-      renderCurrentPlanFact();
-    },
-    retry,
-  }, viewLoadHost);
-}
-
 function loadDashboard() {
   const filter = filterEls.overview;
   const retry = () => loadDashboard();
@@ -1633,7 +1080,7 @@ function loadDashboard() {
 
 async function loadCurrentView() {
   if (activeView === 'plan') {
-    await loadPlanFact();
+    await planFactView.load();
   } else if (activeView === 'planSettings') {
     await planSettingsEditor.load();
   } else if (activeView === 'serviceManagement') {
@@ -1850,7 +1297,7 @@ els.overviewPresetButtons.forEach((button) => {
   });
 });
 
-filterEls.plan.load.addEventListener('click', () => loadPlanFact());
+filterEls.plan.load.addEventListener('click', () => planFactView.load());
 [filterEls.plan.start, filterEls.plan.end].forEach((input) => {
   input.addEventListener('change', () => {
     filterEls.plan.month.value = '';
@@ -1858,10 +1305,10 @@ filterEls.plan.load.addEventListener('click', () => loadPlanFact());
   });
 });
 filterEls.plan.month.addEventListener('change', async () => {
-  if (applyFilterMonth(filterEls.plan) && await refilterForPeriod(filterEls.plan)) loadPlanFact();
+  if (applyFilterMonth(filterEls.plan) && await refilterForPeriod(filterEls.plan)) planFactView.load();
 });
 filterEls.plan.branch.addEventListener('change', async () => {
-  await refreshStaffForBranch(filterEls.plan, loadPlanFact);
+  await refreshStaffForBranch(filterEls.plan, planFactView.load);
 });
 
 // Period steps ‹ › (and ←/→): the Overview keeps its preset, Plan/fact steps by month while the
@@ -1893,7 +1340,7 @@ const overviewReload = createTrailingTimer(async () => {
   if (await refilterForPeriod(filterEls.overview)) loadDashboard();
 });
 const planReload = createTrailingTimer(async () => {
-  if (await refilterForPeriod(filterEls.plan)) loadPlanFact();
+  if (await refilterForPeriod(filterEls.plan)) planFactView.load();
 });
 const cancelPeriodReloads = () => {
   overviewReload.cancel();
@@ -1991,42 +1438,8 @@ document.addEventListener('keydown', (event) => {
   event.preventDefault();
   button.click();
 });
-bindStaffLevelExclusion(filterEls.plan, () => loadPlanFact());
-els.planViewButtons.forEach((button) => {
-  button.addEventListener('click', () => setPlanViewMode(button.dataset.planView));
-});
-els.planSnapshot.addEventListener('click', openPlanSnapshot);
-syncPlanViewButtons();
-updatePlanColumnPickerState();
-els.planColumnToggle.addEventListener('click', () => {
-  setPlanColumnPickerOpen(els.planColumnMenu.hidden);
-});
-els.planColumnList.addEventListener('change', (event) => {
-  const input = event.target.closest('[data-plan-metric-code]');
-  if (!input) return;
-  applyPlanMetricVisibility(
-    setPlanMetricHidden(
-      planMetricOptions(),
-      hiddenPlanMetricCodes,
-      input.dataset.planMetricCode,
-      !input.checked,
-    ),
-  );
-});
-els.planColumnsHideMoney.addEventListener('click', () => {
-  applyPlanMetricVisibility(hideMoneyPlanMetrics(planMetricOptions(), hiddenPlanMetricCodes));
-});
-els.planColumnsShowAll.addEventListener('click', () => {
-  applyPlanMetricVisibility(new Set());
-});
-document.addEventListener('click', (event) => {
-  if (!els.planColumnPicker.contains(event.target)) setPlanColumnPickerOpen(false);
-});
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !els.planColumnMenu.hidden) {
-    setPlanColumnPickerOpen(false, { restoreFocus: true });
-  }
-});
+bindStaffLevelExclusion(filterEls.plan, () => planFactView.load());
+planFactView.bind();
 els.floatingEditorSaveButton.addEventListener('click', () => editorsByView[activeView]?.save());
 planSettingsEditor.bind();
 servicesEditors.bind();
