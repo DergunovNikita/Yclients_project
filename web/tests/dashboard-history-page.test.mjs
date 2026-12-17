@@ -369,6 +369,64 @@ test('after Back, a refused address-bar change puts back the URL of the entry th
   await settled();
 });
 
+test('Back from a report to the catalog reloads the reports view: both entries are the reports view', async () => {
+  const reportLink = doc.createElement('a');
+  reportLink.setAttribute('data-report-link', '');
+  reportLink.setAttribute('href', '/reports');
+  doc.body.appendChild(reportLink);
+  click(reportLink);
+  await until(() => model.current.state?.view === 'reports', 'the reports view to open');
+  await settled();
+  const from = model.index;
+  click(doc.querySelector('[data-report-id="r1"]'));
+  await until(() => model.current.state?.report === 'r1', 'the report to open');
+  await settled();
+  const viewer = byId('reports-viewer');
+  assert.equal(viewer.classList.contains('visible'), true);
+  model.history.go(-1);
+  await until(() => model.index === from, 'Back to the catalog entry');
+  await settled();
+  assert.equal(viewer.classList.contains('visible'), false, 'the catalog must replace the report on Back');
+
+  model.history.go(-1);
+  await until(() => activeViews()[0] !== undefined && model.current.state?.view !== 'reports', 'Back out of the reports');
+  await settled();
+  reportLink.remove();
+});
+
+test('a link to a view the person may not open replaces the entry with the overview instead of adding one', async () => {
+  await openPlanTab();
+  const entries = model.entries.length;
+  const index = model.index;
+  const bundle = count('GET /dashboard/bundle');
+  click(link('opzFacts'));
+  await until(() => count('GET /dashboard/bundle') === bundle + 1, 'the overview to load');
+  await settled();
+  assert.deepEqual(activeViews(), ['overview']);
+  assert.equal(model.entries.length, entries, 'a push would have added an entry');
+  assert.equal(model.index, index);
+  assert.equal(model.current.state.view, 'overview');
+  assert.equal(hashOf(model.current), '#overview');
+});
+
+test('after a fragment change was accepted, a refused one puts back that fragment, not an older one', async () => {
+  model.navigateHash('#plan-settings');
+  await until(() => planCell() && activeViews()[0] === 'plan-settings', 'plan settings to open from the address bar');
+  await settled();
+  makeDirty();
+  model.navigateHash('#overview', { popstate: true });
+  await answerDialog('stay');
+  await settled();
+  assert.equal(hashOf(model.current), '#plan-settings');
+  assert.deepEqual(activeViews(), ['plan-settings']);
+
+  const bundle = count('GET /dashboard/bundle');
+  model.navigateHash('#overview', { popstate: true });
+  await answerDialog('leave');
+  await until(() => count('GET /dashboard/bundle') === bundle + 1, 'the overview to load');
+  await settled();
+});
+
 test('no handler threw and every request was one the test knew', () => {
   assert.deepEqual(page.unstubbed, []);
   assert.deepEqual(failures, []);

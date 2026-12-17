@@ -252,6 +252,23 @@ test('a branch change refreshes the staff list and then loads the plan again', a
   assert.equal(page.requestsTo('GET /dashboard/staff').length, staffBefore + 1);
 });
 
+test('choosing a person or a role on the Plan/fact loads the plan again and sends the choice', async () => {
+  const before = count();
+  answer = () => payload('After-person', 5200);
+  const person = doc.createElement('option');
+  person.value = '11';
+  byId('plan-staff').appendChild(person);
+  person.selected = true;
+  fire(byId('plan-staff'), 'change');
+  await until(() => count() === before + 1 && tableText().includes('After-person'), 'the plan to reload for the person');
+  assert.equal(page.requestsTo('GET /dashboard/widget/plan_fact')[before].query.staff_ids, '11');
+  person.selected = false;
+  person.remove();
+  answer = () => payload('After-role', 5300);
+  fire(byId('plan-level'), 'change');
+  await until(() => count() === before + 2 && tableText().includes('After-role'), 'the plan to reload for the role');
+});
+
 test('picking a month by hand moves the dates to that month and loads the plan for it', async () => {
   const before = count();
   answer = () => payload('After-month-pick', 5500);
@@ -267,12 +284,7 @@ test('the previous-month step moves the window and loads the plan once for the l
   const before = count();
   answer = () => payload('After-step', 5600);
   click(doc.querySelector('#plan-view [data-period-step="-1"]'));
-  // The reload waits out the trailing timer (350 ms of real time), far more polls than the default budget.
-  await until(
-    () => count() === before + 1 && tableText().includes('After-step'),
-    'the plan to reload after the step',
-    { attempts: 2_000_000 },
-  );
+  await until(() => count() === before + 1 && tableText().includes('After-step'), 'the plan to reload after the step');
   const { query } = page.requestsTo('GET /dashboard/widget/plan_fact')[before];
   assert.equal(query.start_date, '2026-09-01');
   assert.equal(query.end_date, '2026-09-30');

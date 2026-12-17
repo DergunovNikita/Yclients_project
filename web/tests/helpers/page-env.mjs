@@ -130,11 +130,13 @@ export function createPage({ routes, page = 'index.html', url = 'http://localhos
   };
 }
 
-/** Bounded poll: resolves when `condition()` holds, fails with `what` otherwise. No fixed sleeps. */
-export async function until(condition, what, { attempts = 400 } = {}) {
-  for (let i = 0; i < attempts; i += 1) {
+/** Bounded poll: resolves when `condition()` holds, fails with `what` after `timeoutMs` of wall time. No fixed sleeps. */
+export async function until(condition, what, { timeoutMs = 5000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     if (condition()) return;
     await new Promise((resolve) => { setImmediate(resolve); });
   }
+  if (condition()) return;
   throw new Error(`timed out waiting for: ${what}`);
 }
