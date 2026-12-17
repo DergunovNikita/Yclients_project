@@ -15,7 +15,8 @@ import {
 // report viewer's charts.js — see chartResponsive.js for how/why it applies before layout.
 import './chartResponsive.js';
 import { setChartEmptyState } from './chartEmpty.js';
-import { chartColor, onChartThemeChange } from './chartTheme.js';
+import { chartColor } from './chartTheme.js';
+import { createChartKit } from './chartKit.js';
 import { chartEmptyState } from './reports/chartSpec.js';
 import { enhanceSelect, setSelectExclusive } from './customSelect.js';
 import { mountJumpNav } from './jumpNav.js';
@@ -39,8 +40,6 @@ import {
   apiKey,
 } from './dashboardApi.js';
 import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } from './dashboardRequestState.js';
-import { canOpenReportGroup } from './permissions.js';
-import { reportSearchParams } from './reports/filters.js';
 import { runViewLoad } from './viewLoad.js';
 
 import { escapeHtml } from './html.js';
@@ -56,19 +55,8 @@ import {
   renderStaffWithoutRowsNote,
 } from './planFactHtml.js';
 import { alignedColumnWidths, unionColumnKeys } from './planTableColumns.js';
-import {
-  administratorCards,
-  appointmentsCards,
-  cardsHtml,
-  clientsCards,
-  formatMetricValue,
-  kpiCards,
-  revenueCards,
-  servicesCards,
-  staffBranchCards,
-  usesAdministratorSchedule,
-  visitCards,
-} from './overviewCards.js';
+import { formatMetricValue } from './overviewCards.js';
+import { createOverviewRenderer } from './overviewRenderer.js';
 import {
   filterPlanFactForDisplay,
   hideMoneyPlanMetrics,
@@ -101,9 +89,7 @@ import { branchesForPeriod } from './reportingWindow.js';
 // date-only string to local midnight so it does not render a day early west of UTC.
 import {
   formatDate,
-  formatMoney,
   formatNumber,
-  formatValue,
 } from './reports/format.js';
 import { entersManualFactsForSelf } from './manualFactAccess.js';
 import { canViewBranchPayments } from './branchPaymentsAccess.js';
@@ -135,7 +121,6 @@ import { administratorsOnly, staffFilterOptions } from './staffLabel.js';
 import {
   canPickLevel,
   chosenLevels,
-  levelReportParams,
   levelSelection,
   selectableLevelOptions,
 } from './staffLevels.js';
@@ -378,14 +363,8 @@ const serviceFilterDropdowns = [
   [els.serviceFilterGroup, t('dash.kpiGroupFilterAll')],
 ].map(([select, placeholder]) => enhanceSelect(select, { placeholder }));
 
-const charts = {
-  revenue: null,
-  appointments: null,
-  opz: null,
-  services: null,
-  staffPlanGroups: [],
-  goodsKpi: null,
-};
+const chartKit = createChartKit();
+const { charts, chartRedraws, dropChartInstance, destroyChart } = chartKit;
 
 // Plan/fact metrics live on different scales (money vs counts vs %), so each
 // scale gets its own chart to stay readable.
@@ -641,26 +620,6 @@ function applyManualFactSelfScope() {
   els.yandexPaySelfHint.hidden = !yandexSelfOnly;
 }
 
-function setOverviewSectionHidden(section, hidden) {
-  document.querySelectorAll(`[data-overview-section="${section}"]`).forEach((node) => {
-    node.hidden = hidden;
-  });
-}
-
-function applyFinancialVisibility(summary) {
-  const financialsHidden = Boolean(summary?.financials_hidden);
-  // An administrator's sections by master contradict his own block: he is rarely the master of a visit.
-  const administrator = usesAdministratorSchedule(summary);
-  setOverviewSectionHidden('revenue', financialsHidden || administrator);
-  // Without the revenue metric the section keeps its count cards (services and goods sold); the panels below them
-  // are all money (charts and tables of revenue), so they go, and a section left with no card goes entirely.
-  setOverviewSectionHidden('services', administrator || (financialsHidden && !servicesCards(summary).cards.length));
-  els.servicesDetails.hidden = financialsHidden;
-  setOverviewSectionHidden('appointments', administrator);
-  setOverviewSectionHidden('clients', administrator);
-  els.kpi.hidden = administrator;
-}
-
 function setErrorMessage(message, retry = null) {
   els.error.textContent = message;
   retryCurrentView = retry;
@@ -847,422 +806,19 @@ function currentMonthValue() {
   return monthValue(branchToday());
 }
 
-// `levelFilter` is the summary's `level_filter`: under it only a report that can filter by role gets a link, and
-// it carries the role. Null means no link at all.
-function overviewReportUrl(reportId, levelFilter) {
-  const levelParams = levelReportParams(reportId, levelFilter);
-  if (!levelParams) return null;
-  const filter = filterEls.overview;
-  const params = reportSearchParams({
-    ...levelParams,
-    start_date: filter.start.value,
-    end_date: filter.end.value,
-    company_ids: idListParam(selectedValues(filter.branch)),
-    staff_ids: idListParam(selectedValues(filter.staff)),
-    granularity: 'month',
-    // The report recomputes the same new/repeat deltas, so it has to measure against the
-    // same baseline as the card that links to it.
-    period_preset: overviewPreset,
-  });
-  return `/reports/${encodeURIComponent(reportId)}?${params.toString()}`;
-}
-
-function renderCards(target, cards) {
-  target.innerHTML = cardsHtml(cards);
-}
-
-function renderKpi(summary) {
-  renderCards(els.kpi, kpiCards(summary));
-}
-
-// Where the OPZ chart lives when the Appointments section is not shown (an administrator selected).
-const opzChartHome = els.opzChartPanel.parentElement;
-
-// A role filter names its group where a chosen person would be named; the server never combines it with a person.
-function renderGroupScope(title, description) {
-  els.staffPersonalScope.hidden = false;
-  els.staffPersonalScope.removeAttribute('data-jump-target');
-  els.staffAdminMetrics.hidden = true;
-  els.staffAdminOpz.hidden = true;
-  opzChartHome.appendChild(els.opzChartPanel);
-  els.staffPersonalTitle.textContent = title;
-  els.staffPersonalDescription.textContent = description;
-}
-
-function renderLevelScope(levelFilter) {
-  renderGroupScope(
-    t('dash.levelScope', {
-      title: (levelFilter.titles || []).join(', ') || t('dash.level'),
-      count: formatNumber(levelFilter.staff_count ?? 0),
-    }),
-    // An administrator has almost no visits as a master, so the numbers say little about them: point to Plan/fact.
-    t(levelFilter.includes_administrators ? 'dash.levelScopeAdministratorsDescription' : 'dash.levelScopeDescription'),
-  );
-}
-
-// Several chosen people are one group, as a role is: the title counts them, the server's echo says how many it found.
-function renderStaffGroupScope(staffFilter, chosenCount) {
-  renderGroupScope(
-    t('dash.staffGroupScope', { count: formatNumber(staffFilter?.staff_count ?? chosenCount) }),
-    t('dash.staffGroupScopeDescription'),
-  );
-}
-
-// A personal account on an administrator row is clamped to it without choosing it: the server answers in administrator mode and
-// the page names them from the one row their list holds. `null` for everyone else (a chosen person comes from the select).
-function personalAdministratorName(summary) {
-  if (canPickLevel(currentUser) || !usesAdministratorSchedule(summary)) return null;
-  const rows = staffItemsByFilter.get(filterEls.overview) || [];
-  return rows.length === 1 ? rows[0].name : t('dash.worker');
-}
-
-function renderStaffPersonalScope(summary) {
-  const selectedOptions = Array.from(filterEls.overview.staff.selectedOptions);
-  // A group the server clamps a personal role to (its own rows in several branches) is not a choice: no «chosen» title.
-  if (selectedOptions.length > 1) {
-    renderStaffGroupScope(summary.staff_filter, selectedOptions.length);
-    return;
-  }
-  const selectedOption = selectedOptions[0];
-  const ownName = selectedOption ? null : personalAdministratorName(summary);
-  const hasSelectedStaff = Boolean(selectedOption) || ownName !== null;
-  if (!hasSelectedStaff && summary.level_filter) {
-    renderLevelScope(summary.level_filter);
-    return;
-  }
-  const administrator = hasSelectedStaff && usesAdministratorSchedule(summary);
-  els.staffPersonalScope.hidden = !hasSelectedStaff;
-  // The block gets a jump-nav entry only when it holds cards; for a barber it is a heading over the sections below.
-  if (administrator) els.staffPersonalScope.setAttribute('data-jump-target', 'overview-personal');
-  else els.staffPersonalScope.removeAttribute('data-jump-target');
-  els.staffAdminMetrics.hidden = !administrator;
-  els.staffAdminOpz.hidden = !administrator;
-  (administrator ? els.staffAdminOpz : opzChartHome).appendChild(els.opzChartPanel);
-  if (!hasSelectedStaff) return;
-  const name = selectedOption?.dataset.name || ownName || t('dash.worker');
-  els.staffPersonalTitle.textContent = t(administrator ? 'dash.administratorMetricsTitle' : 'dash.personalMetricsTitle', {
-    name,
-  });
-  els.staffPersonalDescription.textContent = t(
-    administrator ? 'dash.administratorMetricsDescription' : 'dash.personalMetricsDescription',
-  );
-  if (!administrator) return;
-  const { cards, columnCount } = administratorCards(summary);
-  els.staffAdminMetrics.style.setProperty('--metric-columns', String(columnCount));
-  renderCards(els.staffAdminMetrics, cards);
-}
-
-function renderStaffBranchMetrics(summary) {
-  const isBranchScope = usesAdministratorSchedule(summary);
-  const detailsParent = isBranchScope && !summary.financials_hidden
-    ? els.staffBranchDetails
-    : els.servicesSection;
-  if (els.servicesDetails.parentElement !== detailsParent) {
-    detailsParent.appendChild(els.servicesDetails);
-  }
-  els.staffBranchScope.hidden = !isBranchScope;
-  // The branch's extras during his shifts would contradict the ones credited to him in his personal block.
-  els.extraServicesTable.closest('.panel').hidden = isBranchScope;
-  if (!isBranchScope) {
-    renderCards(els.staffBranchMetrics, []);
-    return;
-  }
-
-  const selectedStaff = filterEls.overview.staff.selectedOptions[0]?.dataset.name
-    || personalAdministratorName(summary)
-    || t('dash.worker');
-  els.staffBranchTitle.textContent = t('dash.branchShiftMetricsTitle', { name: selectedStaff });
-  renderCards(els.staffBranchMetrics, staffBranchCards(summary));
-}
-
-function renderRevenueMetrics(summary) {
-  renderCards(els.revenueMetrics, revenueCards(summary));
-}
-
-function renderServicesMetrics(summary) {
-  const { cards, columnCount } = servicesCards(summary);
-  els.servicesMetrics.style.setProperty('--metric-columns', String(columnCount));
-  renderCards(els.servicesMetrics, cards);
-}
-
-function renderVisitMetrics(summary) {
-  const cards = visitCards(summary);
-  els.visitMetrics.style.setProperty('--metric-columns', String(Math.max(4, cards.length)));
-  renderCards(els.visitMetrics, cards);
-}
-
-function renderClientsMetrics(summary) {
-  // The cards link to a clients report; a role the owner shut that group for gets the cards without the dead link.
-  const linkOpens = canOpenReportGroup(currentUser, Boolean(apiKey) && !currentUser, 'clients');
-  renderCards(
-    els.clientsMetrics,
-    clientsCards(summary, (reportId) => (linkOpens ? overviewReportUrl(reportId, summary.level_filter) : null)),
-  );
-}
-
-function renderAppointmentsMetrics(summary) {
-  const { cards, notice } = appointmentsCards(summary);
-  renderCards(els.appointmentsMetrics, cards);
-  els.appointmentsWarning.textContent = notice;
-  els.appointmentsWarning.classList.toggle('visible', Boolean(notice));
-}
-
-// How to draw each live chart again from the data it was last drawn with: a theme change rebuilds them
-// (colours are resolved when a chart is built), and a chart in a hidden view is rebuilt too, so it is right when shown.
-const chartRedraws = new Map();
-
-function dropChartInstance(name) {
-  if (charts[name]) {
-    charts[name].destroy();
-    charts[name] = null;
-  }
-}
-
-function destroyChart(name) {
-  chartRedraws.delete(name);
-  dropChartInstance(name);
-}
-
-onChartThemeChange(() => [...chartRedraws.values()].forEach((redraw) => redraw()));
-
-// True when there is nothing to draw: the note is shown instead and any previous chart is gone.
-function chartIsEmpty(name, canvas, labels, datasets) {
-  const state = chartEmptyState(labels, datasets);
-  setChartEmptyState(canvas, state);
-  if (state) dropChartInstance(name);
-  return Boolean(state);
-}
-
-function renderRevenueChart(daily) {
-  destroyChart('revenue');
-  chartRedraws.set('revenue', () => renderRevenueChart(daily));
-  if (chartIsEmpty('revenue', els.revenueChart, daily.map((item) => item.date), [{ data: daily.map((item) => item.revenue) }])) return;
-  charts.revenue = new Chart(els.revenueChart, {
-    type: 'line',
-    data: {
-      labels: daily.map((item) => item.date),
-      datasets: [
-        {
-          label: t('dash.revenue'),
-          data: daily.map((item) => item.revenue),
-          borderColor: chartColor('chart-1'),
-          backgroundColor: chartColor('chart-fill'),
-          fill: true,
-          tension: 0.28,
-          pointRadius: 2,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      scales: {
-        y: {
-          beginAtZero: true,
-          ticks: { callback: (value) => formatMoney(value).replace(' ₽', '') },
-        },
-      },
-      plugins: {
-        tooltip: {
-          callbacks: { label: (ctx) => ` ${formatMoney(ctx.parsed.y)}` },
-        },
-      },
-    },
-  });
-}
-
-function renderAppointmentsChart(daily) {
-  destroyChart('appointments');
-  chartRedraws.set('appointments', () => renderAppointmentsChart(daily));
-  if (chartIsEmpty('appointments', els.appointmentsChart, daily.map((item) => item.date), [{ data: daily.map((item) => item.appointments) }])) return;
-  charts.appointments = new Chart(els.appointmentsChart, {
-    type: 'bar',
-    data: {
-      labels: daily.map((item) => item.date),
-      datasets: [
-        {
-          label: t('dash.appointments'),
-          data: daily.map((item) => item.appointments),
-          backgroundColor: chartColor('chart-2'),
-          borderRadius: 4,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true } },
-    },
-  });
-}
-
-function renderOpzChart(daily) {
-  destroyChart('opz');
-  chartRedraws.set('opz', () => renderOpzChart(daily));
-  if (chartIsEmpty('opz', els.opzChart, daily.map((item) => item.date), [
-    { data: daily.map((item) => item.opz_qty || 0) },
-    { data: daily.map((item) => item.opz_pct || 0) },
-  ])) return;
-  charts.opz = new Chart(els.opzChart, {
-    type: 'bar',
-    data: {
-      labels: daily.map((item) => item.date),
-      datasets: [
-        {
-          label: t('dash.cardOpzQty'),
-          data: daily.map((item) => item.opz_qty || 0),
-          backgroundColor: chartColor('chart-opz-bar'),
-          borderRadius: 4,
-          yAxisID: 'y',
-        },
-        {
-          type: 'line',
-          label: t('dash.completedVisitShare'),
-          data: daily.map((item) => item.opz_pct || 0),
-          borderColor: chartColor('chart-opz-line'),
-          backgroundColor: chartColor('chart-opz-line'),
-          tension: 0.25,
-          pointRadius: 2,
-          yAxisID: 'y1',
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        tooltip: {
-          callbacks: {
-            // The share is a percent with one decimal ("33,3%"), the count a whole number.
-            label: (ctx) => ` ${ctx.dataset.label}: ${formatValue(ctx.parsed.y, ctx.dataset.yAxisID === 'y1' ? 'percent' : 'number')}`,
-          },
-        },
-      },
-      scales: {
-        y: { beginAtZero: true, title: { display: true, text: t('dash.opzShort') } },
-        y1: {
-          beginAtZero: true,
-          position: 'right',
-          grid: { drawOnChartArea: false },
-          ticks: { callback: (value) => `${formatNumber(value)}%` },
-          title: { display: true, text: '%' },
-        },
-      },
-    },
-  });
-}
-
-function renderServicesChart(services) {
-  destroyChart('services');
-  chartRedraws.set('services', () => renderServicesChart(services));
-  if (chartIsEmpty(
-    'services',
-    els.servicesChart,
-    services.map((item) => item.title || item.service_id),
-    [{ data: services.map((item) => item.revenue) }],
-  )) return;
-  charts.services = new Chart(els.servicesChart, {
-    type: 'bar',
-    data: {
-      labels: services.map((item) => item.title || t('dash.serviceFallback', { id: item.service_id || '' })),
-      datasets: [
-        {
-          label: t('dash.revenue'),
-          data: services.map((item) => item.revenue),
-          backgroundColor: chartColor('chart-3'),
-          borderRadius: 4,
-        },
-      ],
-    },
-    options: {
-      indexAxis: 'y',
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: {
-        x: {
-          beginAtZero: true,
-          ticks: { callback: (value) => formatMoney(value).replace(' ₽', '') },
-        },
-      },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: { label: (ctx) => ` ${formatMoney(ctx.parsed.x)}` },
-        },
-      },
-    },
-  });
-}
-
-function renderServicesTable(services) {
-  if (!services.length) {
-    els.servicesTable.innerHTML = `<div class="empty">${escapeHtml(t('dash.noServicesForPeriod'))}</div>`;
-    return;
-  }
-
-  els.servicesTable.innerHTML = `
-    <table>
-      <thead>
-        <tr>
-          <th>${escapeHtml(t('dash.service'))}</th>
-          <th class="number">${escapeHtml(t('dash.sold'))}</th>
-          <th class="number">${escapeHtml(t('dash.revenue'))}</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${services
-          .map(
-            (item) => `
-              <tr>
-                <td>${escapeHtml(item.title || t('dash.serviceFallback', { id: item.service_id || '' }))}</td>
-                <td class="number">${formatNumber(item.sold)}</td>
-                <td class="number">${formatMoney(item.revenue)}</td>
-              </tr>
-            `,
-          )
-          .join('')}
-      </tbody>
-    </table>
-  `;
-}
-
-function renderExtraServicesTable(services) {
-  if (!services.length) {
-    els.extraServicesTable.innerHTML = `<div class="empty">${escapeHtml(t('dash.noExtraServicesForPeriod'))}</div>`;
-    return;
-  }
-
-  els.extraServicesTable.innerHTML = `
-    <div class="table-box-scroll extra-services-scroll">
-    <table>
-      <thead>
-        <tr>
-          <th>${escapeHtml(t('dash.extraService'))}</th>
-          <th class="number">${escapeHtml(t('dash.doneCount'))}</th>
-          <th class="number">${escapeHtml(t('dash.branchesCount'))}</th>
-          <th class="number">${escapeHtml(t('dash.revenue'))}</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${services
-          .map(
-            (item) => `
-              <tr>
-                <td>${escapeHtml(item.title || t('dash.serviceFallback', { id: item.service_id || '' }))}</td>
-                <td class="number">${formatNumber(item.sold)}</td>
-                <td class="number">${formatNumber(item.branch_count)}</td>
-                <td class="number">${formatMoney(item.revenue)}</td>
-              </tr>
-            `,
-          )
-          .join('')}
-      </tbody>
-    </table>
-    </div>
-  `;
-}
+// The Overview render. Built here, where the OPZ chart panel still sits in its home (the factory reads that parent), and
+// before anything renders; renderBundle is loadDashboard's render callback, the two tables are emptied once in init.
+const overviewRenderer = createOverviewRenderer({
+  els,
+  filterEls,
+  host: {
+    currentUser: () => currentUser,
+    overviewPreset: () => overviewPreset,
+    staffItems: (filter) => staffItemsByFilter.get(filter),
+  },
+  chartKit,
+});
+chartKit.bind();
 
 function planMetricOptions() {
   return currentPlanFactPayload?.metrics || [];
@@ -1755,71 +1311,6 @@ function renderPlanFact(planFact) {
   syncPlanSnapshotButton();
 }
 
-// Which window the deltas are measured against depends on the preset, and the same dates
-// picked two ways can land on two different baselines — so show it rather than let the
-// reader guess.
-function renderCompareNote(summary) {
-  const note = els.compareNote;
-  if (!note) return;
-  const previous = summary?.previous_period;
-  note.hidden = !previous;
-  note.textContent = previous
-    ? t('dash.overviewCompareNote', {
-      start: formatDate(previous.start),
-      end: formatDate(previous.end),
-    })
-    : '';
-}
-
-function renderBundle(bundle) {
-  const {
-    summary,
-    revenue_daily: daily = [],
-    top_services: services = [],
-    extra_services: extraServices = [],
-  } = bundle;
-  applyFinancialVisibility(summary);
-  renderCompareNote(summary);
-  renderStaffPersonalScope(summary);
-  renderKpi(summary);
-  renderStaffBranchMetrics(summary);
-  renderVisitMetrics(summary);
-  renderClientsMetrics(summary);
-  if (summary.financials_hidden) {
-    renderRevenueMetrics({});
-    renderServicesMetrics(summary);
-    destroyChart('revenue');
-    destroyChart('services');
-    renderServicesTable([]);
-    renderExtraServicesTable([]);
-  } else {
-    renderRevenueMetrics(summary);
-    renderServicesMetrics(summary);
-    renderRevenueChart(daily);
-    renderServicesChart(services.slice(0, 8));
-    renderServicesTable(services);
-    renderExtraServicesTable(extraServices);
-  }
-  renderAppointmentsMetrics(summary);
-  renderAppointmentsChart(daily);
-  renderOpzChart(daily);
-
-  els.periodLabel.textContent = t('dash.subhead');
-  els.revenueMeta.textContent = summary.financials_hidden ? '' : t('dash.daysCount', { count: daily.length });
-  const appointmentsBreakdown = summary.appointments_breakdown || {};
-  els.appointmentsMeta.textContent = appointmentsBreakdown.source_status === 'ready' || appointmentsBreakdown.source_status === 'local'
-    ? t('dash.appointmentsCount', { count: formatNumber(appointmentsBreakdown.total) })
-    : t('dash.noExactData');
-  els.servicesMeta.textContent = t('dash.servicesCount', { count: services.length });
-  const revenue = summary.revenue || {};
-  els.extraServicesMeta.textContent = summary.financials_hidden
-    ? ''
-    : t('dash.doneMeta', { count: formatNumber(revenue.extra_service_count) });
-  els.tableMeta.textContent = summary.financials_hidden
-    ? ''
-    : t('dash.totalMoneyMeta', { value: formatMoney(revenue.total) });
-}
-
 async function loadBranches() {
   const request = viewRequestScopes.branches.start();
   const branchInputs = [
@@ -2135,7 +1626,7 @@ function loadDashboard() {
       retry,
       signal,
     }),
-    render: renderBundle,
+    render: overviewRenderer.renderBundle,
     retry,
   }, viewLoadHost);
 }
@@ -2316,8 +1807,8 @@ async function init() {
   setManualFactDefaults();
   highlightOverviewPreset(overviewPreset);
   els.planSettingsMonth.value = currentMonthValue();
-  renderServicesTable([]);
-  renderExtraServicesTable([]);
+  overviewRenderer.renderServicesTable([]);
+  overviewRenderer.renderExtraServicesTable([]);
   servicesEditors.renderEmpty();
   await startSession();
 }

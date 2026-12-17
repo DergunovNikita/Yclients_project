@@ -34,7 +34,7 @@ test('narrowChartOverrides is a pure width -> decision function', () => {
   assert.deepEqual(phone, narrow, 'the decision only depends on width, not on how narrow');
 });
 
-/** A line chart shaped like renderRevenueChart in main.js: only `scales.y` in its own config. */
+/** A line chart shaped like renderRevenueChart in overviewRenderer.js: only `scales.y` in its own config. */
 function buildDateLineChart(width) {
   const { canvas } = stubCanvas({ width, height: 260 });
   return new Chart(canvas, {

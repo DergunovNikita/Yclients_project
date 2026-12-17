@@ -27,7 +27,7 @@ const LEGEND_KEYS = ['boxWidth', 'boxHeight', 'padding'];
 
 // Per-chart memory of each value's pre-override state, so "restore" puts back this chart's
 // own config rather than Chart.js's built-in defaults. Keyed by the Chart instance, so a
-// destroyed-and-rebuilt chart (destroyChart() in main.js) always starts with a clean slate.
+// destroyed-and-rebuilt chart (destroyChart() in chartKit.js) always starts with a clean slate.
 const originalsByChart = new WeakMap();
 
 function stashFor(chart) {
@@ -51,7 +51,7 @@ function applyLeafKeys(target, keys, source) {
  * set traps until the stack blows (see ReportChartManager.setDataLabels in reports/charts.js,
  * which hit exactly this). So this plugin only reads `chart.options` to discover which scale
  * ids exist — including ones a chart's config never mentions, e.g. renderRevenueChart in
- * main.js sets `scales.y` alone but still gets a category "x" scale from the defaults — and
+ * overviewRenderer.js sets `scales.y` alone but still gets a category "x" scale from the defaults — and
  * only ever writes plain literals into `chart.config.options`. Writing `undefined` there for
  * "wide" lets the resolver's merge chain fall through to the chart's original value again.
  *
