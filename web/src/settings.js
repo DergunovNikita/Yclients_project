@@ -27,6 +27,7 @@ const els = {
   profileTenant: document.getElementById('profile-tenant'),
   profileBranches: document.getElementById('profile-branches'),
   changePasswordForm: document.getElementById('change-password-form'),
+  changePasswordSubmit: document.querySelector('#change-password-form [type="submit"]'),
   passwordError: document.getElementById('password-error'),
   passwordSuccess: document.getElementById('password-success'),
   sessionsList: document.getElementById('sessions-list'),
@@ -103,12 +104,16 @@ els.changePasswordForm.addEventListener('submit', async (event) => {
     return;
   }
   try {
-    await authFetch('/auth/change-password', {
-      method: 'POST',
-      body: JSON.stringify({ current_password: current, new_password: next }),
-    });
+    await withBusyButton(els.changePasswordSubmit, () =>
+      authFetch('/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: current, new_password: next }),
+      }),
+    );
     els.passwordSuccess.textContent = t('settings.passwordUpdated');
     els.passwordSuccess.hidden = false;
+    // The old password no longer works: a click before the redirect would only answer «current password is incorrect».
+    els.changePasswordSubmit.disabled = true;
     setTimeout(() => {
       clearLocalSession();
       window.location.href = '/login.html';
@@ -178,7 +183,7 @@ els.refreshSessions.addEventListener('click', loadSessions);
 els.logoutAll.addEventListener('click', async () => {
   if (!confirm(t('settings.logoutAllConfirm'))) return;
   try {
-    await authFetch('/auth/logout-all', { method: 'POST' });
+    await withBusyButton(els.logoutAll, () => authFetch('/auth/logout-all', { method: 'POST' }));
     clearLocalSession();
     window.location.href = '/login.html';
   } catch (error) {
@@ -338,14 +343,17 @@ async function loadBranchOrder() {
   }
 }
 
-async function saveBranchOrder(companyIds, successKey = 'settings.branchOrderSaved') {
+async function saveBranchOrder(button, companyIds, successKey = 'settings.branchOrderSaved') {
   clearAlert(els.branchOrderError);
   clearAlert(els.branchOrderSuccess);
   try {
-    await authFetch('/dashboard/branch-order', {
-      method: 'PUT',
-      body: JSON.stringify({ company_ids: companyIds }),
-    });
+    // Only the request is busy: the reload below re-renders the buttons with their own disabled state.
+    await withBusyButton(button, () =>
+      authFetch('/dashboard/branch-order', {
+        method: 'PUT',
+        body: JSON.stringify({ company_ids: companyIds }),
+      }),
+    );
     if (await loadBranchOrder()) {
       els.branchOrderSuccess.textContent = t(successKey);
       els.branchOrderSuccess.hidden = false;
@@ -365,8 +373,12 @@ els.branchOrderList.addEventListener('click', (event) => {
   renderBranchOrder();
 });
 
-els.branchOrderSave.addEventListener('click', () => saveBranchOrder(branchOrderWorking.map((branch) => branch.id)));
+els.branchOrderSave.addEventListener('click', () =>
+  saveBranchOrder(els.branchOrderSave, branchOrderWorking.map((branch) => branch.id)),
+);
 
-els.branchOrderReset.addEventListener('click', () => saveBranchOrder([], 'settings.branchOrderResetDone'));
+els.branchOrderReset.addEventListener('click', () =>
+  saveBranchOrder(els.branchOrderReset, [], 'settings.branchOrderResetDone'),
+);
 
 if (requireAuthRedirect()) loadProfile();

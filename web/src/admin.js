@@ -122,6 +122,7 @@ const createStaffAccountRoleSelect = document.getElementById('create-staff-accou
 const createStaffAccountBranchSelect = document.getElementById('create-staff-account-branches');
 const createStaffAccountPassword = document.getElementById('create-staff-account-password');
 const createStaffAccountPasswordHint = document.getElementById('create-staff-account-password-hint');
+const createStaffAccountBtn = document.getElementById('create-staff-account');
 const saveBtn = document.getElementById('save-user');
 const adminRoleLabel = document.getElementById('admin-role-label');
 const openCreateUserBtn = document.getElementById('open-create-user');
@@ -1269,26 +1270,28 @@ async function provisionAllAccounts() {
 // Role and branches are always passed in: a staff member whose email is already on file is
 // created straight from the row menu without opening the modal, and reading the modal's
 // controls there would hand them whatever the last opened modal happened to leave behind.
-async function createStaffAccount(staffId, { email = null, role, companyIds, password = null } = {}) {
+async function createStaffAccount(staffId, button, { email = null, role, companyIds, password = null } = {}) {
   const selected = users.find((user) => user.staff_id === staffId);
   if (!selected?.manageable) return;
 
   hideAlerts();
   try {
-    const payload = await authFetch(`/auth/admin/staff/${staffId}/create-account`, {
-      method: 'POST',
-      body: JSON.stringify({
-        // Omitted on the quick path — the server derives it from the CRM position.
-        role: role || null,
-        email: email || selected.email,
-        password: password || null,
-        company_ids: companyIds || [],
-      }),
+    await withBusyButton(button, async () => {
+      const payload = await authFetch(`/auth/admin/staff/${staffId}/create-account`, {
+        method: 'POST',
+        body: JSON.stringify({
+          // Omitted on the quick path — the server derives it from the CRM position.
+          role: role || null,
+          email: email || selected.email,
+          password: password || null,
+          company_ids: companyIds || [],
+        }),
+      });
+      closeCreateStaffAccountModal();
+      showCredentialsModal([payload.data]);
+      showSuccess(t('admin.accountForCreated', { name: selected.full_name }));
+      await Promise.all([loadUsers(), loadInitialPasswords()]);
     });
-    closeCreateStaffAccountModal();
-    showCredentialsModal([payload.data]);
-    showSuccess(t('admin.accountForCreated', { name: selected.full_name }));
-    await Promise.all([loadUsers(), loadInitialPasswords()]);
   } catch (error) {
     if (!createStaffAccountModal.hidden) {
       showFieldError(createStaffAccountErrorEl, error);
@@ -1364,7 +1367,7 @@ tableBody.addEventListener('click', async (event) => {
     if (staff?.can_create_account && invitesDeliverable()) {
       // No modal on this path, so nobody picked a role: leave it out and let the server
       // derive it from the CRM position, the same rule bulk provisioning uses.
-      await createStaffAccount(staffId, { companyIds: staff.company_ids || [] });
+      await createStaffAccount(staffId, createAccountBtn, { companyIds: staff.company_ids || [] });
     } else {
       openCreateStaffAccountModal(staff);
     }
@@ -1396,7 +1399,7 @@ createStaffAccountForm.addEventListener('submit', async (event) => {
     showFieldError(createStaffAccountErrorEl, problem);
     return;
   }
-  await createStaffAccount(pendingStaffAccountId, {
+  await createStaffAccount(pendingStaffAccountId, createStaffAccountBtn, {
     email,
     password: createStaffAccountPassword.value,
     role: createStaffAccountRoleSelect.value,
