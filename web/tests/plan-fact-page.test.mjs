@@ -152,6 +152,7 @@ test('the column menu opens on its button, stays open on a click inside, closes 
   assert.equal(menuOpen(), true, 'only Escape closes the menu');
   doc.dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(menuOpen(), false);
+  assert.equal(doc.activeElement?.id, 'plan-column-toggle', 'Escape hands the focus back to the button that opened the menu');
   click(byId('plan-column-toggle'));
   click(byId('plan-column-toggle'));
   assert.equal(menuOpen(), false, 'the button toggles');
