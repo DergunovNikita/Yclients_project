@@ -6,6 +6,9 @@
 - **YAGNI** — не создавай лишнюю функциональность
 - Приоритет: читаемость и понятность кода
 - Заложить возможность масштабирования без overengineering
+- **Редкий риск — сначала цена.** Прежде чем усложнять код ради маловероятной гонки, атаки или сбоя, объясни владельцу простыми
+  словами: что сломается, насколько это вероятно и чего это ему будет стоить; делай после его согласия. Инварианты, уже записанные
+  здесь и в `docs/`, решены — их соблюдают без обсуждения
 
 ## Project Overview
 
@@ -23,149 +26,32 @@
   после каждого запроса сессия откатывается, как закрытие сессии в проде, и пропущенный `commit()` в маршруте роняет тест, который читает результат
   (чтение через ту же сессию иначе видело бы flush); слепое пятно — savepoint (`begin_nested`) первой записью маршрута: на pysqlite он начинает транзакцию, и его RELEASE фиксирует то, что маршрут не коммитил (такой маршрут проверять на PostgreSQL); `test_report_usage.py` держит обычную подмену без отката: писатель событий сидит на том же соединении
 
-### Structure
-Модули в корне; фронтенд в `web/`, служебные скрипты в `scripts/`:
-```
-# ETL / данные
-alembic/           — миграции (`0001…`); `docker/` — entrypoint; `tests/` — pytest; `docs/` — тематические правила (см. таблицу ниже)
-api_types.py        — типы входа API: `INT32_MIN` / `INT32_MAX`, `Int32Id`, `MAX_BODY_ITEMS`
-api.py              — FastAPI-приложение: роутеры, health-пробы (`/health` и на `HEAD`), sync control (`/sync/*`), middleware, обработчики ошибок; без `GET /` и `__main__` (запуск через uvicorn)
-sync_pipeline.py    — основной ETL (extract → transform → load)
-sync_orchestrator.py — оркестрация: логирование, lock, refresh views
-sync_worker.py      — polling worker очереди задач
-sync_control.py     — advisory locks, sync state, run tracking
-sync_jobs.py        — CRUD очереди (enqueue/claim/finish)
-sync_parsing.py     — парсинг дат, нормализация данных
-sync_logging.py     — `TeeWriter` (stdout + файл лога); sync_notifier.py — Telegram-уведомления о прогоне
-sync_security.py    — `secure_equals` и правила токена `/sync/*`
-main.py             — CLI синка (`--mode`), exit code 75 — синк уже идёт
-models.py           — SQLAlchemy модели (public + system schema)
-database.py         — connection pooling, миграции
-config.py           — переменные окружения (.env) + prod-валидация
-clock.py            — `utcnow()`: наивный UTC, соглашение всех `DateTime`-колонок; синк и воркер (`sync_*.py`) берут время только
-                      оттуда. Голый `datetime.now()` (время хоста) запрещён везде (ruff `DTZ005`, `DTZ011` для `date.today()` — в
-                      `ruff.toml`); исключения: `sync_logging.build_log_path` (имя файла лога, ничего не хранит) и `tests/*` для `date.today()`.
-                      Дашборд берёт «сейчас» из `dashboard_filters.factual_now()` → `clock.utcnow()` **в момент вызова**: тесты замораживают
-                      `clock.utcnow` фикстурой `freeze_now` (`tests/conftest.py`, не autouse; datetime или вызываемый объект для тикающих
-                      часов), а не `factual_now` — патч имени модуля не достанет вызывающего из другого модуля. Любой модуль с `from clock
-                      import utcnow` (список — `grep -rn 'from clock import utcnow' *.py`; среди них синк, auth, `portal_audit`,
-                      `dashboard_routes`) **не заморожен намеренно**: JWT и сессии теста остаются на реальных часах.
-migrate.py          — миграции деплоя; пустую БД отдаёт `scripts/bootstrap_db.py` (схема из метаданных + stamp head: голый
-                      `alembic upgrade head` с нуля не работает, `0001` строит таблицы по текущим моделям)
-yclients_api.py     — HTTP-клиент YClients с retry/throttle
-yclients_analytics.py — async-чтение аналитики YClients для дашборда
-yclients_credentials.py / yclients_credential_routes.py — шифрованные креды YClients и их админка
-data_sources.py     — граница адаптеров источника данных (онбординг, `companies_claimed_elsewhere`)
-manual_fact_merge.py — перенос ручных фактов с зеркальной строки на настоящую (`plan_moves` / `apply_moves` / `MergeRefused`);
-                      `scripts/merge_mirror_manual_facts.py` — тонкий CLI над ним, то же зовёт «Привязать к YClients»
-sync.sh             — разовый прогон через `docker compose run --rm sync` (`./sync.sh <mode> <trigger> <initiator>`)
-seed_fake_data.py   — генератор синтетики; scripts/seed_demo.py — демо-стенд
-scripts/            — служебные: `set_reporting_window` (окно отчётности филиала, см. «Окно отчётности филиала»), `seed_demo`,
-                      `merge_mirror_manual_facts` (см. «admin и barber»), `backfill_staff_schedules`, `provision_staff_accounts`
-                      (как и `provision-accounts` API, требует доставляемой почты; в вывод идут только id и счётчики),
-                      `local-db-refresh.sh`, `check_schema_drift.py` (сверка моделей с мигрированной схемой), `preflight.sh`,
-                      `security-check.sh`, `check.sh` (полный локальный прогон: ruff, pytest, `npm test`, сборка), `dev-env.sh` (окружение `.venv`), `nginx-allowlist.mjs` (`deploy/nginx/routes.mjs` →
-                      `deploy/nginx/api-allowlist.conf`), `enqueue-sync.py` (задача через `/sync/trigger`), `sync-log-summary.py`
-                      (сводка `sync_*.log`), `report_payload_snapshot.py` (золотой diff ответов отчётов до/после правки),
-                      `send_test_email.py` (тестовое письмо)
+### Где что лежит
+Модули Python — в корне, фронтенд — `web/`, служебные скрипты — `scripts/`, миграции — `alembic/`, тесты — `tests/`, nginx на VM —
+`deploy/nginx/` (`routes.mjs` — единственный источник таблицы маршрутов API), тематические правила — `docs/` (таблица ниже).
+Перечня модулей здесь нет намеренно: он устаревает и дублирует код. Назначение модуля — в его docstring; найти место — `grep` или
+скилл `code-scout`.
 
-# Портал (личные кабинеты, multi-tenant)
-auth_routes.py      — эндпоинты аутентификации: регистрация, вход, refresh, `/me`, пароль и email-токены, сессии; общие `_user_payload` /
-                      `_unique_conflict` / `NewPassword` импортирует и админский модуль
-auth_admin_routes.py — админка пользователей и учёток (`/admin/*`, `/portal-accounts`, привязка к YClients, провижининг, рассылка доступов);
-                      включает `credential_router`; **монтирует `api.py`** (`/auth` и `/dashboard/auth`) рядом с `auth_routes`; `auth_routes` админский модуль не импортирует — цикла нет
-auth_rate_limit.py  — in-memory лимитеры входа, регистрации, сброса и смены пароля и демо-входа (`enforce_auth_rate_limit`,
-                      `demo_login_allowed`, `AUTH_RATE_LIMIT_ROUTES`)
-auth_deps.py        — FastAPI-зависимости: require_auth, роли, forbid_demo (демо read-only), require_sync_roles (роль для `/sync/*`)
-role_capabilities.py — матрица «роль × возможность» поверх `portal_metric_visibility` (каталог `CAPABILITIES`, потолок `configurable_roles`,
-                      `effective_capabilities`); лист, БД не читает, читает его `auth_deps._resolve_role_access` (см. «Матрица ролей и возможностей» в `docs/roles-and-access.md`)
-auth_hierarchy.py   — `ROLE_LEVEL`: ранги ролей, кто кого заводит и меняет (`assignable_roles`, `can_manage_user`); константы ролей
-                      (`PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`, `USER_ADMIN_ROLES`, `CREDENTIAL_ADMIN_ROLES`) — литералы `'platform_admin'` /
-                      `'owner'` в коде приложения только в определениях (`models.PORTAL_ROLES`, `ROLE_LEVEL`) и миграциях (тесты не в счёт)
-open_paths.py       — `OPEN_PATHS`: единственный список маршрутов без аутентификации
-create_portal_admin.py — бутстрап `platform_admin` при деплое (create-only, см. «Architecture Patterns»)
-auth_service.py     — хэш паролей, JWT, email-токены, отправка почты
-auth_sessions.py    — refresh-токены, cookie/CSRF, сессии
-auth_scope.py       — AccessContext, скоуп доступа по филиалам; выбор тенанта (`require_tenant_context`, `require_known_portal_account` — см.
-                      «API Authentication» в `docs/roles-and-access.md`)
-portal_audit.py     — append-only журнал `portal_audit_events`
-portal_tenant_ownership.py — кто владеет филиалами тенанта (тенант только из `platform_admin` занятым не считается)
-portal_staff_sync.py / portal_account_provision.py — зеркальные строки `staff` портальных пользователей и учётки для сотрудников из CRM
-portal_staff_link.py — «Привязать к YClients»: учётка `admin`/`barber` → настоящая строка `staff` (см. «admin и barber»)
-set_portal_password.py — вручную задать постоянный пароль существующему пользователю
-plan_config.py     — определения статических метрик План/факта (`MetricCatalog` добавляет группы запроса) и категории сотрудников
-kpi_groups.py      — KPI-группы услуг: каталог групп периода (`metric_catalog(db, ids, start, end)`, кэш в `db.info`), условия «услуга в группе» /
-                      «доп. услуга» **на дату визита**: дата визита в ссылке на факт сравнивается только с константами — отрезок
-                      членства `kpi_group_services` выбирается сегментом `group_timeline(db)` (границы всех отрезков; `transaction_group_on(timeline)` /
-                      `financial_group_on(timeline)` требуют его аргументом), состояние группы берётся из отрезка `kpi_group_periods`, на который
-                      указывает `group_period_from` (равенство, инвариант I); по дате `kpi_group_periods` читают только каталоги и план.
-                      Правка действует с 1-го числа текущего месяца, закрытые месяцы не меняются
-kpi_group_admin.py — запись групп и привязки услуг к ним (версии отрезков; смена состояния группы режет её членство), список вкладки «Услуги»
-                      (`/dashboard/services`, `/dashboard/kpi-groups`)
-onboarding_routes.py — онбординг владельца (источник данных, выбор филиалов)
-dashboard_routes.py / dashboard_service.py — API и агрегации дашборда (Обзор, План/факт, виджеты)
-dashboard_payloads.py — pydantic-модели тел запросов дашборда (ручные факты, Яндекс Пэй, настройки плана, услуги, KPI-группы,
-                      видимость метрик, порядок филиалов); `dashboard_routes` импортирует их явно (аннотации там отложены)
-dashboard_redaction.py — снятие денег с ответов по ролям: `hide_summary_financials` (Обзор), `hide_plan_fact_financials`,
-                      `hide_staff_leaderboard_financials` (рейтинги), `REVENUE_BLOCK_COUNT_FIELDS`; чистые функции над ответом
-dashboard_filters.py — листовой модуль предикатов и окон: SQL-условия по фактам (`business_appointment_condition`,
-                      `appt_revenue_filters`, `service_paid_filters`, `physical_account_condition`, …), окно отчётности
-                      (`reporting_window_clause`, `ReportingWindow`), `DateRange`, `StaffSelection` (`staff_match` / `staff_in`),
-                      `factual_now`, месяцы (`month_window`, `month_slices`, `plan_month_range`) и часовой пояс филиала
-                      (`branch_timezone`, `company_timezone_names`, `local_event_moment`, `branch_local_moment`), кэш запроса
-                      `request_cache(db, name)`; БД читает только `fetch_reporting_windows` и `company_timezone_names`,
-                      `dashboard_service` не импортирует
-plan_fact_payload.py — чистая сборка ответа План/факта (без БД и `dashboard_service`): ячейки метрик (`metric_cells`), рейтинги
-                      (`staff_leaderboards_payload`), плитка «KPI товаров», округление (`round_half_up_int`, `round_metric_value`);
-                      нижний слой: округление плана и ручных фактов берут из него, сам он `dashboard_service` не импортирует
-staff_roles.py      — кто администратор, а кто барбер в каком месяце (`administrator_role_periods_by_company`,
-                      `staff_role_periods_by_company` / `_by_staff`, `staff_role_segments`, `staff_row_category`, порядок строк плана — `plan_row_recency` / `newest_plan_row` / `newest_plan_categories`) и кто относится к периоду
-                      (`period_relevant_staff_clause`, `counts_as_staff`, `admin_staff_ids_by_company`); единый вход для строк
-                      План/факта, «Текущих ОПЗ» и Обзора администратора — `BranchStaffContext` и генератор `role_segments_with_events`
-                      (`RoleSegment`); нижний слой, `dashboard_service` не импортирует; кэши ролей в `db.info` (`ROLE_DERIVED_CACHES`)
-                      сбрасывает `drop_role_period_caches`
-opz_events.py       — событие ОПЗ на визит: `OpzEvent`, `fetch_opz_events` (правило якорного визита, SQL-префильтр, кэш `db.info['opz_events']`),
-                      `scope_opz_events`, `match_opz_events` (чистое сопоставление), базы первых визитов (`first_visit_join`,
-                      `first_visit_count`), потолок `OPZ_SURVIVOR_ID_LIMIT`; нижний слой, `dashboard_service` не импортирует
-branches.py         — какие филиалы видны запросу и их порядок: `branch_order_by()` (единый порядок всех списков), `fetch_branches`,
-                      `resolve_allowed_company_ids` / `branch_company_ids`, порядок владельца (`fetch_tenant_branch_order`,
-                      `save_branch_order`); нижний слой, `dashboard_service` не импортирует
-manual_fact_values.py — чтение ручных фактов (отзывы, доп. ОПЗ) для витрин: правило подсчёта (`_manual_row_counts_clause` в SQL и
-                      его близнец `_manual_row_counts`, `countable_manual_months`), значения по сотрудникам и ролям
-                      (`manual_fact_values_by_staff`, `manual_fact_values_for_role_periods`), добавка ОПЗ (`manual_opz_scope_total`,
-                      `manual_opz_by_month`, `apply_manual_opz`); нижний слой, `dashboard_service` не импортирует
-manual_fact_editor.py — редакторы ручных фактов (отзывы, доп. ОПЗ): чтение строк дня (`fetch_manual_review_facts`,
-                      `fetch_manual_opz_facts`, `manual_fact_entry_keys`), запись с оптимистичной блокировкой (`save_manual_facts`,
-                      `_write_manual_facts`, `_stored_manual_facts`), `ManualFactConflict` / `ManualFactRowNotOpen`; верхний слой:
-                      импортирует `dashboard_service` и из него не реэкспортируется — импортировать имена отсюда
-plan_values.py      — чистые правила плана без БД: потолок `MAX_INPUT_VALUE`, разбор набранных чисел (`parse_setting_number`,
-                      `normalize_plan_settings_payload`), метрики, которые подразумевает строка плана (`staff_metric_values_from_input`,
-                      `calculate_plan_settings_metrics`, `metric_preview`), поля настроек (`BRANCH_SETTING_FIELDS`, `STAFF_INPUT_FIELDS`);
-                      нижний слой, `dashboard_service` не импортирует
-plan_settings.py    — редактор плана: месяц как сохранён (`fetch_plan_settings`), превью и сохранение (`save_plan_settings`; advisory-замок
-                      `PLAN_SETTINGS_LOCK_NAMESPACE`, `PlanSettingsConflict`); верхний слой: импортирует `dashboard_service` и из него
-                      не реэкспортируется — импортировать имена отсюда
-dashboard_reports.py — реестр отчётов (`REPORT_DEFINITIONS`), диспетчер `fetch_report_data`, сравнение периодов
-report_payload.py   — форма ответа отчёта: `ReportRequest`, `card`/`chart`/`table`/`ranking_table`, `ReportInputError`,
-                      константы форматов колонок (`MONEY_FORMAT` … `TEXT_FORMAT`, `DATE_FORMAT`)
-report_common.py    — помощники нескольких билдеров (`appointment_conditions`, `period_key`/`period_starts`,
-                      `month_starts(start, end)` — единственная помесячная ось (длиннее `MAX_PERIOD_BUCKETS` — `ReportInputError`
-                      до любого запроса), `percent(part, whole, digits=None)`, подписи месяцев и дат)
-reports_finance.py / reports_services.py / reports_clients.py / reports_operations.py /
-reports_goods.py / reports_feedback.py / reports_team.py / reports_year_over_year.py / reports_payments.py — билдеры
-                      отчётов по группам: «Финансовый обзор» — в finance, «Сравнение по годам» (`YOY_SOURCES`, читатели `fetch_year_over_year_facts` / `fetch_opz_year_facts`) — в year_over_year,
-                      читатель платных товаров `fetch_paid_goods_rows` — в goods,
-                      «Формы оплаты» и «Яндекс Пэй по сменам» — в payments, «Новые и вернувшиеся» — в clients, «Рейтинги» — в team
-report_usage.py     — учёт открытий отчётов и отчёт «Использование отчётов»
-payment_methods.py  — формы оплаты и месячный ввод Яндекс Пэй до 01.11.2026 (отчёт `payment_methods`, `/dashboard/payments/yandex_pay`);
-                      `DAILY_ENTRY_FROM` — дата перехода на ввод по дням, `fetch_yandex_pay_daily_entries` — чтение дневных строк
-yandex_pay_daily.py — Яндекс Пэй по дням и администраторам: распределение безнала по сменам, дневной редактор
-                      (`/dashboard/payments/yandex_pay_daily`), источник отчёта `yandex_pay_shifts`
-web/                — Vite MPA (dashboard/reports, auth, onboarding, settings, admin, i18n: пока в сборке только ru,
-                      переключателя языка нет; en/it лежат в `web/locales` и держатся в паритете — см. `web/locales/README.md`)
-deploy/nginx/      — nginx на VM: `routes.mjs` (таблица маршрутов API — единственный источник), `api-allowlist.conf` (генерируется из неё),
-                      `static-headers.conf` (заголовки безопасности статики); site-конфиг с доменом и секретом — в приватной документации
-```
+Правила раскладки, которых не видно из кода:
+- **Время — только из `clock.utcnow()`**: наивный UTC, соглашение всех `DateTime`-колонок; синк и воркер берут время только оттуда.
+  Голые `datetime.now()` и `date.today()` запрещены (ruff `DTZ005` / `DTZ011`); исключения — `sync_logging.build_log_path` (имя файла
+  лога, ничего не хранит) и `date.today()` в `tests/`. Дашборд берёт «сейчас» из `dashboard_filters.factual_now()` в момент вызова.
+  Тесты замораживают `clock.utcnow` фикстурой `freeze_now` (`tests/conftest.py`, не autouse; datetime или вызываемый объект для
+  тикающих часов), а не `factual_now`: патч имени в модуле не достанет вызывающего из другого модуля. Модули с `from clock import
+  utcnow` (синк, auth, `portal_audit`, `dashboard_routes`; список — `grep -rn 'from clock import utcnow' *.py`) не заморожены
+  намеренно: JWT и сессии теста идут по реальным часам.
+- **Слои дашборда.** Нижний слой `dashboard_service` не импортирует: `dashboard_filters` (из БД читают только
+  `fetch_reporting_windows` и `company_timezone_names`), `plan_fact_payload` и `plan_values` (без БД; округление плана и ручных фактов —
+  `round_half_up_int` / `round_metric_value` из `plan_fact_payload`), `staff_roles`, `opz_events`, `branches`, `manual_fact_values`;
+  `role_capabilities` — лист без БД. Верхний слой — `manual_fact_editor` и `plan_settings`: они импортируют `dashboard_service`, а он их
+  не реэкспортирует, поэтому их имена импортируют прямо из них. Модели тел запросов (`dashboard_payloads`) `dashboard_routes`
+  импортирует явно: аннотации там отложены (`from __future__ import annotations`).
+- **Роутеры портала.** `auth_admin_routes` берёт общие помощники из `auth_routes` (`_user_payload`, `_unique_conflict`, `NewPassword`)
+  и включает `credential_router`; `auth_routes` админский модуль не импортирует — цикла нет. Оба роутера монтирует `api.py` (`/auth` и
+  `/dashboard/auth`).
+- **Роли в коде.** Литералы `'platform_admin'` и `'owner'` в Python-коде приложения стоят только в определениях (`models.PORTAL_ROLES`,
+  `ROLE_LEVEL` и сами константы `auth_hierarchy`) и миграциях; остальной код берёт константы (`PLATFORM_ADMIN_ROLE`, `TENANT_OWNER_ROLE`,
+  `USER_ADMIN_ROLES`, `CREDENTIAL_ADMIN_ROLES`). Тесты не в счёт.
 
 ## Тематические документы: правишь X — читай Y
 
@@ -284,6 +170,8 @@ cd web && npm run dev
 ### Migrations (Alembic)
 - Нумерация: `0001_<description>`, `0002_<description>`
 - Всегда проверять upgrade и downgrade
+- Голый `alembic upgrade head` с пустой базы не работает: `0001` строит таблицы по текущим моделям. Пустую базу поднимает
+  `scripts/bootstrap_db.py` (схема из метаданных + `stamp head`)
 - **Модели и боевая схема сверяются скриптом**: тестовая PG-база и `bootstrap_db` строятся из метаданных, прод — из миграций, и
   больше их ничто не связывает. После `python migrate.py` на локальной копии прода — `SCHEMA_DRIFT_DATABASE_URL=<локальная база> python
   scripts/check_schema_drift.py` (его же зовёт `preflight.sh`, когда переменная задана; PG-тест `tests/test_schema_drift.py` читает её же).
@@ -342,7 +230,8 @@ cd web && npm run dev
   ставятся руками) — основной планировщик и единственный источник `refresh` и `full`; автопостановка воркера (`SYNC_AUTO_ENQUEUE_*`) — страховка на
   случай остановки таймеров: ставит только `incremental`, пока `last_unscoped_sync_at` старше интервала, поэтому при живых таймерах задач не
   создаёт (`sync_jobs` почти не растёт). Удалять её — только если деплой сам начнёт ставить таймеры; перед этим — `SYNC_AUTO_ENQUEUE_ENABLED=false`
-  на неделю без кода.
+  на неделю без кода. Прогон, не получивший замок, выходит с кодом 75 (`main.ALREADY_RUNNING_EXIT_CODE`): юниты считают его успехом
+  (`SuccessExitStatus=75`), поэтому код менять только вместе с ними.
 - **Multi-tenant портал**: `PortalAccount` = тенант, `PortalUser` с ролями (`platform_admin`, `owner`, `branch_admin`, `manager`, `admin`, `barber`); доступ скоупится по филиалам (`company_ids`). Аутентификация email+пароль (не OAuth). `admin` и `barber` — **один уровень доступа под двумя именами**, см. «admin и barber».
 - **Креды YClients — две поверхности, и это сознательно** (решение владельца 09.12.2026). Вкладка «Источники» в настройках — самообслуживание
   владельца (добавить, включить/выключить, удалить; филиалы подтягиваются все); раздел админки «Команда» — разбор платформенного админа (правка,
@@ -359,6 +248,7 @@ cd web && npm run dev
   заведение `POST /auth/admin/provision-accounts` (пароля не получает), рассылка `POST /auth/admin/distribute-credentials`
   («Invite e-mails need e-mail delivery»: в console-режиме отправка «удаётся» без доставки, и админка отчиталась бы о письмах,
   которых никто не получил). С паролем `create-account` работает как обычно. «Забыли пароль» (публичный) не меняется — он ничего не раскрывает.
+  `scripts/provision_staff_accounts.py` требует доставляемой почты так же и печатает только id и счётчики.
 - **Бутстрап платформенного админа при деплое — create-only.** `create_portal_admin.py` существующего пользователя не трогает
   (пароль, роль, тенант, активность; печатает `exists, skipped`): иначе каждый деплой откатывал бы смену пароля и включал бы
   деактивированного админа. Перезапись — только явным `--reset-password`, вручную. Как и `set_portal_password.py`, он завершает все сессии и reset-ссылки (`replace_password_sync`). Пароль — из `PORTAL_ADMIN_PASSWORD` в окружении
@@ -389,6 +279,8 @@ pytest tests/test_dashboard_*.py        # тесты дашборда лежат
                                         # `admin_attribution`, `reports_registry`, `branch_scope`; сиды, нужные нескольким областям, — `tests/report_helpers.py`
 pytest tests/test_plan_fact_characterization.py tests/test_summary_characterization.py   # форма ответов План/факта и сводки по снимкам `tests/data/*.json`;
                                         # осознанная смена ответа — `PLAN_FACT_SNAPSHOT_UPDATE=1 pytest …` и разбор диффа снимков в ревью (с флагом тест сам с собой проходит)
+scripts/check.sh                        # полный локальный прогон: ruff, pytest, npm test, сборка
+scripts/report_payload_snapshot.py      # золотой diff ответов отчётов до и после правки (как запускать — в его docstring)
 
 # Интеграционные (нужен PostgreSQL; тесты дропают схемы `public` и `system`)
 # база обязана быть локальной, без query-параметров в URL и оканчиваться на `_test` — иначе тесты откажутся запускаться; в CI переменную задаёт сервис PostgreSQL
