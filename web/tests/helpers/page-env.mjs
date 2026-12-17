@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { Window } from 'happy-dom';
 
-const INDEX_HTML = readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+const htmlOf = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
 
 // Window members the page reads as bare globals (`history.replaceState`, `new ResizeObserver`, `HTMLElement`, ...).
 // Node answers some of them itself (Event, CustomEvent, navigator, fetch): those must be the window's, or
@@ -24,10 +24,11 @@ const jsonResponse = (body, status = 200) => ({
 });
 
 /**
- * @param routes  `{ 'GET /path': (query) => body | { status, body } }`; a path nobody listed answers `{ data: null }`
+ * @param page    the HTML file of the page under test, relative to web/ (the dashboard by default).
+ * @param routes  `{ 'GET /path': (query, request) => body | { status, body } }`; a path nobody listed answers `{ data: null }`
  *                and is recorded in `unstubbed`.
  */
-export function createPage({ routes, url = 'http://localhost/', cookie = 'portal_csrf=test-token' }) {
+export function createPage({ routes, page = 'index.html', url = 'http://localhost/', cookie = 'portal_csrf=test-token' }) {
   const window = new Window({
     url,
     settings: {
@@ -37,7 +38,7 @@ export function createPage({ routes, url = 'http://localhost/', cookie = 'portal
       disableComputedStyleRendering: true,
     },
   });
-  window.document.write(INDEX_HTML);
+  window.document.write(htmlOf(page));
   window.document.cookie = cookie;
 
   const requests = [];
@@ -47,13 +48,13 @@ export function createPage({ routes, url = 'http://localhost/', cookie = 'portal
     const method = String(init.method || 'GET').toUpperCase();
     const key = `${method} ${pathname}`;
     const query = Object.fromEntries(searchParams);
-    requests.push({ key, query, body: init.body ? JSON.parse(init.body) : null });
+    requests.push({ key, query, body: init.body ? JSON.parse(init.body) : null, headers: init.headers });
     const route = routes[key];
     if (!route) {
       unstubbed.push(key);
       return jsonResponse({ data: null });
     }
-    const answer = await route(query);
+    const answer = await route(query, requests.at(-1));
     return answer?.status ? jsonResponse(answer.body ?? {}, answer.status) : jsonResponse(answer);
   };
 
