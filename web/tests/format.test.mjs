@@ -9,11 +9,11 @@ const format = await import('../src/reports/format.js');
 test('a financials_hidden field renders as an em dash, never a misleading zero', () => {
   // dashboard_redaction.py's hide_summary_financials pops the whole `revenue` key out of the
   // summary payload for a role without the `revenue` money code — the documented manager
-  // default (docs/roles-and-access.md, "Недоступный блок убирается, а не показывается с ошибкой"). main.js
+  // default (docs/roles-and-access.md, "Недоступный блок убирается, а не показывается с ошибкой"). The Overview render
   // then reads e.g. revenue.service_revenue off the resulting `{}`, i.e. undefined. Rendering
   // that as "0 ₽" told that manager the branch made no money, which is false — the number is
   // simply not shown to them. reports/format.js already used "—" for this on the Reports page;
-  // main.js now shares it (see the comment at its format.js import).
+  // the Overview render (overviewRenderer.js) now shares it.
   for (const missing of [undefined, null, '']) {
     assert.equal(format.formatMoney(missing), '—');
     assert.equal(format.formatNumber(missing), '—');
