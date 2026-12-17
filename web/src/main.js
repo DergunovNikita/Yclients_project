@@ -19,7 +19,6 @@ import { enhanceSelect, setSelectExclusive } from './customSelect.js';
 import { mountJumpNav } from './jumpNav.js';
 import {
   acquireStartupSession,
-  authFetch,
   ensureOnboardingComplete,
   getSelectedPortalAccountId,
   guardUnsavedPage,
@@ -335,7 +334,6 @@ const serviceFilterDropdowns = [
 ].map(([select, placeholder]) => enhanceSelect(select, { placeholder }));
 
 const chartKit = createChartKit();
-const { charts, chartRedraws, dropChartInstance, destroyChart } = chartKit;
 
 let activeView = 'overview';
 const jumpNav = mountJumpNav();

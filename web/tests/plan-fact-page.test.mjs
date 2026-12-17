@@ -242,6 +242,15 @@ test('an empty period leaves no table to photograph: the snapshot button hides u
   assert.equal(byId('plan-snapshot').hidden, false);
 });
 
+test('a branch change refreshes the staff list and then loads the plan again', async () => {
+  const staffBefore = page.requestsTo('GET /dashboard/staff').length;
+  const before = count();
+  answer = () => payload('After-branch-change', 5000);
+  fire(byId('plan-branch'), 'change');
+  await until(() => count() === before + 1 && tableText().includes('After-branch-change'), 'the plan to reload');
+  assert.equal(page.requestsTo('GET /dashboard/staff').length, staffBefore + 1);
+});
+
 test('the plan charts are drawn in the table mode only: the board is plan-only', () => {
   const goodsChart = () => {
     const canvas = byId('goods-kpi-chart');
