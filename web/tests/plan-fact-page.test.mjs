@@ -252,6 +252,33 @@ test('a branch change refreshes the staff list and then loads the plan again', a
   assert.equal(page.requestsTo('GET /dashboard/staff').length, staffBefore + 1);
 });
 
+test('picking a month by hand moves the dates to that month and loads the plan for it', async () => {
+  const before = count();
+  answer = () => payload('After-month-pick', 5500);
+  byId('plan-month').value = '2026-10';
+  fire(byId('plan-month'), 'change');
+  await until(() => count() === before + 1 && tableText().includes('After-month-pick'), 'the plan to reload for the month');
+  const { query } = page.requestsTo('GET /dashboard/widget/plan_fact')[before];
+  assert.equal(query.start_date, '2026-10-01');
+  assert.equal(query.end_date, '2026-10-31');
+});
+
+test('the previous-month step moves the window and loads the plan once for the last step', async () => {
+  const before = count();
+  answer = () => payload('After-step', 5600);
+  click(doc.querySelector('#plan-view [data-period-step="-1"]'));
+  // The reload waits out the trailing timer (350 ms of real time), far more polls than the default budget.
+  await until(
+    () => count() === before + 1 && tableText().includes('After-step'),
+    'the plan to reload after the step',
+    { attempts: 2_000_000 },
+  );
+  const { query } = page.requestsTo('GET /dashboard/widget/plan_fact')[before];
+  assert.equal(query.start_date, '2026-09-01');
+  assert.equal(query.end_date, '2026-09-30');
+  assert.equal(byId('plan-month').value, '2026-09');
+});
+
 test('the plan charts are drawn in the table mode only: the board is plan-only', () => {
   const goodsChart = () => {
     const canvas = byId('goods-kpi-chart');
