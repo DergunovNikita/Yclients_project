@@ -197,6 +197,18 @@ test('empty datasets drop the instance and mark the canvas; the redraw entry sta
   assert.equal(byId('revenue-chart').style.visibility, '');
 });
 
+test('a chart handed an empty dataset drops the instance it still holds, so no stale chart stays under the note', () => {
+  // Every renderer destroys its chart before asking, so only the kit itself can show that the drop is its own duty.
+  const empty = createChartKit();
+  const destroyed = [];
+  empty.charts.revenue = { destroy: () => destroyed.push('revenue') };
+  assert.equal(empty.chartIsEmpty('revenue', byId('revenue-chart'), ['2026-12-01'], [{ data: [5] }]), false);
+  assert.deepEqual(destroyed, []);
+  assert.equal(empty.chartIsEmpty('revenue', byId('revenue-chart'), [], [{ data: [] }]), true);
+  assert.deepEqual(destroyed, ['revenue']);
+  assert.equal(empty.charts.revenue, null);
+});
+
 test('the theme change redraws the registered charts only after bind(), and every entry of the shared registry', () => {
   build().renderBundle(bundle());
   const revenueBefore = kit.charts.revenue;

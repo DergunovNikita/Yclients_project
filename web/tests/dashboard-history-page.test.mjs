@@ -33,6 +33,8 @@ const PLAN = {
   staff: [{ company_id: 7, staff_id: 11, staff_name: 'Ann', staff_category: 'barber', clients: 40, avg_check_total: 3000 }],
 };
 
+const REPORT = { id: 'r1', group: 'finance', title: 'Report one', description: 'Something', roles: [], themes: [] };
+
 let saveGate = null;
 const routes = {
   'GET /auth/me': () => ({ data: OWNER }),
@@ -64,6 +66,8 @@ const routes = {
     },
   }),
   'GET /dashboard/kpi-groups': () => ({ data: { groups: [group(1, 'Cosmo')] } }),
+  'GET /dashboard/reports': () => ({ data: [REPORT] }),
+  'GET /dashboard/reports/data': () => ({ data: { columns: [], rows: [] } }),
 };
 
 const failures = [];
@@ -309,6 +313,35 @@ test('Back to an entry of the view already open does not reload it', async () =>
   await settled();
   assert.deepEqual(activeViews(), ['plan-settings']);
   assert.equal(count('GET /dashboard/plan/settings'), plan);
+});
+
+test('a report link and a report opened from the catalog each push an entry, so Back returns to the page the link was clicked on', async () => {
+  await openPlanTab();
+  const from = model.index;
+  const reportLink = doc.createElement('a');
+  reportLink.setAttribute('data-report-link', '');
+  reportLink.setAttribute('href', '/reports');
+  doc.body.appendChild(reportLink);
+  click(reportLink);
+  await until(() => model.current.state?.view === 'reports', 'the reports view to open');
+  await settled();
+  assert.equal(model.index, from + 1, 'a replace would have kept the entry the page was on');
+  assert.equal(position(model.current), position(model.entries[from]) + 1);
+  assert.equal(new URL(model.current.url).pathname, '/reports');
+  assert.equal(hashOf(model.entries[from]), '#plan-settings');
+
+  // Inside the reports view the controller owns the entries: opening a report from the catalog is one more push.
+  click(doc.querySelector('[data-report-id="r1"]'));
+  await until(() => model.current.state?.report === 'r1', 'the report to open');
+  await settled();
+  assert.equal(model.index, from + 2);
+  assert.equal(position(model.current), position(model.entries[from]) + 2);
+
+  model.history.go(-2);
+  await until(() => activeViews()[0] === 'plan-settings', 'Back to the plan tab');
+  await settled();
+  assert.equal(model.index, from);
+  reportLink.remove();
 });
 
 test('no handler threw and every request was one the test knew', () => {
