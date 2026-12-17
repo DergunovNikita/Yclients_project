@@ -268,6 +268,10 @@ cd web && npm run dev
 
 ```bash
 cd web && npm test                      # все web/tests/*.test.mjs по глобу; test:auth — быстрое подмножество (auth-runtime), его зовёт preflight.sh
+                                        # потолок в самой команде: два файла одновременно, куча 512 МБ (~0,5 ГБ и ~6 с на весь набор) — не снимать.
+                                        # Машина разработки — 16 ГБ: прогоны не распараллеливать (никаких `&`-циклов, `xargs -P`, «под нагрузкой»),
+                                        # тесты гоняет один агент за раз; намеренные поломки — по одной, только файлом теста, который их покрывает,
+                                        # с `--max-old-space-size=512` и `timeout`; узел happy-dom в `assert.equal`/`deepEqual` не передавать (сравнивать примитивы)
 cd web && npm run scan:auth-tokens      # токены авторизации в исходниках web/ (CI и scripts/check.sh); scan:auth-build — то же по dist
 pytest tests/                           # все тесты; `pytest.ini` задаёт `testpaths = tests`
 pytest tests/test_sync_parsing.py       # unit без БД

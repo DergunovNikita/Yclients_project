@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --max-old-space-size=1024 --import ./tests/json-modules.mjs --test --test-timeout=20000 \"tests/*.test.mjs\"",
-    "test:auth": "node --max-old-space-size=1024 --import ./tests/json-modules.mjs --test --test-timeout=20000 tests/auth-runtime.test.mjs",
+    "test": "node --max-old-space-size=512 --import ./tests/json-modules.mjs --test --test-concurrency=2 --test-timeout=20000 \"tests/*.test.mjs\"",
+    "test:auth": "node --max-old-space-size=512 --import ./tests/json-modules.mjs --test --test-concurrency=2 --test-timeout=20000 tests/auth-runtime.test.mjs",
     "scan:auth-tokens": "node tests/browser-auth-scan.mjs .",
     "scan:auth-build": "node tests/browser-auth-scan.mjs dist",
     "preview": "vite preview"
