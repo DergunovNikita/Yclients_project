@@ -49,7 +49,8 @@ export default defineConfig(({ mode }) => {
         },
         '/auth': apiProxy,
         '/dashboard': apiProxy,
-        '/onboarding': apiProxy,
+        // A regex key: the plain prefix '/onboarding' also caught the page /onboarding.html and sent it to the API (404).
+        '^/onboarding/': apiProxy,
       },
     },
   };
