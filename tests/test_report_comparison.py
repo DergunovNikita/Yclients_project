@@ -192,7 +192,7 @@ async def test_deliberate_refusals_are_report_input_errors():
 
 
 @pytest.mark.asyncio
-async def test_leaderboard_retries_only_database_failures(async_session, monkeypatch):
+async def test_a_failed_leaderboard_logs_no_person_id(async_session, monkeypatch):
     messages = []
 
     class Collect(logging.Handler):
@@ -206,29 +206,20 @@ async def test_leaderboard_retries_only_database_failures(async_session, monkeyp
     monkeypatch.setattr(logger, 'level', logging.INFO)
     monkeypatch.setattr(logger, 'disabled', False)
 
-    def failing_with(error):
-        async def fetch_plan_fact(*args, **kwargs):
-            raise error
+    async def fetch_plan_fact(*args, **kwargs):
+        raise OperationalError('SELECT 1', {}, OSError('gone'))
 
-        return fetch_plan_fact
-
-    window = (date(2026, 9, 1), date(2026, 9, 30))
-    monkeypatch.setattr(
-        reports_team, 'fetch_plan_fact', failing_with(OperationalError('SELECT 1', {}, OSError('gone')))
-    )
+    monkeypatch.setattr(reports_team, 'fetch_plan_fact', fetch_plan_fact)
     try:
         with pytest.raises(ReportCalculationError):
-            await fetch_report_data(async_session, 'staff_leaderboard', *window, company_id=1, staff_id=7)
+            await fetch_report_data(
+                async_session, 'staff_leaderboard', date(2026, 9, 1), date(2026, 9, 30), company_id=1, staff_id=7
+            )
     finally:
         logger.removeHandler(handler)
-    assert any(message.startswith('staff_leaderboard failed') for message in messages)
-    # A person id stays out of the log line.
-    assert not any('staff_id' in message for message in messages)
 
-    # A defect in the calculation is not retryable: it must surface as itself (a 500), not as a 503.
-    monkeypatch.setattr(reports_team, 'fetch_plan_fact', failing_with(ValueError('broken row')))
-    with pytest.raises(ValueError, match='broken row'):
-        await fetch_report_data(async_session, 'staff_leaderboard', *window, company_id=1)
+    assert any(message.startswith('staff_leaderboard failed') for message in messages)
+    assert not any('staff_id' in message for message in messages)
 
 
 @pytest.mark.asyncio
@@ -241,6 +232,8 @@ async def test_leaderboard_retries_only_database_failures(async_session, monkeyp
         # asyncpg's QueryCanceledError (statement_timeout) arrives as a plain DBAPIError: it would
         # time out again on the same window.
         (DBAPIError('SELECT 1', {}, Exception('canceling statement due to statement timeout')), False),
+        # A defect in the calculation must surface as itself (a 500), not as a retryable 503.
+        (ValueError('broken row'), False),
     ],
 )
 async def test_leaderboard_retries_only_connection_level_failures(async_session, monkeypatch, error, retryable):

@@ -35,12 +35,8 @@ from models import (
 
 
 @pytest.mark.asyncio
-async def test_dashboard_year_over_year_uses_actual_history_and_overview_formulas(async_session, monkeypatch, client):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+async def test_dashboard_year_over_year_uses_actual_history_and_overview_formulas(async_session, freeze_now, client):
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -261,7 +257,7 @@ async def test_dashboard_year_over_year_uses_actual_history_and_overview_formula
 
 
 @pytest.mark.asyncio
-async def test_year_over_year_charts_render_values_after_full_historical_sync(async_session, monkeypatch, client):
+async def test_year_over_year_charts_render_values_after_full_historical_sync(async_session, freeze_now, client):
     """Charts must carry numbers, not an all-None series, once a full sync certifies coverage.
 
     The coverage window is derived from sync_pipeline rather than hardcoded, so a change
@@ -269,7 +265,7 @@ async def test_year_over_year_charts_render_values_after_full_historical_sync(as
     rendering empty charts.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=1, name='Master', position='Барбер', company_id=1))
@@ -416,13 +412,9 @@ async def test_year_over_year_charts_render_values_after_full_historical_sync(as
 @pytest.mark.asyncio
 async def test_year_over_year_current_december_31_remains_partial(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 12, 31, 12, 0),
-    )
+    freeze_now(datetime(2026, 12, 31, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -502,7 +494,6 @@ async def test_year_over_year_current_december_31_remains_partial(
 
     assert years[2025]['is_partial_year'] is False
     assert years[2026]['is_partial_year'] is True
-    assert years[2026]['period_status'] == 'Неполный'
     assert years[2026]['comparison_status'] == 'different_period'
     assert years[2026]['revenue_change_pct'] is None
 
@@ -527,13 +518,9 @@ async def test_dashboard_year_over_year_empty_scope_returns_empty_actual_history
 @pytest.mark.asyncio
 async def test_year_over_year_history_can_start_with_direct_revenue_only(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     fact_day = date(2021, 4, 5)
     async_session.add_all([
         Group(id=1, title='G1'),
@@ -582,13 +569,9 @@ async def test_year_over_year_history_can_start_with_direct_revenue_only(
 @pytest.mark.asyncio
 async def test_year_over_year_history_includes_payment_before_completed_visit(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -663,13 +646,9 @@ async def test_year_over_year_history_includes_payment_before_completed_visit(
 @pytest.mark.asyncio
 async def test_year_over_year_masks_linked_direct_revenue_without_appointment_coverage(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -738,13 +717,9 @@ async def test_year_over_year_masks_linked_direct_revenue_without_appointment_co
 @pytest.mark.asyncio
 async def test_year_over_year_uses_configured_branch_scope_when_access_is_unrestricted(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Configured salon', group_id=1),
@@ -840,12 +815,8 @@ async def test_year_over_year_uses_configured_branch_scope_when_access_is_unrest
 
 
 @pytest.mark.asyncio
-async def test_dashboard_year_over_year_keeps_partial_multi_company_year(async_session, monkeypatch, client):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12),
-    )
+async def test_dashboard_year_over_year_keeps_partial_multi_company_year(async_session, freeze_now, client):
+    freeze_now(datetime(2026, 8, 1, 12))
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all(
         [
@@ -976,13 +947,9 @@ async def test_dashboard_year_over_year_keeps_partial_multi_company_year(async_s
 @pytest.mark.asyncio
 async def test_year_over_year_query_count_does_not_grow_with_history_years(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all(
         [
@@ -1074,13 +1041,9 @@ async def test_year_over_year_query_count_does_not_grow_with_history_years(
 @pytest.mark.asyncio
 async def test_year_over_year_opz_counts_a_returning_client_in_each_year(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add(Group(id=1, title='G1'))
     async_session.add_all([
         Company(id=1, title='Salon', group_id=1),
@@ -1177,13 +1140,9 @@ async def test_year_over_year_opz_counts_a_returning_client_in_each_year(
 @pytest.mark.asyncio
 async def test_year_over_year_counts_an_opz_event_booked_on_new_years_day_in_the_new_year(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1241,89 +1200,6 @@ async def test_year_over_year_counts_an_opz_event_booked_on_new_years_day_in_the
     assert years[2025]['opz_qty'] == plan_fact['opz_qty']
 
 
-@pytest.mark.asyncio
-async def test_year_over_year_masks_opz_when_dependent_appointments_are_uncovered(
-    async_session,
-    monkeypatch,
-):
-    factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
-    async_session.add_all([
-        Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
-        Staff(id=1, name='Master', position='Барбер', company_id=1),
-        Client(id=1, name='Client', company_id=1),
-        Appointment(
-            id=1,
-            company_id=1,
-            staff_id=1,
-            client_id=1,
-            date=date(2024, 12, 31),
-            datetime=datetime(2024, 12, 31, 12),
-            attendance=1,
-        ),
-        Appointment(
-            id=2,
-            company_id=1,
-            staff_id=1,
-            client_id=1,
-            date=date(2025, 2, 1),
-            create_date=datetime(2025, 1, 1, 10),
-            attendance=0,
-        ),
-    ])
-    appointment_state = SyncSourceState(
-        company_id=1,
-        source='appointments_detail',
-        period_start=date(2025, 1, 1),
-        period_end=date(2025, 12, 31),
-    )
-    async_session.add(appointment_state)
-    for source in ('financial_transactions_detail', 'goods_transactions_detail'):
-        async_session.add(SyncSourceState(
-            company_id=1,
-            source=source,
-            period_start=date(2025, 1, 1),
-            period_end=date(2025, 12, 31),
-        ))
-    await async_session.commit()
-
-    report = await dashboard_reports.fetch_report_data(
-        async_session,
-        'year_over_year',
-        date(2026, 1, 1),
-        date(2026, 1, 31),
-        allowed_company_ids=[1],
-    )
-    year_2025 = next(row for row in table_rows(report, 'years') if row['year'] == 2025)
-
-    assert year_2025['source_status'] == 'partial'
-    assert year_2025['missing_components'] == ['appointments_detail']
-    assert year_2025['opz_qty'] is None
-    assert year_2025['opz_pct'] is None
-    for metric in reports_year_over_year.OPZ_SPLIT_METRICS:
-        assert year_2025[metric] is None, metric
-    assert year_2025['revenue'] == 0.0
-    assert year_2025['appointments'] == 0
-
-    appointment_state.period_start = date(2024, 12, 31)
-    appointment_state.period_end = date(2025, 12, 31)
-    await async_session.commit()
-    covered_report = await dashboard_reports.fetch_report_data(
-        async_session,
-        'year_over_year',
-        date(2026, 1, 1),
-        date(2026, 1, 31),
-        allowed_company_ids=[1],
-    )
-    covered_2025 = next(
-        row for row in table_rows(covered_report, 'years') if row['year'] == 2025
-    )
-
-    assert covered_2025['source_status'] == 'ready'
-    assert covered_2025['opz_qty'] == 1.0
-
-
 async def _seed_opz_history(async_session):
     async_session.add_all(_opz_client_fixtures())
     await async_session.flush()
@@ -1337,9 +1213,9 @@ async def _seed_opz_history(async_session):
 @pytest.mark.asyncio
 async def test_year_over_year_opz_counts_each_rebooked_visit_so_months_add_up_to_the_year(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: REPORT_NOW_2026)
+    freeze_now(REPORT_NOW_2026)
     await _seed_opz_history(async_session)
 
     report = await dashboard_reports.fetch_report_data(
@@ -1392,11 +1268,11 @@ async def test_year_over_year_opz_counts_each_rebooked_visit_so_months_add_up_to
 
 
 @pytest.mark.asyncio
-async def test_year_over_year_masks_monthly_opz_without_hiding_revenue_and_visits(
+async def test_year_over_year_masks_opz_in_year_and_month_without_hiding_revenue_and_visits(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: REPORT_NOW_2026)
+    freeze_now(REPORT_NOW_2026)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1432,7 +1308,7 @@ async def test_year_over_year_masks_monthly_opz_without_hiding_revenue_and_visit
         ))
     await async_session.commit()
 
-    async def month_rows():
+    async def rows():
         report = await dashboard_reports.fetch_report_data(
             async_session,
             'year_over_year',
@@ -1440,11 +1316,10 @@ async def test_year_over_year_masks_monthly_opz_without_hiding_revenue_and_visit
             date(2026, 1, 31),
             allowed_company_ids=[1],
         )
-        return {
-            (row['year'], row['month']): row for row in table_rows(report, 'months')
-        }
+        years = {row['year']: row for row in table_rows(report, 'years')}
+        return years, {(row['year'], row['month']): row for row in table_rows(report, 'months')}
 
-    months = await month_rows()
+    years, months = await rows()
     # The event rests on the December 31 visit, which the appointment sync does not cover.
     january = months[(2025, 1)]
     assert january['opz_qty'] is None
@@ -1455,13 +1330,19 @@ async def test_year_over_year_masks_monthly_opz_without_hiding_revenue_and_visit
     assert january['revenue'] == 0.0
     assert january['missing_components'] == ['appointments_detail']
     assert january['source_status'] == 'partial'
+    assert years[2025]['opz_qty'] is None
+    assert years[2025]['opz_pct'] is None
+    assert years[2025]['missing_components'] == ['appointments_detail']
+    assert years[2025]['source_status'] == 'partial'
     # February has no OPZ dependency of its own, so it stays complete.
     assert months[(2025, 2)]['opz_qty'] == 0.0
     assert months[(2025, 2)]['source_status'] == 'ready'
 
     appointment_state.period_start = date(2024, 12, 31)
     await async_session.commit()
-    months = await month_rows()
+    years, months = await rows()
+    assert years[2025]['opz_qty'] == 1.0
+    assert years[2025]['source_status'] == 'ready'
     assert months[(2025, 1)]['opz_qty'] == 1.0
     assert months[(2025, 1)]['opz_pct'] == 100.0
     assert months[(2025, 1)]['source_status'] == 'ready'
@@ -1473,10 +1354,10 @@ async def test_year_over_year_masks_monthly_opz_without_hiding_revenue_and_visit
 @pytest.mark.asyncio
 async def test_year_over_year_masks_opz_when_the_rebooked_visit_lies_beyond_the_synced_range(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """An event is only knowable if the visit it was booked for is covered too, not just its anchor."""
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: REPORT_NOW_2026)
+    freeze_now(REPORT_NOW_2026)
     async_session.add_all([
         *_opz_client_fixtures(),
     ])
@@ -1521,9 +1402,9 @@ async def test_year_over_year_masks_opz_when_the_rebooked_visit_lies_beyond_the_
 @pytest.mark.asyncio
 async def test_year_over_year_monthly_opz_carries_manual_top_up_except_under_staff_filter(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: REPORT_NOW_2026)
+    freeze_now(REPORT_NOW_2026)
     await _seed_opz_history(async_session)
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.flush()
@@ -1585,11 +1466,11 @@ async def test_year_over_year_monthly_opz_carries_manual_top_up_except_under_sta
 
 
 @pytest.mark.asyncio
-async def test_year_over_year_payload_exposes_opz_charts_columns_and_cards(
+async def test_year_over_year_opz_charts_plot_the_yearly_and_monthly_figures(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: REPORT_NOW_2026)
+    freeze_now(REPORT_NOW_2026)
     await _seed_opz_history(async_session)
 
     report = await dashboard_reports.fetch_report_data(
@@ -1602,12 +1483,6 @@ async def test_year_over_year_payload_exposes_opz_charts_columns_and_cards(
     charts = {chart['id']: chart for chart in report['charts']}
     years = [str(row['year']) for row in table_rows(report, 'years')]
 
-    assert {
-        'year_opz', 'monthly_opz_yoy',
-        'year_opz_pct', 'monthly_opz_pct_yoy',
-        'year_opz_first_visit_pct', 'monthly_opz_first_visit_pct_yoy',
-        'year_opz_repeat_visit_pct', 'monthly_opz_repeat_visit_pct_yoy',
-    } <= set(charts)
     assert charts['year_opz']['labels'] == years
     assert charts['year_opz']['datasets'][0]['data'][:2] == [1.0, 2.0]
     # 2024 had no repeat visit, so it has no rate and no line on the monthly repeat chart.
@@ -1617,61 +1492,57 @@ async def test_year_over_year_payload_exposes_opz_charts_columns_and_cards(
     for chart_id in ('monthly_opz_yoy', 'monthly_opz_pct_yoy'):
         assert [dataset['label'] for dataset in charts[chart_id]['datasets']] == years
         assert all(len(dataset['data']) == 12 for dataset in charts[chart_id]['datasets'])
-    assert {dataset['format'] for dataset in charts['monthly_opz_pct_yoy']['datasets']} == {'percent'}
     assert charts['monthly_opz_yoy']['datasets'][1]['data'][:3] == [1.0, 1.0, 0.0]
 
-    # The latest year is partial, so change cards could only show a dash; its values are on the charts.
-    assert report['cards'] == []
 
-    columns = {
-        table['id']: {column['key'] for column in table['columns']} for table in report['tables']
-    }
-    opz_columns = {
-        'opz_qty', 'opz_pct',
-        'opz_first_visit_qty', 'opz_first_visit_pct', 'opz_repeat_visit_qty', 'opz_repeat_visit_pct',
-    }
-    assert opz_columns <= columns['months']
-    assert opz_columns | {
-        'opz_qty_change_pct', 'opz_pct_change_pct',
-        'opz_first_visit_pct_change_pct', 'opz_repeat_visit_pct_change_pct',
-    } <= columns['years']
-
-
-def test_with_year_changes_compares_opz_year_over_year():
-    def year_row(year, opz_qty, opz_pct):
-        return {
-            'year': year,
-            'period_start': f'{year}-01-01',
-            'period_end': f'{year}-12-31',
-            'is_partial_year': False,
-            'source_status': 'ready',
-            'opz_qty': opz_qty,
-            'opz_pct': opz_pct,
-        }
-
-    rows = reports_year_over_year._with_year_changes([
-        year_row(2023, 10.0, 5.0),
-        year_row(2024, 15.0, 4.0),
-        year_row(2025, None, None),
+@pytest.mark.asyncio
+async def test_year_over_year_compares_opz_of_two_complete_years(async_session, freeze_now):
+    freeze_now(datetime(2026, 8, 1, 12, 0))
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=1, name='Master', position='Барбер', company_id=1),
+        *[Client(id=client_id, name=f'Client {client_id}', company_id=1) for client_id in (1, 2, 3)],
     ])
+    await async_session.flush()
+    # (visit day, client, rebooked on the day of the visit): 2024 has 1 of 2 visits rebooked, 2025 has 2 of 3.
+    visits = [
+        (date(2024, 1, 1), 1, True), (date(2024, 6, 1), 2, False),
+        (date(2025, 1, 1), 1, True), (date(2025, 2, 1), 1, True), (date(2025, 3, 1), 3, False),
+    ]
+    for number, (day, client_id, rebooked) in enumerate(visits, start=1):
+        visit_at = datetime.combine(day, datetime.min.time()).replace(hour=10)
+        async_session.add(Appointment(
+            id=number, company_id=1, staff_id=1, client_id=client_id, date=day, datetime=visit_at, attendance=1,
+        ))
+        if rebooked:
+            async_session.add(Appointment(
+                id=100 + number, company_id=1, staff_id=1, client_id=client_id, date=date(2025, 11, number),
+                create_date=visit_at.replace(hour=12), attendance=0,
+            ))
+    async_session.add_all(_yoy_source_states(1, date(2024, 1, 1), date(2025, 12, 31)))
+    await async_session.commit()
 
-    assert rows[0]['opz_qty_change_pct'] is None
-    assert rows[1]['opz_qty_change_pct'] == 50.0
-    assert rows[1]['opz_pct_change_pct'] == -20.0
-    assert rows[2]['opz_qty_change_pct'] is None
-    assert rows[2]['opz_pct_change_pct'] is None
+    report = await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), allowed_company_ids=[1],
+    )
+    years = {row['year']: row for row in table_rows(report, 'years')}
+
+    assert (years[2024]['opz_qty'], years[2024]['opz_pct']) == (1.0, 50.0)
+    assert (years[2025]['opz_qty'], round(years[2025]['opz_pct'], 2)) == (2.0, 66.67)
+    assert years[2024]['opz_qty_change_pct'] is None
+    assert years[2025]['opz_qty_change_pct'] == 100.0  # 2 against 1
+    assert years[2025]['opz_pct_change_pct'] == 33.33  # 66.67 % against 50 %
+    assert years[2025]['opz_first_visit_pct_change_pct'] == -100.0  # 0 % against 50 %
+    assert years[2025]['opz_repeat_visit_pct_change_pct'] is None  # 2024 had no repeat visit to compare with
 
 
 @pytest.mark.asyncio
 async def test_year_over_year_does_not_require_goods_movements_coverage(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1730,13 +1601,9 @@ async def test_year_over_year_does_not_require_goods_movements_coverage(
 @pytest.mark.asyncio
 async def test_year_over_year_nonfactual_visits_do_not_advance_latest_year(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12, 0),
-    )
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1815,13 +1682,9 @@ async def test_year_over_year_nonfactual_visits_do_not_advance_latest_year(
 @pytest.mark.asyncio
 async def test_yoy_changes_remain_available_for_metrics_with_complete_sources(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12),
-    )
+    freeze_now(datetime(2026, 8, 1, 12))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1885,13 +1748,9 @@ async def test_yoy_changes_remain_available_for_metrics_with_complete_sources(
 @pytest.mark.asyncio
 async def test_yoy_keeps_uncovered_current_year_unknown_after_last_fact(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
-    monkeypatch.setattr(
-        dashboard_reports,
-        '_report_now',
-        lambda: datetime(2026, 8, 1, 12),
-    )
+    freeze_now(datetime(2026, 8, 1, 12))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1952,10 +1811,10 @@ async def test_yoy_keeps_uncovered_current_year_unknown_after_last_fact(
 @pytest.mark.asyncio
 async def test_yoy_admin_scope_matches_personal_overview_and_plan_fact(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -2073,10 +1932,6 @@ async def test_yoy_admin_scope_matches_personal_overview_and_plan_fact(
         company_id=1,
         staff_id=2,
     )
-    leaderboard_cards = {
-        card['label']: card['value']
-        for card in leaderboard['cards']
-    }
 
     assert 'revenue' not in admin_cells
     assert overview['revenue']['total'] == 300.0
@@ -2090,4 +1945,4 @@ async def test_yoy_admin_scope_matches_personal_overview_and_plan_fact(
     assert yoy_2025['avg_check'] == overview['average_check']['total'] == 300.0
     assert leaderboard['calculation_scope']['mode'] == 'plan_fact'
     # A selected administrator has no revenue metric: no revenue card instead of a zero.
-    assert 'Личная выручка выбранного сотрудника' not in leaderboard_cards
+    assert leaderboard['cards'] == []

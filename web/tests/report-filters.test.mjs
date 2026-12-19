@@ -11,25 +11,11 @@ import {
   reportHistoryAction,
   reportLinkSearch,
   reportPeriodIsValid,
-  reportRefreshPresentation,
   reportRequestFilters,
   reportScopedFilterAllowsLoad,
   reportSearchParams,
   reportStaffApplies,
 } from '../src/reports/filters.js';
-
-test('year-over-year filter metadata hides the date range, granularity and comparison', () => {
-  assert.deepEqual(reportFilterVisibility({
-    date_range: false,
-    granularity: false,
-    compare: false,
-  }), {
-    dateRange: false,
-    granularity: false,
-    compare: false,
-    staffLevel: false,
-  });
-});
 
 test('report cache keys include every effective filter and ignore object key order', () => {
   const base = reportDataCacheKey({
@@ -77,7 +63,7 @@ test('a deep-linked branch or staff never degrades to a broader scope', () => {
   assert.equal(reportScopedFilterAllowsLoad([], false, []), true);
 });
 
-test('a report link carries the whole filter state, not just what it mentions', () => {
+test('a report link round-trips every filter, and a bare link resets what the previous report left behind', () => {
   const full = reportFiltersFromParams(new URLSearchParams(
     'start_date=2026-08-01&end_date=2026-08-31&company_ids=7,8&staff_ids=42,43'
     + '&granularity=month&compare_start_date=2025-08-01&compare_end_date=2025-08-31',
@@ -113,24 +99,7 @@ test('a report link carries the whole filter state, not just what it mentions', 
     reportFiltersFromParams(new URLSearchParams('period_preset=quarter')).period_preset,
     'quarter',
   );
-});
 
-test('links written before the filters became lists still open, as a list of one', () => {
-  const old = reportFiltersFromParams(new URLSearchParams('start_date=2026-08-01&company_id=7&staff_id=42'));
-  assert.equal(old.company_ids, '7');
-  assert.equal(old.staff_ids, '42');
-  // Written again, the link carries the lists.
-  const rewritten = reportSearchParams(old);
-  assert.equal(rewritten.get('company_ids'), '7');
-  assert.equal(rewritten.get('staff_ids'), '42');
-  assert.equal(rewritten.has('company_id'), false);
-  assert.equal(rewritten.has('staff_id'), false);
-  // The list wins when a link somehow holds both; repeats and blanks are dropped.
-  const both = reportFiltersFromParams(new URLSearchParams('company_id=1&company_ids=7,,8,7'));
-  assert.equal(both.company_ids, '7,8');
-});
-
-test('a report link reads back exactly what it was written from', () => {
   const filters = {
     start_date: '2026-08-01',
     end_date: '2026-08-31',
@@ -172,6 +141,21 @@ test('a report link reads back exactly what it was written from', () => {
   assert.equal(reportFiltersFromParams(reportSearchParams({})).granularity, 'day');
 });
 
+test('links written before the filters became lists still open, as a list of one', () => {
+  const old = reportFiltersFromParams(new URLSearchParams('start_date=2026-08-01&company_id=7&staff_id=42'));
+  assert.equal(old.company_ids, '7');
+  assert.equal(old.staff_ids, '42');
+  // Written again, the link carries the lists.
+  const rewritten = reportSearchParams(old);
+  assert.equal(rewritten.get('company_ids'), '7');
+  assert.equal(rewritten.get('staff_ids'), '42');
+  assert.equal(rewritten.has('company_id'), false);
+  assert.equal(rewritten.has('staff_id'), false);
+  // The list wins when a link somehow holds both; repeats and blanks are dropped.
+  const both = reportFiltersFromParams(new URLSearchParams('company_id=1&company_ids=7,,8,7'));
+  assert.equal(both.company_ids, '7,8');
+});
+
 test('the request and the link ask for the same comparison', () => {
   const base = {
     start_date: '2026-08-01',
@@ -185,6 +169,8 @@ test('the request and the link ask for the same comparison', () => {
     { ...base, compare_enabled: false },
     { ...base, compare_enabled: true, compare_end_date: '' },
     { ...base, compare_enabled: true, compare_start_date: '', compare_end_date: '' },
+    // A single day is a window, not one still being typed.
+    { ...base, compare_enabled: true, compare_start_date: '2025-08-15', compare_end_date: '2025-08-15' },
     // Inverted like the main period, and just as much a window still being typed.
     { ...base, compare_enabled: true, compare_start_date: '2025-09-30', compare_end_date: '2025-08-31' },
   ];
@@ -372,20 +358,4 @@ test('the report request carries the chosen branches and people as lists', () =>
   // The request leaves out what is empty, the cache key too.
   assert.equal(reportDataCacheKey(reportDataParams({ reportId: 'x', filters: { ...filters, staff_ids: '' }, meta: {} }))
     .includes('staff_ids'), false);
-});
-
-test('a refresh keeps the report on screen, a first load has nothing to keep', () => {
-  const shown = { cards: [{ label: 'Выручка' }] };
-  // The loader dims the old data instead of blanking it; the previous payload must come back untouched.
-  assert.deepEqual(reportRefreshPresentation(shown), { state: 'refreshing', retainedData: shown });
-  assert.equal(reportRefreshPresentation(shown).retainedData, shown);
-  assert.deepEqual(reportRefreshPresentation(null), { state: 'loading', retainedData: null });
-  assert.deepEqual(reportRefreshPresentation(undefined), { state: 'loading', retainedData: null });
-});
-
-test('a one-day comparison window is a valid window', () => {
-  // Catches the inverted-window guard turning `start == end` (a single day) into "still being typed".
-  const day = { compare_enabled: true, compare_start_date: '2025-08-15', compare_end_date: '2025-08-15' };
-
-  assert.deepEqual(reportCompareParams(day), { compare_start_date: '2025-08-15', compare_end_date: '2025-08-15' });
 });

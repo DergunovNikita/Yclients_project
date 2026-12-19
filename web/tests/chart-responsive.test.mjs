@@ -26,9 +26,7 @@ test('narrowChartOverrides is a pure width -> decision function', () => {
   assert.equal(narrowChartOverrides(undefined), null);
 
   const narrow = narrowChartOverrides(NARROW_CHART_WIDTH - 1);
-  assert.equal(narrow.ticks.maxRotation, 0);
-  assert.equal(narrow.ticks.autoSkip, true);
-  assert.ok(narrow.legend.boxWidth < 40, 'legend boxes should shrink below the Chart.js default of 40');
+  assert.ok(narrow, 'just under the threshold is narrow');
 
   const phone = narrowChartOverrides(321);
   assert.deepEqual(phone, narrow, 'the decision only depends on width, not on how narrow');

@@ -258,14 +258,12 @@ async def test_dashboard_client_reports_revenue_uses_paid_service_rows(async_ses
     # Buckets follow the whole history of the clients who visited in the period, like the Overview.
     # The client who only paid in the period for an earlier visit is not one of them: their revenue
     # sits on its own row instead of inflating a bucket.
-    frequency_by_bucket = {row['bucket']: row for row in table_rows(data, 'visit_frequency')}
-    assert '0 визитов' not in frequency_by_bucket
-    assert frequency_by_bucket['1 визит']['clients'] == 1
-    assert frequency_by_bucket['1 визит']['revenue'] == 0.0
-    assert frequency_by_bucket['2-3 визита']['clients'] == 1
-    assert frequency_by_bucket['2-3 визита']['revenue'] == 1500.0
-    assert frequency_by_bucket['Оплатили визиты прошлых периодов']['clients'] == 1
-    assert frequency_by_bucket['Оплатили визиты прошлых периодов']['revenue'] == 700.0
+    # Rows in order: one visit, two to three, four and more, then the clients who only paid for earlier visits.
+    one, few, many, paid_earlier = table_rows(data, 'visit_frequency')
+    assert (one['clients'], one['revenue']) == (1, 0.0)
+    assert (few['clients'], few['revenue']) == (1, 1500.0)
+    assert many['clients'] == 0
+    assert (paid_earlier['clients'], paid_earlier['revenue']) == (1, 700.0)
 
     overview = await dashboard_service.fetch_summary(
         async_session,
@@ -430,9 +428,8 @@ async def test_goods_report_revenue_matches_paid_overview_component(async_sessio
 
     assert response.status_code == 200
     data = response.json()['data']
-    cards = {card['label']: card['value'] for card in data['cards']}
-    assert cards['Выручка товаров'] == 2400.0
-    assert cards['Единиц продано'] == 2.0
+    cards = [card['value'] for card in data['cards']]
+    assert cards[:2] == [2400.0, 2.0]
     tables = {table['id']: table['rows'] for table in data['tables']}
     assert tables['goods'] == [{
         'title': 'Помада',
@@ -455,7 +452,7 @@ async def test_goods_report_revenue_matches_paid_overview_component(async_sessio
         date(2025, 1, 31),
         company_id=1,
     )
-    assert cards['Выручка товаров'] == overview['revenue']['goods_revenue']
+    assert cards[0] == overview['revenue']['goods_revenue']
 
 
 @pytest.mark.asyncio
@@ -992,12 +989,8 @@ async def test_metric_visibility_config_controls_money_metrics(async_session, mo
     # carry them at all: only the ratings report builds them, and it strips money by table (checked below).
     assert 'staff_leaderboards' not in plan_fact_data
 
-    # Config surface reports money metrics, per-role state and defaults.
     assert config.status_code == 200
-    config_data = config.json()['data']
-    assert {m['code'] for m in config_data['money_metrics']} == {'revenue', 'avg_check', 'cosmo_sum', 'yandex_pay'}
-    assert config_data['roles']['manager'] == ['avg_check']
-    assert set(config_data['defaults']['branch_admin']) == {'revenue', 'avg_check', 'cosmo_sum', 'yandex_pay'}
+    assert config.json()['data']['roles']['manager'] == ['avg_check']
 
     # Only owner/platform_admin can configure; codes and roles are validated.
     assert manager_put_forbidden.status_code == 403
@@ -1692,10 +1685,10 @@ async def test_new_vs_returning_report_uses_the_same_baseline_as_the_overview_ca
     assert overview.status_code == 200
     assert report.status_code == 200
     visits = overview.json()['data']['visit_metrics']
-    segments = {row['segment']: row for row in table_rows(report.json()['data'], 'segments')}
-    assert segments['Новые']['clients'] == visits['new_clients']
-    assert segments['Новые']['clients_change_pct'] == visits['new_clients_change_pct']
-    assert segments['Повторные']['clients_change_pct'] == visits['repeat_clients_change_pct']
+    new, repeat = table_rows(report.json()['data'], 'segments')
+    assert new['clients'] == visits['new_clients']
+    assert new['clients_change_pct'] == visits['new_clients_change_pct']
+    assert repeat['clients_change_pct'] == visits['repeat_clients_change_pct']
     # and the shared baseline is the preset's, not the plain preceding window
     assert overview.json()['data']['previous_period'] == {'start': '2026-08-24', 'end': '2026-08-29'}
 
@@ -1740,12 +1733,12 @@ async def test_overview_and_clients_report_bucket_visits_the_same_way(async_sess
     assert overview.status_code == 200
     assert report.status_code == 200
     frequency = overview.json()['data']['visit_metrics']['client_visit_frequency']
-    buckets = {row['bucket']: row['clients'] for row in table_rows(report.json()['data'], 'visit_frequency')}
+    buckets = [row['clients'] for row in table_rows(report.json()['data'], 'visit_frequency')]
     assert (frequency['one_visit']['count'], frequency['two_to_three_visits']['count'],
             frequency['four_plus_visits']['count']) == (1, 1, 1)
-    assert buckets['1 визит'] == frequency['one_visit']['count']
-    assert buckets['2-3 визита'] == frequency['two_to_three_visits']['count']
-    assert buckets['4+ визита'] == frequency['four_plus_visits']['count']
+    assert buckets == [
+        frequency[key]['count'] for key in ('one_visit', 'two_to_three_visits', 'four_plus_visits')
+    ]
 
 
 @pytest.mark.asyncio
@@ -1815,14 +1808,12 @@ async def test_explicit_compare_window_overrides_the_preset_in_reports(async_ses
 
     assert without_compare.status_code == 200
     assert with_compare.status_code == 200
-    delta = lambda r: {  # noqa: E731
-        row['segment']: row['clients_change_pct'] for row in table_rows(r.json()['data'], 'segments')
-    }
+    delta = lambda r: [row['clients_change_pct'] for row in table_rows(r.json()['data'], 'segments')]  # noqa: E731
     # the preset still rules when nothing else was asked for...
-    assert delta(without_compare)['Новые'] == 50.0
+    assert delta(without_compare)[0] == 50.0
     # ...but an explicit window takes over, so the table cannot contradict the block beside it
     assert delta(with_compare) == delta(plain)
-    assert delta(with_compare)['Новые'] != delta(without_compare)['Новые']
+    assert delta(with_compare)[0] != delta(without_compare)[0]
 
 
 @pytest.mark.asyncio
@@ -2988,10 +2979,10 @@ async def test_dashboard_service_batch_validates_changes_and_branch_scope(async_
 @pytest.mark.asyncio
 async def test_service_report_cards_use_complete_overview_totals_beyond_top_25(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -3060,12 +3051,12 @@ async def test_service_report_cards_use_complete_overview_totals_beyond_top_25(
         limit=None,
         factual_at=factual_at,
     )
-    cards = {card['label']: card['value'] for card in report['cards']}
+    cards = [card['value'] for card in report['cards']]
     services_table = next(table for table in report['tables'] if table['id'] == 'services')
 
-    assert cards['Выручка услуг'] == expected_revenue
-    assert cards['Выручка услуг'] == overview['revenue']['service_revenue']
-    assert cards['Услуг оказано'] == overview['revenue']['service_count'] == 31.0
+    assert cards[1] == expected_revenue
+    assert cards[1] == overview['revenue']['service_revenue']
+    assert cards[0] == overview['revenue']['service_count'] == 31.0
     assert len(services_table['rows']) == 31
     free_service = next(
         row for row in complete_detail if row['title'] == 'Included package service'
@@ -3077,10 +3068,10 @@ async def test_service_report_cards_use_complete_overview_totals_beyond_top_25(
 @pytest.mark.asyncio
 async def test_client_report_exposes_anonymous_residual_and_reconciles_totals(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -3141,14 +3132,14 @@ async def test_client_report_exposes_anonymous_residual_and_reconciles_totals(
         company_id=1,
         factual_at=factual_at,
     )
-    cards = {card['label']: card['value'] for card in report['cards']}
+    cards = [card['value'] for card in report['cards']]
 
-    assert cards['Клиентов'] == overview['visit_metrics']['unique_clients'] == 1
-    assert cards['Визитов'] == overview['revenue']['appointments'] == 2
-    assert cards['Выручка клиентов'] == overview['revenue']['service_revenue'] == 300.0
+    assert cards[0] == overview['visit_metrics']['unique_clients'] == 1
+    assert cards[1] == overview['revenue']['appointments'] == 2
+    assert cards[2] == overview['revenue']['service_revenue'] == 300.0
     # The part without a client card is one residual line, so the table still adds up to the whole.
     pareto = table_rows(report, 'client_pareto')
-    residual = [row for row in pareto if row['bucket'] == 'Оплаты без клиента']
+    residual = [row for row in pareto if row['clients'] is None]
     assert [(row['clients'], row['revenue']) for row in residual] == [(None, 200.0)]
     assert sum(row['revenue_pct'] for row in pareto) == pytest.approx(100.0)
 
@@ -3156,10 +3147,10 @@ async def test_client_report_exposes_anonymous_residual_and_reconciles_totals(
 @pytest.mark.asyncio
 async def test_linked_masterless_topup_reconciles_staff_overview_plan_fact_and_yoy(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),

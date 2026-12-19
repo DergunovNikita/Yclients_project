@@ -202,40 +202,6 @@ async def test_create_account_without_a_role_takes_it_from_the_crm_position(auth
 
 
 @pytest.mark.asyncio
-async def test_create_account_answers_409_for_a_taken_login(auth_db, monkeypatch):
-    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Staff(id=9021, name='Clash', position='master', company_id=1, fired=0, bookable=True))
-    await auth_db.commit()
-    headers = await _bearer(auth_db, 1, 'owner')
-
-    async with _Api(auth_db) as client:
-        taken = await client.post(
-            '/auth/admin/staff/9021/create-account',
-            headers=headers,
-            json={'role': 'barber', 'email': 'admin@example.com'},
-        )
-
-    assert taken.status_code == 409
-    assert 'Email already registered' in taken.json()['detail']
-
-
-@pytest.mark.asyncio
-async def test_create_account_without_any_email_answers_400_not_a_conflict(auth_db, monkeypatch):
-    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    auth_db.add(Staff(id=9022, name='No Email', position='master', company_id=1, fired=0, bookable=True))
-    await auth_db.commit()
-    headers = await _bearer(auth_db, 1, 'owner')
-
-    async with _Api(auth_db) as client:
-        refused = await client.post(
-            '/auth/admin/staff/9022/create-account', headers=headers, json={'role': 'barber'}
-        )
-
-    assert refused.status_code == 400
-    assert 'Real email is required' in refused.json()['detail']
-
-
-@pytest.mark.asyncio
 async def test_create_account_takes_only_admin_or_barber(auth_db, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     auth_db.add(

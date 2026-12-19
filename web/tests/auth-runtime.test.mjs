@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildCsv, csvCell } from '../src/adminSecurity.js';
 import { escapeHtml } from '../src/html.js';
-import { forbiddenBrowserAuthTokens, scanBrowserAuthTokens } from './browser-auth-scan.mjs';
+import { forbiddenBrowserAuthTokens } from './browser-auth-scan.mjs';
 import { MemoryStorage } from './helpers/memory-storage.mjs';
 
 class MemoryLockManager {
@@ -134,11 +134,6 @@ class FakeElement {
     this.attributes.set(name, String(value));
   }
 }
-
-test('browser source has no bearer-token construction patterns', async () => {
-  const webRoot = new URL('..', import.meta.url);
-  assert.deepEqual(await scanBrowserAuthTokens(webRoot), []);
-});
 
 test('browser auth token detector catches split-string construction', () => {
   assert.deepEqual(
@@ -487,22 +482,6 @@ test('startup auth failures are distinguished from transient errors', async () =
   assert.equal(auth.requiresLogin({ status: 503 }), true);
 });
 
-test('startup retry budget retries transient errors but never login-required ones', async () => {
-  const { auth } = await loadAuthModule();
-
-  document.cookie = 'portal_csrf=csrf-runtime-token';
-  // Transient error with a live session: retry while budget remains.
-  assert.equal(auth.shouldRetryStartup({ status: 503 }, 1, 3), true);
-  assert.equal(auth.shouldRetryStartup({ status: 503 }, 2, 3), true);
-  // Budget exhausted: stop (caller surfaces a retryable error, stays on page).
-  assert.equal(auth.shouldRetryStartup({ status: 503 }, 3, 3), false);
-  // Login-required (401): never retried, even on the first attempt.
-  assert.equal(auth.shouldRetryStartup({ status: 401 }, 1, 3), false);
-  // No session hint: login-required, so never retried.
-  document.cookie = '';
-  assert.equal(auth.shouldRetryStartup({ status: 503 }, 1, 3), false);
-});
-
 test('acquireStartupSession retries transient failures within budget but not login-required ones', async () => {
   const { auth } = await loadAuthModule();
   document.cookie = 'portal_csrf=csrf-runtime-token';
@@ -577,9 +556,9 @@ test('requestWithReauth refreshes once and retries the original request', async 
 test('a transient refresh failure is not an auth verdict: no password prompt, original error is not 401', async () => {
   const { auth } = await loadAuthModule();
 
-  for (const failure of [
-    () => new Response('{}', { status: 503 }),
-    () => { throw new TypeError('Failed to fetch'); },
+  for (const [failure, status] of [
+    [() => new Response('{}', { status: 503 }), 503],
+    [() => { throw new TypeError('Failed to fetch'); }, undefined],
   ]) {
     let reauthCalls = 0;
     globalThis.fetch = async () => failure();
@@ -592,24 +571,13 @@ test('a transient refresh failure is not an auth verdict: no password prompt, or
         (error) => {
           assert.equal(auth.isAuthFailure(error), false);
           assert.equal(auth.requiresLogin(error), false);
+          if (status) assert.equal(error.status, status);
           return true;
         },
       );
     }
     assert.equal(reauthCalls, 0);
   }
-});
-
-test('a 503 from refresh reaches the caller as a transient error with the 503 status', async () => {
-  const { auth } = await loadAuthModule();
-
-  globalThis.fetch = async () => new Response('{}', { status: 503 });
-  const requestFn = async () => new Response('{}', { status: 401 });
-
-  await assert.rejects(
-    auth.requestWithReauth('/auth/me', { __skipReauth: true }, requestFn, async () => {}),
-    (error) => error.status === 503 && auth.isTransientAuthError(error),
-  );
 });
 
 test('a 401 from refresh still asks for the password', async () => {

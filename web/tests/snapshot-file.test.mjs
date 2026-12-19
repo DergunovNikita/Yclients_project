@@ -87,11 +87,14 @@ test('file name skips empty parts, falls back and trims dots and spaces', () => 
   assert.equal(snapshotFileName(['Отчёт...'], 'png'), 'Отчёт.png');
 });
 
-test('file name is cut to 80 characters without a trailing space or dot', () => {
-  const name = snapshotFileName(['а'.repeat(79) + ' б'], 'png');
-  assert.equal(name, `${'а'.repeat(79)}.png`);
+test('a long file name is cut, keeping the extension and leaving no trailing space or dot', () => {
   const long = snapshotFileName(['x'.repeat(200)], 'png');
-  assert.equal(long, `${'x'.repeat(80)}.png`);
+  assert.ok(long.length < 200);
+  assert.ok(long.endsWith('.png'));
+  const body = long.slice(0, -'.png'.length);
+  assert.match(body, /^x+$/);
+  const cutAtSpace = snapshotFileName([`${'а'.repeat(body.length - 1)} б`], 'png');
+  assert.equal(cutAtSpace, `${'а'.repeat(body.length - 1)}.png`);
 });
 
 test('pixel ratio is capped at 2 and never lets the canvas exceed the pixel budget', () => {

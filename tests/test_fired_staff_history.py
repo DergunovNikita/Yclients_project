@@ -5,8 +5,6 @@ from datetime import date, datetime, time
 import pytest
 import pytest_asyncio
 
-import dashboard_filters
-import staff_roles
 from kpi_helpers import group_member, kpi_group
 from report_common import mark_dismissed_staff
 from report_helpers import table_rows
@@ -160,16 +158,6 @@ async def test_staff_selector_lists_a_fired_barber_only_for_his_months(http):
 
 
 @pytest.mark.asyncio
-async def test_ratings_include_a_fired_barber_of_the_period(http):
-    response = await http.get(
-        '/dashboard/reports/data', params={'report_id': 'staff_leaderboard', **JANUARY, 'company_id': 1}
-    )
-    assert response.status_code == 200
-    table = next(table for table in response.json()['data']['tables'] if table['id'] == 'revenue_barber')
-    assert 'Left in spring · уволен(а)' in {row['staff'] for row in table['rows']}
-
-
-@pytest.mark.asyncio
 async def test_report_tables_mark_a_dismissed_person_and_only_once(http):
     """A rehire leaves a dismissed card with the same name beside the live one: the tables tell them apart."""
     ratings = (await http.get(
@@ -320,19 +308,22 @@ async def test_fired_administrator_whose_last_shift_ends_the_month_takes_no_shar
 
 
 @pytest.mark.asyncio
-async def test_fired_administrator_role_does_not_bridge_a_month_he_sat_out(async_session, january_data):
+async def test_fired_administrator_takes_no_share_of_a_month_he_sat_out_between_two_worked_ones(http, async_session):
     async_session.add(Staff(id=5, name='Left desk', position='Администратор', company_id=1, fired=1, user_id=901))
     async_session.add_all([
         StaffSchedule(staff_id=5, company_id=1, date=date(2025, month, 5), slot_from=time(9), slot_to=time(18))
         for month in (1, 3)
     ])
-    await async_session.commit()
+    await _quarter_visits(async_session)
 
-    roles = await staff_roles.administrator_role_periods_by_company(
-        async_session, date(2025, 1, 1), date(2025, 3, 31), [1]
-    )
+    data = await _plan_fact(http, FEBRUARY, company_id=1)
 
-    assert roles[1][5] == [(date(2025, 1, 1), date(2025, 1, 31)), (date(2025, 3, 1), date(2025, 3, 31))]
+    clients = {
+        group['title']: _fact(group['metrics'], 'clients')
+        for group in data['groups'] if group['category'] == 'administrator'
+    }
+    assert clients.get('Left desk', 0) == 0
+    assert clients['Desk'] == _fact(data['parent_group']['metrics'], 'clients')
 
 
 @pytest.mark.asyncio
@@ -397,15 +388,19 @@ async def test_visit_outside_the_reporting_window_is_not_a_trace(http, async_ses
 
 
 @pytest.mark.asyncio
-async def test_fired_staff_months_are_asked_in_batches_over_the_whole_calendar(async_session, january_data):
+async def test_a_century_long_period_lists_a_fired_administrator_only_for_the_month_he_worked(http, async_session):
     async_session.add(Staff(id=5, name='Left desk', position='Администратор', company_id=1, fired=1, user_id=901))
     async_session.add(StaffSchedule(
         staff_id=5, company_id=1, date=date(2050, 6, 5), slot_from=time(9), slot_to=time(18),
     ))
     await async_session.commit()
-    months = dashboard_filters.month_slices(date(2000, 1, 1), date(2099, 12, 31))
 
-    # More branch ids than one query could bind for 1200 months (SQLite and asyncpg both cap parameters near 32 k).
-    active = await staff_roles.fired_staff_active_months(async_session, months, list(range(1, 21)), [5])
+    async def listed(start, end):
+        response = await http.get(
+            '/dashboard/staff', params={'company_id': 1, 'start_date': start, 'end_date': end},
+        )
+        assert response.status_code == 200
+        return {row['name'] for row in response.json()['data']}
 
-    assert [months[index][0] for index in active[(1, 5)]] == [date(2050, 6, 1)]
+    assert 'Left desk' in await listed('2000-01-01', '2099-12-31')
+    assert 'Left desk' not in await listed('2000-01-01', '2049-12-31')

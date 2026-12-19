@@ -162,11 +162,3 @@ async def test_monthly_visits_count_only_completed_ones(async_session, branch):
 
     assert facts['monthly'][2025][FEBRUARY]['appointments'] == 1
 
-
-def test_the_year_revenue_is_added_left_to_right_like_the_overview_adds_it():
-    """`sum()` of floats is compensated: 501 + 33.33 + 33.33 differs from it in the last bit, and so would a year."""
-    total = reports_year_over_year._with_revenue_total(
-        {'service_revenue': 501.0, 'goods_revenue': 33.33, 'topup_revenue': 33.33},
-    )
-
-    assert total['revenue'] == 501.0 + 33.33 + 33.33

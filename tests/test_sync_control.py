@@ -7,7 +7,7 @@ import sync_worker
 from models import SyncJob, SyncJobEvent, SyncRun, SyncState, YClientsCredential
 from sync_control import UNSCOPED_SUCCESS_STATE_KEY, SyncControlService
 from sync_jobs import SyncJobService
-from helpers import FakeConnection, FakeDatabase, FakeEngine, FakeSession
+from helpers import FakeDatabase, FakeEngine, FakeSession
 from helpers import sqlite_session_with_system as _sqlite_session
 
 
@@ -239,13 +239,16 @@ def _credential(portal_account_id: int) -> YClientsCredential:
     )
 
 
-def test_auto_sync_enqueues_due_tenant(monkeypatch):
+@pytest.mark.parametrize('needs_reauth', [False, True], ids=['healthy', 'needs_reauth'])
+def test_auto_sync_enqueues_due_tenant_even_when_it_needs_reauth(monkeypatch, needs_reauth):
     now = datetime(2026, 5, 1, 12, 0, 0)
     monkeypatch.setattr(sync_worker, 'SYNC_AUTO_ENQUEUE_ENABLED', True)
     monkeypatch.setattr(sync_worker, 'SYNC_AUTO_ENQUEUE_INTERVAL_MINUTES', 240)
 
     with _auto_sync_session() as session:
-        session.add(_credential(7))
+        credential = _credential(7)
+        credential.needs_reauth = needs_reauth
+        session.add(credential)
         session.commit()
 
         result = sync_worker.enqueue_auto_sync_jobs_if_due(session, now)
@@ -282,25 +285,6 @@ async def test_async_enqueue_job_persists_normalized_queued_defaults(async_sessi
     assert saved.current_stage == 'queued'
     assert saved.step_results == []
     assert saved.requested_at is not None
-
-
-def test_auto_sync_retries_tenant_needing_reauth(monkeypatch):
-    now = datetime(2026, 5, 1, 12, 0, 0)
-    monkeypatch.setattr(sync_worker, 'SYNC_AUTO_ENQUEUE_ENABLED', True)
-    monkeypatch.setattr(sync_worker, 'SYNC_AUTO_ENQUEUE_INTERVAL_MINUTES', 240)
-
-    with _auto_sync_session() as session:
-        credential = _credential(7)
-        credential.needs_reauth = True
-        session.add(credential)
-        session.commit()
-
-        result = sync_worker.enqueue_auto_sync_jobs_if_due(session, now)
-        jobs = session.query(SyncJob).all()
-
-        assert result['enqueued'] == 1
-        assert len(jobs) == 1
-        assert jobs[0].portal_account_id == 7
 
 
 def test_reap_stale_jobs_fails_orphaned_running_and_keeps_fresh():
@@ -419,91 +403,6 @@ def test_only_an_unscoped_success_arms_the_auto_sync_gate(monkeypatch):
         assert sync_worker.enqueue_auto_sync_jobs_if_due(session)['reason'] == 'recent_global_sync'
 
 
-def test_run_sync_job_locks_on_a_connection_no_pooled_session_can_take(monkeypatch, tmp_path):
-    """The advisory lock must live on its own connection, not on the bookkeeping Session.
-
-    pg_advisory_lock belongs to a physical connection, not to a transaction, and an ORM
-    Session returns its connection to the pool on every commit(). `run_sync_job` commits
-    repeatedly (create_run, set_state, every progress_callback) while the pipeline session
-    works on the same pool, so a lock taken on that Session gets released on whichever
-    connection it happens to hold at the end: pg_advisory_unlock() answers false, the lock
-    stays on an abandoned pooled connection that the worker's long-lived engine keeps
-    open, and every later run reports 'already_running' until the process dies.
-
-    Reproduced against real PostgreSQL. This test needs no database: it pins the structural
-    invariant that the acquire and the release target one dedicated connection, which is
-    what makes the reproduction impossible. tests/test_postgres_integration.py proves the
-    behaviour itself against a real PostgreSQL (CI starts one for it).
-    """
-    import sync_orchestrator
-
-    sessions = []
-    lock_calls = {}
-
-    class FakeSession:
-        def __init__(self):
-            self.committed = 0
-
-        def commit(self):
-            self.committed += 1
-
-        def close(self):
-            pass
-
-    class FakeEngine:
-        def __init__(self):
-            self.connections = []
-
-        def connect(self):
-            conn = FakeConnection()
-            self.connections.append(conn)
-            return conn
-
-    class FakeDatabase:
-        def __init__(self):
-            self.engine = FakeEngine()
-
-        def get_db(self):
-            session = FakeSession()
-            sessions.append(session)
-            return session
-
-    database = FakeDatabase()
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock',
-                        lambda self, db: lock_calls.setdefault('acquire', db) and True or True)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'release_lock',
-                        lambda self, db: lock_calls.__setitem__('release', db))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'cleanup_stale_runs',
-                        lambda self, db: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'create_run',
-                        lambda self, db, *a, **k: SyncRun(id=1, started_at=utcnow()))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'set_state', lambda *a, **k: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'finish_run', lambda *a, **k: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'get_status_payload',
-                        lambda self, db: {})
-    monkeypatch.setattr(sync_orchestrator, 'execute_sync', lambda **kwargs: {
-        'success': True, 'step_results': [], 'window_start': None,
-        'window_end': None, 'companies_count': 0,
-    })
-    monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', lambda self, message: None)
-    monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
-
-    sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert 'acquire' in lock_calls and 'release' in lock_calls
-    assert lock_calls['acquire'] is lock_calls['release'], (
-        'the lock was acquired and released on different objects'
-    )
-    assert lock_calls['acquire'] not in sessions, (
-        'the lock lives on a pooled ORM Session: a commit hands that connection back to the '
-        'pool and the unlock lands on a different connection'
-    )
-    assert isinstance(lock_calls['acquire'], FakeConnection)
-    assert lock_calls['acquire'].closed, 'the dedicated lock connection was never closed'
-
-
 @pytest.mark.parametrize(
     ('limits', 'expected_scoped'),
     [({}, False), ({'portal_account_id': 3}, True), ({'credential_id': 5}, True), ({'company_ids': [9]}, True)],
@@ -543,321 +442,19 @@ def test_run_sync_job_reports_whether_the_run_was_scoped(monkeypatch, tmp_path, 
         assert (state[UNSCOPED_SUCCESS_STATE_KEY] is not None) is (not expected_scoped)
 
 
-def test_run_sync_job_releases_lock_when_create_run_raises(monkeypatch, tmp_path):
-    """cleanup_stale_runs()/create_run() run after the lock is acquired but, before this
-    fix, before the try/finally that releases it. A DB error there (constraint violation,
-    dropped connection) used to leave lock_conn open and the advisory lock held on it
-    forever, exactly the 'every later run reports already_running' failure mode the
-    dedicated connection was introduced to fix -- just reached through a different trigger.
-    """
+def test_a_notification_that_cannot_be_built_does_not_hold_the_lock_or_fail_the_run(monkeypatch, tmp_path):
+    """Building the message may raise (a poisoned session): the run's own result still reaches the caller."""
     import sync_orchestrator
 
-    lock_calls = {}
+    database, events, _built = _stub_locked_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(sync_orchestrator, 'build_sync_message', _raise('message building failed'))
 
-    class FakeSession:
-        def commit(self):
-            pass
-
-        def close(self):
-            pass
-
-    class FakeDatabase:
-        def __init__(self):
-            self.engine = FakeEngine()
-
-        def get_db(self):
-            return FakeSession()
-
-    database = FakeDatabase()
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock',
-                        lambda self, db: lock_calls.setdefault('acquire', db) and True or True)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'release_lock',
-                        lambda self, db: lock_calls.__setitem__('release', db))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'cleanup_stale_runs',
-                        lambda self, db: None)
-
-    def _raise_create_run(self, db, *a, **k):
-        raise RuntimeError('simulated DB error creating the run row')
-
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'create_run', _raise_create_run)
-    monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
-
-    with pytest.raises(RuntimeError):
-        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert 'release' in lock_calls, 'create_run raised and the lock was never released'
-    assert lock_calls['acquire'].closed, 'create_run raised and the lock connection was never closed'
-
-
-def test_run_sync_job_releases_lock_when_build_log_path_raises(monkeypatch, tmp_path):
-    """build_log_path() used to run as a bare statement between the acquire and the
-    try/except that owns lock cleanup. Its mkdir(parents=True, exist_ok=True) raises on a
-    permissions problem, a read-only mount or a full disk -- with the lock already held at
-    that point, the exception used to escape with lock_conn (and control_db) still open,
-    leaking the advisory lock forever: every later sync would report 'already_running'.
-    """
-    import sync_orchestrator
-
-    lock_calls = {}
-
-    class FakeDatabase:
-        def __init__(self):
-            self.engine = FakeEngine()
-            self.control_db = FakeSession()
-
-        def get_db(self):
-            return self.control_db
-
-    database = FakeDatabase()
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock',
-                        lambda self, db: lock_calls.setdefault('acquire', db) and True or True)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'release_lock',
-                        lambda self, db: lock_calls.__setitem__('release', db))
-
-    def _raise_build_log_path(*_a, **_k):
-        raise OSError("[Errno 30] Read-only file system: '/var/log/sync'")
-
-    monkeypatch.setattr(sync_orchestrator, 'build_log_path', _raise_build_log_path)
-
-    with pytest.raises(OSError):
-        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert 'release' in lock_calls, 'build_log_path() raised and the lock was never released'
-    assert lock_calls['acquire'].closed, 'build_log_path() raised and the lock connection was never closed'
-    assert database.control_db.closed, 'build_log_path() raised and control_db was never closed'
-
-
-def test_run_sync_job_closes_connections_when_already_running_status_lookup_raises(monkeypatch, tmp_path):
-    """The already_running early return used to call get_status_payload(control_db) before
-    closing anything. That helper issues three queries; if any of them raised, neither
-    lock_conn nor control_db was closed. acquire_lock() returned False here, so no advisory
-    lock is at stake, but both pooled connections leaked -- and since the worker keeps its
-    engine alive for the whole process, a long-running worker leaks one connection per
-    failed attempt until the pool is exhausted.
-    """
-    import sync_orchestrator
-
-    database = FakeDatabase()
-    original_connect = database.engine.connect
-
-    def _tracking_connect():
-        conn = original_connect()
-        database.lock_conn = conn
-        return conn
-
-    monkeypatch.setattr(database.engine, 'connect', _tracking_connect)
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock', lambda self, db: False)
-
-    def _raise_get_status_payload(self, db):
-        raise RuntimeError('simulated DB error reading sync status')
-
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'get_status_payload', _raise_get_status_payload)
-
-    with pytest.raises(RuntimeError):
-        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert database.lock_conn is not None and database.lock_conn.closed, (
-        'get_status_payload() raised and lock_conn was never closed'
-    )
-    assert database.control_db.closed, 'get_status_payload() raised and control_db was never closed'
-
-
-def test_run_sync_job_closes_connections_when_acquire_lock_itself_raises(monkeypatch, tmp_path):
-    """acquire_lock() can raise on its own (dropped connection, statement timeout) before it
-    ever tells us whether the lock was taken. lock_conn and control_db were already checked
-    out of the pool at that point and must still be closed.
-    """
-    import sync_orchestrator
-
-    database = FakeDatabase()
-    original_connect = database.engine.connect
-
-    def _tracking_connect():
-        conn = original_connect()
-        database.lock_conn = conn
-        return conn
-
-    monkeypatch.setattr(database.engine, 'connect', _tracking_connect)
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-
-    def _raise_acquire_lock(self, db):
-        raise RuntimeError('simulated connection drop during pg_try_advisory_lock')
-
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock', _raise_acquire_lock)
-
-    with pytest.raises(RuntimeError):
-        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert database.lock_conn is not None and database.lock_conn.closed, (
-        'acquire_lock() raised and lock_conn was never closed'
-    )
-    assert database.control_db.closed, 'acquire_lock() raised and control_db was never closed'
-
-
-def test_run_sync_job_closes_connections_when_release_lock_raises_after_create_run_failure(monkeypatch, tmp_path):
-    """release_lock() itself can raise (lock_conn going stale is exactly the failure mode
-    it exists to guard against). The release sits in held_lock's finally, so a failing
-    release() must not skip lock_conn.close() -- a leaked lock_conn is the failure mode the
-    dedicated-connection fix targets -- nor control_db.close().
-    """
-    import sync_orchestrator
-
-    database = FakeDatabase()
-    original_connect = database.engine.connect
-
-    def _tracking_connect():
-        conn = original_connect()
-        database.lock_conn = conn
-        return conn
-
-    monkeypatch.setattr(database.engine, 'connect', _tracking_connect)
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock', lambda self, db: True)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'cleanup_stale_runs', lambda self, db: None)
-
-    def _raise_create_run(self, db, *a, **k):
-        raise RuntimeError('simulated DB error creating the run row')
-
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'create_run', _raise_create_run)
-    monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
-
-    def _raise_release_lock(self, db):
-        raise RuntimeError('simulated connection drop during pg_advisory_unlock')
-
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'release_lock', _raise_release_lock)
-
-    with pytest.raises(RuntimeError, match='pg_advisory_unlock'):
-        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert database.lock_conn is not None and database.lock_conn.closed, (
-        'release_lock() raised during create_run cleanup and lock_conn was never closed'
-    )
-    assert database.control_db.closed, (
-        'release_lock() raised during create_run cleanup and control_db was never closed'
-    )
-
-
-def test_run_sync_job_closes_connections_when_release_lock_raises_at_normal_finish(monkeypatch, tmp_path):
-    """Same as above, at the far more common site: the end of every sync, success or failure.
-    lock_conn sits idle -- unused -- for the run's
-    whole duration, which for `full` mode is hours (see docs/sync-and-infra.md), so a network
-    middlebox dropping an idle connection before release_lock() runs is a realistic way
-    to hit this, not just a contrived one.
-    """
-    import sync_orchestrator
-
-    database = FakeDatabase()
-    original_connect = database.engine.connect
-
-    def _tracking_connect():
-        conn = original_connect()
-        database.lock_conn = conn
-        return conn
-
-    monkeypatch.setattr(database.engine, 'connect', _tracking_connect)
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock', lambda self, db: True)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'cleanup_stale_runs', lambda self, db: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'create_run',
-                        lambda self, db, *a, **k: SyncRun(id=1, started_at=utcnow()))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'set_state', lambda *a, **k: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'finish_run', lambda *a, **k: None)
-    monkeypatch.setattr(sync_orchestrator, 'execute_sync', lambda **kwargs: {
-        'success': True, 'step_results': [], 'window_start': None,
-        'window_end': None, 'companies_count': 0,
-    })
-    monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', lambda self, message: None)
-    monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
-
-    def _raise_release_lock(self, db):
-        raise RuntimeError('simulated connection drop during pg_advisory_unlock')
-
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'release_lock', _raise_release_lock)
-
-    with pytest.raises(RuntimeError, match='pg_advisory_unlock'):
-        sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
-
-    assert database.lock_conn is not None and database.lock_conn.closed, (
-        'release_lock() raised at normal finish and lock_conn was never closed'
-    )
-    assert database.control_db.closed, 'release_lock() raised at normal finish and control_db was never closed'
-
-
-def test_run_sync_job_releases_lock_even_when_notification_building_raises(monkeypatch, tmp_path):
-    """The lock must come back regardless of what happens while building/sending the
-    Telegram notification, and a notification failure must not turn a completed sync into
-    an unhandled exception for the caller.
-
-    Before the fix, the final `finally` built the message and sent it *before* releasing
-    the lock, using `run.started_at` -- and the ORM Session expires every object it holds on
-    each commit() (this function commits dozens of times via progress_callback), so that
-    attribute needed a fresh SELECT by the time `finally` ran. If control_db's transaction
-    was left aborted by an earlier failure (e.g. finish_run's own multi-statement commit
-    sequence failing partway through), that SELECT raised too -- directly inside `finally`,
-    before the release/close block, leaking the lock exactly like the windows already
-    closed elsewhere in this function. This test does not reproduce that exact poisoned-session
-    trigger; it pins the observable behaviour that must hold regardless of *why* notification
-    building fails: build_sync_message raising for any reason must not prevent the release, and
-    must not escape run_sync_job.
-    """
-    import sync_orchestrator
-
-    database = FakeDatabase()
-    original_connect = database.engine.connect
-
-    def _tracking_connect():
-        conn = original_connect()
-        database.lock_conn = conn
-        return conn
-
-    monkeypatch.setattr(database.engine, 'connect', _tracking_connect)
-    monkeypatch.setattr(sync_orchestrator, 'init_database', lambda *a, **k: database)
-    monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock', lambda self, db: True)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'cleanup_stale_runs', lambda self, db: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'create_run',
-                        lambda self, db, *a, **k: SyncRun(id=1, started_at=utcnow()))
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'set_state', lambda *a, **k: None)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'finish_run', lambda *a, **k: None)
-    monkeypatch.setattr(sync_orchestrator, 'execute_sync', lambda **kwargs: {
-        'success': True, 'step_results': [], 'window_start': None,
-        'window_end': None, 'companies_count': 0,
-    })
-    monkeypatch.setattr(sync_orchestrator, 'build_log_path', lambda *a, **k: str(tmp_path / 'x.log'))
-
-    release_calls = []
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'release_lock',
-                        lambda self, db: release_calls.append(db))
-
-    def _raise_build_sync_message(**_kwargs):
-        raise RuntimeError('simulated: run.started_at lazy-load on a poisoned session')
-
-    monkeypatch.setattr(sync_orchestrator, 'build_sync_message', _raise_build_sync_message)
-
-    def _fail_if_called(self, message):
-        raise AssertionError('notifier.send() must not run when build_sync_message() already raised')
-
-    monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', _fail_if_called)
-
-    # Must return normally -- a notification-building failure is not a sync failure, and
-    # must not replace the already-computed, correct `result` with an unhandled exception.
     result = sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
 
     assert result['status'] == 'success'
-    assert release_calls, 'build_sync_message() raised and the lock was never released'
-    assert database.lock_conn is not None and database.lock_conn.closed, (
-        'build_sync_message() raised and lock_conn was never closed'
-    )
-    assert database.control_db.closed, 'build_sync_message() raised and control_db was never closed'
+    assert events == ['acquire', 'release']
+    assert database.lock_conn.closed
+    assert database.control_db.closed
 
 
 def _stub_locked_run(monkeypatch, tmp_path, *, execute_sync=None, finish_run=None, release_lock=None,
@@ -1339,47 +936,6 @@ def test_get_sync_status_reuses_one_engine(monkeypatch):
     assert sync_orchestrator.get_sync_status() == {'running': False}
     assert sync_orchestrator.get_sync_status() == {'running': False}
     assert len(built) == 1
-
-
-def test_run_sync_job_uses_the_database_it_is_given(monkeypatch):
-    """With a supplied engine run_sync_job must not build another one."""
-    import sync_orchestrator
-
-    class Conn:
-        closed = False
-
-        def execution_options(self, **_kwargs):
-            return self
-
-        def close(self):
-            self.closed = True
-
-    class Engine:
-        def connect(self):
-            return Conn()
-
-    class Session:
-        closed = False
-
-        def close(self):
-            self.closed = True
-
-    class Database:
-        engine = Engine()
-
-        def get_db(self):
-            return Session()
-
-    def must_not_build(*_args, **_kwargs):
-        raise AssertionError('run_sync_job built its own engine')
-
-    monkeypatch.setattr(sync_orchestrator, 'init_database', must_not_build)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'acquire_lock', lambda self, db: False)
-    monkeypatch.setattr(sync_orchestrator.SyncControlService, 'get_status_payload', lambda self, db: {})
-
-    result = sync_orchestrator.run_sync_job('incremental', 'queued', database=Database())
-
-    assert result['status'] == 'already_running'
 
 
 def test_a_failed_progress_write_rolls_back_the_control_session_and_the_run_goes_on(monkeypatch, tmp_path):

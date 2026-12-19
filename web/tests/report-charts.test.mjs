@@ -89,19 +89,26 @@ test('every series colour is written in a form Chart.js parses', () => {
   }
 });
 
-test('value labels are hidden by width and by stacking, not by their product', () => {
-  // A month of daily revenue is labellable; the old points-only guard hid it at 24.
-  assert.equal(shouldRenderChartDataLabels({ type: 'bar', pointCount: 31, datasetCount: 1 }), true);
-  assert.equal(shouldRenderChartDataLabels({ type: 'line', pointCount: 31, datasetCount: 2 }), true);
-  // Records by period carries three series and keeps its labels over a short range.
-  assert.equal(shouldRenderChartDataLabels({ type: 'line', pointCount: 20, datasetCount: 3 }), true);
-  // The same chart over a full month is 93 values and goes back to being unlabelled.
-  assert.equal(shouldRenderChartDataLabels({ type: 'line', pointCount: 31, datasetCount: 3 }), false);
-  // A quarter of daily points outruns the axis width whatever the series count.
-  assert.equal(shouldRenderChartDataLabels({ type: 'bar', pointCount: 92, datasetCount: 1 }), false);
-  // 12 months across 9 years is 108 labels stacked on top of each other.
-  assert.equal(shouldRenderChartDataLabels({ type: 'line', pointCount: 12, datasetCount: 9 }), false);
-  assert.equal(shouldRenderChartDataLabels({ type: 'doughnut', pointCount: 300, datasetCount: 9 }), true);
+test('value labels give way as a chart gets crowded, and an arc chart always keeps them', () => {
+  const labelled = (type, pointCount, datasetCount) => shouldRenderChartDataLabels({ type, pointCount, datasetCount });
+  // A month of daily revenue is labellable; a year-over-year chart of 9 years over 12 months is not.
+  assert.equal(labelled('bar', 31, 1), true);
+  assert.equal(labelled('line', 31, 2), true);
+  assert.equal(labelled('line', 20, 3), true);
+  assert.equal(labelled('bar', 92, 1), false);
+  assert.equal(labelled('line', 31, 3), false);
+  assert.equal(labelled('line', 12, 9), false);
+  assert.equal(labelled('doughnut', 300, 9), true);
+  for (const type of ['bar', 'line']) {
+    for (let datasets = 1; datasets <= 9; datasets += 1) {
+      let seenHidden = false;
+      for (let points = 1; points <= 200; points += 1) {
+        const shown = labelled(type, points, datasets);
+        if (seenHidden) assert.equal(shown, false, `${type} ${points} points x ${datasets} came back`);
+        if (!shown) seenHidden = true;
+      }
+    }
+  }
 });
 
 test('each axis is formatted by the series that measures on it', () => {
@@ -120,19 +127,30 @@ test('each axis is formatted by the series that measures on it', () => {
   assert.equal(axisValueFormat({}, 'y'), 'number');
 });
 
-test('the default compare window is the previous window of the same length', () => {
-  assert.deepEqual(
-    defaultComparePeriod('2026-08-01', '2026-08-31'),
-    { start: '2026-07-01', end: '2026-07-31' },
-  );
-  assert.deepEqual(
-    defaultComparePeriod('2026-09-01', '2026-09-01'),
-    { start: '2026-08-31', end: '2026-08-31' },
-  );
-  assert.deepEqual(
-    defaultComparePeriod('2026-04-01', '2026-04-30'),
-    { start: '2026-03-02', end: '2026-03-31' },
-  );
+const COMPARE_WINDOWS = [
+  ['2026-08-01', '2026-08-31', { start: '2026-07-01', end: '2026-07-31' }],
+  ['2026-09-01', '2026-09-01', { start: '2026-08-31', end: '2026-08-31' }],
+  ['2026-04-01', '2026-04-30', { start: '2026-03-02', end: '2026-03-31' }],
+  ['2025-11-01', '2025-11-30', { start: '2025-10-02', end: '2025-10-31' }],
+  ['2026-02-01', '2026-02-28', { start: '2026-01-04', end: '2026-01-31' }],
+  ['2026-09-01', '2026-09-05', { start: '2026-08-27', end: '2026-08-31' }],
+  // A zone with DST: March is an hour short of 31 elapsed days, November gains one; the calendar length must hold.
+  ['2026-03-01', '2026-03-31', { start: '2026-01-29', end: '2026-02-28' }],
+  ['2026-11-01', '2026-11-30', { start: '2026-10-02', end: '2026-10-31' }],
+];
+
+test('the default compare window is the previous window of the same length, in any viewer timezone', () => {
+  const original = process.env.TZ;
+  try {
+    for (const zone of ['Europe/Moscow', 'UTC', 'America/Los_Angeles', 'Pacific/Kiritimati']) {
+      process.env.TZ = zone;
+      for (const [start, end, expected] of COMPARE_WINDOWS) {
+        assert.deepEqual(defaultComparePeriod(start, end), expected, `${start}..${end} in ${zone}`);
+      }
+    }
+  } finally {
+    process.env.TZ = original;
+  }
   assert.equal(defaultComparePeriod('', '2026-08-31'), null);
   assert.equal(defaultComparePeriod('2026-08-31', '2026-08-01'), null);
 });
@@ -165,26 +183,6 @@ test('the month picker shows back only the window a month would have produced', 
   assert.equal(monthOfRange('', '', today), '');
 });
 
-test('a period crossing a DST switch keeps its calendar length', () => {
-  const original = process.env.TZ;
-  try {
-    // Moscow has had no DST since 2014, so the switch has to be looked for elsewhere.
-    process.env.TZ = 'America/Los_Angeles';
-    // March springs forward: 31 calendar days, but an hour short of 31 elapsed days.
-    assert.deepEqual(
-      defaultComparePeriod('2026-03-01', '2026-03-31'),
-      { start: '2026-01-29', end: '2026-02-28' },
-    );
-    // November falls back and gains one.
-    assert.deepEqual(
-      defaultComparePeriod('2026-11-01', '2026-11-30'),
-      { start: '2026-10-02', end: '2026-10-31' },
-    );
-  } finally {
-    process.env.TZ = original;
-  }
-});
-
 test('the compare window follows the period only until the user picks one', () => {
   assert.equal(shouldAdoptComparePeriod({ compareStart: '', compareEnd: '', autoPeriod: null }), true);
 
@@ -208,63 +206,6 @@ test('the compare window follows the period only until the user picks one', () =
   }), false);
   // Clearing both fields drops the comparison on purpose: a new period must not revive it.
   assert.equal(shouldAdoptComparePeriod({ compareStart: '', compareEnd: '', autoPeriod: auto }), false);
-});
-
-test('the pre-filled compare window matches the backend baseline when no preset is in play', () => {
-  // The reports page renders two deltas for the same metric: the segments table computes
-  // its own against `DateRange.previous_period(None)`, and the comparison block uses the
-  // window pre-filled here. A month shorter than its predecessor is where a calendar-based
-  // rule and this day-based one part ways, so those are the cases worth pinning.
-  // Mirrors tests/test_dashboard_overview.py::test_previous_period_steps_back_by_the_presets_own_unit.
-  assert.deepEqual(
-    defaultComparePeriod('2025-11-01', '2025-11-30'),
-    { start: '2025-10-02', end: '2025-10-31' },
-  );
-  assert.deepEqual(
-    defaultComparePeriod('2026-02-01', '2026-02-28'),
-    { start: '2026-01-04', end: '2026-01-31' },
-  );
-  assert.deepEqual(
-    defaultComparePeriod('2026-09-01', '2026-09-05'),
-    { start: '2026-08-27', end: '2026-08-31' },
-  );
-});
-
-test('the compare window does not depend on the viewer timezone', () => {
-  const original = process.env.TZ;
-  try {
-    for (const zone of ['Europe/Moscow', 'UTC', 'America/Los_Angeles', 'Pacific/Kiritimati']) {
-      process.env.TZ = zone;
-      assert.deepEqual(
-        defaultComparePeriod('2026-08-01', '2026-08-31'),
-        { start: '2026-07-01', end: '2026-07-31' },
-        `compare window drifted in ${zone}`,
-      );
-    }
-  } finally {
-    process.env.TZ = original;
-  }
-});
-
-test('a link tells us whether its compare window is ours to move', () => {
-  const period = { start: '2026-09-01', end: '2026-09-30' };
-  const auto = defaultComparePeriod(period.start, period.end);
-
-  // The window an earlier filter change wrote into the URL keeps following the period.
-  assert.deepEqual(
-    comparePeriodOnLoad({ ...period, compareStart: auto.start, compareEnd: auto.end }),
-    { autoPeriod: { start: auto.start, end: auto.end }, ours: true },
-  );
-  // A year-over-year window nobody would have written for this period is the sender's.
-  assert.deepEqual(
-    comparePeriodOnLoad({ ...period, compareStart: '2025-09-01', compareEnd: '2025-09-30' }),
-    { autoPeriod: null, ours: false },
-  );
-  // No window at all leaves us free to offer the default.
-  assert.deepEqual(
-    comparePeriodOnLoad({ ...period, compareStart: '', compareEnd: '' }),
-    { autoPeriod: null, ours: true },
-  );
 });
 
 test('the compare window survives a reload and keeps following the period', () => {

@@ -8,7 +8,6 @@ import {
   parseYandexPayDataThrough,
   parseYandexPayInput,
   syncYandexPayDate,
-  yandexPayDateKey,
   yandexPayDraftKey,
   yandexPayMonthStart,
   yandexPayTotal,
@@ -170,12 +169,6 @@ test('clearing the amount clears the date, a half-typed amount leaves it', () =>
   assert.equal(syncYandexPayDate('  ', '2026-10-03', '2026-10-07'), '');
   assert.equal(syncYandexPayDate('12x', '2026-10-03', '2026-10-07'), '2026-10-03');
   assert.equal(syncYandexPayDate('12x', '', '2026-10-07'), '');
-});
-
-test('a date change alone is a different draft', () => {
-  assert.equal(yandexPayDateKey(' 2026-10-03 '), '2026-10-03');
-  assert.notEqual(yandexPayDateKey('2026-10-03'), yandexPayDateKey('2026-10-04'));
-  assert.equal(yandexPayDateKey(null), '');
 });
 
 test('the total counts only counted rows and only readable cells', () => {

@@ -204,16 +204,6 @@ def test_the_category_of_the_month_does_not_depend_on_the_order_the_rows_arrive_
     assert staff_roles.newest_plan_categories(input_rows, metric_rows) == {(1, 10): expected}
 
 
-def test_a_plan_row_filed_under_another_branch_names_nobody_in_this_one():
-    """Catches the category of an employee read from a row of another branch (a mis-filed sheet row): the roles key
-    plan rows by branch too, and two readers must not disagree about whose row it is."""
-    stray = _plan_row(1, 'administrator', NEWER, company_id=2)
-
-    assert staff_roles.newest_plan_categories([], [stray, _plan_row(2, 'barber', OLDER)]) == {
-        (1, 10): 'barber', (2, 10): 'administrator',
-    }
-
-
 @pytest.mark.asyncio
 async def test_a_stray_row_of_another_branch_does_not_make_the_editors_see_an_administrator(async_session):
     """Catches the editors' administrator set counting a plan row filed under another branch: the monthly roles
@@ -300,15 +290,26 @@ async def test_the_editor_ignores_a_sheet_row_without_a_category_when_it_picks_o
 
 
 @pytest.mark.asyncio
-async def test_a_new_staff_row_with_nothing_typed_takes_the_newest_sheet_category(async_session, freeze_now):
-    """Catches the oldest of the sheet rows deciding: the readers go by the newest, and the save must leave the
-    month as they read it, every row under that one category."""
-    person = STAFF_PAYLOAD['administrator']  # the default of the position, against the newest sheet row
+@pytest.mark.parametrize(
+    'sheet_rows',
+    [
+        pytest.param([('administrator', OLDER, 'revenue'), ('barber', NEWER, 'opz_qty')], id='the newest row'),
+        pytest.param(
+            [('barber', NEWER, 'revenue'), ('administrator', OLDER, 'opz_qty')], id='the newest row stored first',
+        ),
+        pytest.param([('barber', OLDER, 'revenue'), (None, NEWER, 'opz_qty')], id='a newer row naming no category'),
+    ],
+)
+async def test_a_new_staff_row_with_nothing_typed_takes_the_category_the_readers_see_in_the_sheet_rows(
+    async_session, freeze_now, sheet_rows
+):
+    """Catches the oldest, the last-read or a category-less sheet row deciding: the readers go by the newest row
+    that names a category, and the save must leave the month as they read it, every row under that one category."""
+    person = STAFF_PAYLOAD['administrator']  # the default of the position, against the sheet rows
     await _seed_people(async_session)
-    async_session.add_all([
-        _metric_row(20, 'administrator', OLDER, code='revenue'),
-        _metric_row(20, 'barber', NEWER, code='opz_qty'),
-    ])
+    for category, at, code in sheet_rows:
+        async_session.add(_metric_row(20, category, at, code=code))
+        await async_session.flush()
     await async_session.commit()
     freeze_now(SAVED_AT)
 
@@ -321,53 +322,9 @@ async def test_a_new_staff_row_with_nothing_typed_takes_the_newest_sheet_categor
     saved_input = (await async_session.execute(
         select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 20)
     )).scalar_one()
-    assert set(rows) == {saved_input} == {'barber'}
+    assert saved_input == 'barber'
+    assert {category for category in rows if category is not None} == {'barber'}
     assert await _readers_say_administrator(async_session, 20) == _everyone(False)
-
-
-@pytest.mark.asyncio
-async def test_the_newest_sheet_category_is_the_one_adopted_whatever_order_the_rows_were_stored_in(
-    async_session, freeze_now
-):
-    """Catches the foreign rows being read in no order: the adopted category would be the last row the database
-    returned, not the newest, and the older row stored later is the one that wins on a plain read of the table."""
-    person = STAFF_PAYLOAD['administrator']
-    await _seed_people(async_session)
-    async_session.add(_metric_row(20, 'barber', NEWER, code='revenue'))
-    await async_session.flush()
-    async_session.add(_metric_row(20, 'administrator', OLDER, code='opz_qty'))
-    await async_session.commit()
-    freeze_now(SAVED_AT)
-
-    await save_plan_settings(async_session, MONTH, [BRANCH], [person], actor_user_id=None, portal_account_id=None)
-
-    async_session.expire_all()
-    saved_input = (await async_session.execute(
-        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 20)
-    )).scalar_one()
-    assert saved_input == 'barber'
-
-
-@pytest.mark.asyncio
-async def test_a_sheet_row_without_a_category_is_not_adopted(async_session, freeze_now):
-    """Catches the newest sheet row naming no category being adopted as the category of the person: the column
-    takes none, and the save would fail instead of keeping the category the older rows give."""
-    person = STAFF_PAYLOAD['administrator']
-    await _seed_people(async_session)
-    async_session.add_all([
-        _metric_row(20, 'barber', OLDER, code='revenue'),
-        _metric_row(20, None, NEWER, code='opz_qty'),
-    ])
-    await async_session.commit()
-    freeze_now(SAVED_AT)
-
-    await save_plan_settings(async_session, MONTH, [BRANCH], [person], actor_user_id=None, portal_account_id=None)
-
-    async_session.expire_all()
-    saved_input = (await async_session.execute(
-        select(PlanStaffInput.staff_category).where(PlanStaffInput.staff_id == 20)
-    )).scalar_one()
-    assert saved_input == 'barber'
 
 
 @pytest.mark.asyncio

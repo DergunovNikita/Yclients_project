@@ -118,20 +118,21 @@ def test_services_tied_on_revenue_and_units_go_by_title_ascending_then_service_i
     ]
 
 
-def test_extra_services_tied_on_units_and_revenue_go_by_title_ascending():
-    count_rows = [counted('z', 'Я', 2, service_id=1), counted('a', 'А', 2, service_id=2)]
-    paid_rows = [paid('z', 'Я', 100.0), paid('a', 'А', 100.0)]
-
-    assert titles(merge(count_rows, paid_rows, only_extra=True)) == ['А', 'Я']
-
-
-def test_extra_services_tied_on_title_too_go_by_service_id():
-    count_rows = [counted('b', 'Same', 2, service_id=7), counted('a', 'Same', 2, service_id=3)]
-    paid_rows = [paid('b', 'Same', 100.0), paid('a', 'Same', 100.0)]
+@pytest.mark.parametrize(
+    ('titles_and_ids', 'expected_ids'),
+    [
+        ([('Я', 1), ('А', 2)], [2, 1]),
+        ([('Same', 7), ('Same', 3)], [3, 7]),
+    ],
+    ids=['title_ascending', 'service_id_when_title_ties'],
+)
+def test_extra_services_tied_on_units_and_revenue_go_by_title_then_service_id(titles_and_ids, expected_ids):
+    count_rows = [counted(f'k{sid}', title, 2, service_id=sid) for title, sid in titles_and_ids]
+    paid_rows = [paid(f'k{sid}', title, 100.0, service_id=sid) for title, sid in titles_and_ids]
 
     rows = merge(count_rows, paid_rows, only_extra=True)
 
-    assert [row['service_id'] for row in rows] == [3, 7]
+    assert [row['service_id'] for row in rows] == expected_ids
 
 
 def test_a_tie_on_the_primary_figure_is_broken_by_the_secondary_before_the_title():

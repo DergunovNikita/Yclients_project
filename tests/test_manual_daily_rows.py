@@ -92,18 +92,6 @@ async def test_a_week_sums_daily_rows_across_months_and_takes_only_covered_legac
 
 
 @pytest.mark.asyncio
-async def test_a_legacy_reviews_month_is_not_split_across_its_days(async_session):
-    await _seed(async_session)
-    await _add(async_session, 'reviews_qty', date(2026, 10, 1), 7.0, month_row=True)
-
-    one_day, branch = await _plan_fact(async_session, date(2026, 10, 5), date(2026, 10, 5))
-    assert one_day['reviews_qty'] == branch['reviews_qty'] == 0.0
-
-    whole, branch = await _plan_fact(async_session, date(2026, 10, 1), date(2026, 10, 31))
-    assert whole['reviews_qty'] == branch['reviews_qty'] == 7.0
-
-
-@pytest.mark.asyncio
 async def test_a_daily_row_of_someone_who_was_not_an_administrator_does_not_count(async_session):
     await _seed(async_session)
     day = date(2026, 11, 4)

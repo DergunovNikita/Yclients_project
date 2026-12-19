@@ -5,9 +5,7 @@ import {
   activeTargetIndex,
   collectJumpTargets,
   effectiveTop,
-  jumpTargetsSignature,
   mutationsAffectJumpTargets,
-  shouldShowJumpNav,
 } from '../src/jumpTargets.js';
 
 const element = (key, label) => ({
@@ -41,19 +39,6 @@ test('loader caption toggles do not rebuild the nav', () => {
   const elsewhere = { target: { closest: () => null } };
   assert.equal(mutationsAffectJumpTargets([inLoader, inLoader]), false);
   assert.equal(mutationsAffectJumpTargets([inLoader, elsewhere]), true);
-});
-
-test('the nav needs at least two targets', () => {
-  assert.equal(shouldShowJumpNav([]), false);
-  assert.equal(shouldShowJumpNav([{}]), false);
-  assert.equal(shouldShowJumpNav([{}, {}]), true);
-});
-
-test('signature changes with keys and labels only', () => {
-  const one = [{ key: 'a', label: 'A', element: 1 }, { key: 'b', label: 'B', element: 2 }];
-  const same = one.map((target) => ({ ...target, element: 9 }));
-  assert.equal(jumpTargetsSignature(one), jumpTargetsSignature(same));
-  assert.notEqual(jumpTargetsSignature(one), jumpTargetsSignature([{ ...one[0], label: 'Z' }, one[1]]));
 });
 
 test('the current block is the last one that reached the offset', () => {

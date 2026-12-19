@@ -72,7 +72,13 @@ test('title validation matches the backend: collapsed whitespace, code points, n
   assert.equal(groupTitleProblem('Wax\u0007'), 'dash.kpiGroupTitleInvalid');
   assert.equal(groupTitleProblem('\ud83d\udc88'.repeat(60)), null);
   assert.equal(groupTitleProblem('\ud83d\udc88'.repeat(61)), 'dash.kpiGroupTitleTooLong');
+  assert.equal(groupTitleProblem(' Wax '), null);
+  assert.equal(groupTitleProblem('x'.repeat(60)), null);
+  assert.equal(groupTitleProblem('x'.repeat(61)), 'dash.kpiGroupTitleTooLong');
+  assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: 1 }, { title: '', sort_order: 2 }] }), 'dash.kpiGroupTitleRequired');
   assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: 2 ** 31 }] }), 'dash.kpiGroupOrderInvalid');
+  assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: Number.NaN }] }), 'dash.kpiGroupOrderInvalid');
+  assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: 0 }] }), null);
 });
 
 test('selection round-trips between a row and its select value', () => {
@@ -97,16 +103,6 @@ test('group filter lists the fixed kinds and every group, and drops a vanished g
   assert.equal(validGroupFilter('8', GROUPS), '8');
   assert.equal(validGroupFilter('99', GROUPS), '');
   assert.equal(validGroupFilter('extra', GROUPS), 'extra');
-});
-
-test('group titles are required, trimmed and at most 60 characters', () => {
-  assert.equal(groupTitleProblem('  '), 'dash.kpiGroupTitleRequired');
-  assert.equal(groupTitleProblem(' Wax '), null);
-  assert.equal(groupTitleProblem('x'.repeat(60)), null);
-  assert.equal(groupTitleProblem('x'.repeat(61)), 'dash.kpiGroupTitleTooLong');
-  assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: 1 }, { title: '', sort_order: 2 }] }), 'dash.kpiGroupTitleRequired');
-  assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: Number.NaN }] }), 'dash.kpiGroupOrderInvalid');
-  assert.equal(kpiGroupsProblem({ groups: [{ title: 'A', sort_order: 0 }] }), null);
 });
 
 test('the group panel sends only the changed fields of the changed groups', () => {

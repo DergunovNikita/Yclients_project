@@ -75,35 +75,19 @@ test('Escape closes the open hint and dismisses the hover layer', () => {
   assert.equal(dismissed(), true);
 });
 
-test('a pointer move lifts the dismissal, and a later Escape dismisses again', () => {
-  fire(doc, 'pointermove');
-  assert.equal(dismissed(), false);
-  key('Escape');
-  assert.equal(dismissed(), true);
-  fire(doc, 'pointermove');
-  assert.equal(dismissed(), false);
-});
-
-test('a keystroke other than Escape lifts the dismissal, so a keyboard-only user is not locked out of hints', () => {
-  key('Escape');
-  assert.equal(dismissed(), true);
-  key('Tab');
-  assert.equal(dismissed(), false);
-});
-
-test('a focus change lifts the dismissal', () => {
-  key('Escape');
-  assert.equal(dismissed(), true);
-  fire(doc, 'focusin');
-  assert.equal(dismissed(), false);
-});
-
-test('Escape pressed again while already dismissed keeps it dismissed', () => {
-  key('Escape');
-  key('Escape');
-  assert.equal(dismissed(), true);
-  fire(doc, 'pointermove');
-  assert.equal(dismissed(), false);
+test('a pointer move, a non-Escape key or a focus change lifts the dismissal, and Escape dismisses again each time', () => {
+  const lifters = [
+    () => fire(doc, 'pointermove'),
+    () => key('Tab'),
+    () => fire(doc, 'focusin'),
+  ];
+  for (const lift of lifters) {
+    key('Escape');
+    key('Escape');
+    assert.equal(dismissed(), true);
+    lift();
+    assert.equal(dismissed(), false);
+  }
 });
 
 test('no handler threw', () => {

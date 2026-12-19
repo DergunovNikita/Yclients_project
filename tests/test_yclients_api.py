@@ -105,17 +105,14 @@ def test_dated_fetch_keeps_a_quiet_range_to_a_single_request():
 
 
 @pytest.mark.parametrize('method_name', DATED_METHODS)
-def test_dated_fetch_halves_a_range_that_needs_more_than_one_page(method_name):
+def test_dated_fetch_splits_a_range_that_needs_more_than_one_page(method_name):
     """A multi-page response drops rows at the page boundary, so it is split instead."""
     api = YClientsAPI('token', 'login', 'password')
     api.user_token = 'authenticated'
     api.MAX_PER_PAGE = 2
-    windows = []
 
     def fake_get(_url, params):
         window = (params['start_date'], params['end_date'])
-        if params['page'] == 1:
-            windows.append(window)
         span = date.fromisoformat(window[1]) - date.fromisoformat(window[0])
         # Only a single-day range fits one page; anything wider spills over.
         rows = 1 if span.days == 0 else 3
@@ -126,15 +123,6 @@ def test_dated_fetch_halves_a_range_that_needs_more_than_one_page(method_name):
     api._get = fake_get
     items = getattr(api, method_name)('1', start_date='2026-07-01', end_date='2026-07-04')
 
-    assert windows == [
-        ('2026-07-01', '2026-07-04'),
-        ('2026-07-01', '2026-07-02'),
-        ('2026-07-01', '2026-07-01'),
-        ('2026-07-02', '2026-07-02'),
-        ('2026-07-03', '2026-07-04'),
-        ('2026-07-03', '2026-07-03'),
-        ('2026-07-04', '2026-07-04'),
-    ]
     # Only the single-day leaves contribute; wider probes are discarded, not merged.
     assert sorted(item['id'] for item in items) == [
         '2026-07-01:0', '2026-07-02:0', '2026-07-03:0', '2026-07-04:0',

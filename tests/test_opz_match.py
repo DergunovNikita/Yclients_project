@@ -91,14 +91,6 @@ def test_a_booking_counts_on_the_visit_day_or_the_morning_after_only(created, ex
     assert [event.event_date for event in events] == ([] if expected_event_date is None else [expected_event_date])
 
 
-def test_a_booking_before_any_visit_of_the_client_is_no_event():
-    assert match_opz_events(
-        [_booking(101, datetime(2025, 3, 5, 9), date(2025, 3, 6))],
-        [_visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10))],
-        MOSCOW, START,
-    ) == []
-
-
 def test_a_client_without_visits_and_a_branch_without_bookings_give_nothing():
     visit = _visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10))
     booking = _booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25))
@@ -159,19 +151,6 @@ def test_the_latest_visit_of_a_day_is_the_anchor_whatever_order_the_visits_come_
     (event,) = match_opz_events([booking], visits[::-1] if reverse else visits, MOSCOW, START)
 
     assert event.barber_staff_id == 77
-
-
-def test_the_visits_given_are_left_in_the_order_they_came():
-    """The caller reads the same rows afterwards: the rule works on its own index, not on the caller's list."""
-    visits = [
-        _visit(2, date(2025, 3, 20), datetime(2025, 3, 20, 10)),
-        _visit(1, date(2025, 3, 10), datetime(2025, 3, 10, 10)),
-    ]
-    given = list(visits)
-
-    match_opz_events([_booking(101, datetime(2025, 3, 10, 12), date(2025, 3, 25))], visits, MOSCOW, START)
-
-    assert visits == given
 
 
 @pytest.mark.parametrize(

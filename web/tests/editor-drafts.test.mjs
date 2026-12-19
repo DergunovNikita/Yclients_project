@@ -95,12 +95,6 @@ test('a row is restored only over the value it was typed over', () => {
   assert.equal(dropped, 3);
 });
 
-test('a Yandex Pay row needs both the amount and the date to be unchanged', () => {
-  const draft = [{ key: '1', cells: { value: '9', date: '' }, previous: { value: 5, data_through: '2026-09-10' } }];
-  const moved = [{ key: '1', previous: { value: 5, data_through: '2026-09-11' } }];
-  assert.equal(drafts.decideDraftRestore(draft, moved).apply.length, 0);
-});
-
 test('a draft is written after the debounce, once, from what the form holds then', () => {
   const { controller, storage, timers } = makeController();
   let reads = 0;
@@ -359,7 +353,11 @@ test('a row someone else changed meanwhile is not restored over their value', as
   await loadReview(second, withValue(REVIEW_ROWS, 10, 6));
   const inputs = second.env.els.reviewFactEditor.parsed.inputs;
   assert.deepEqual(inputs.map((input) => input.value), ['6', '3', '7'], 'the other row still comes back');
-  assert.equal(second.notices[0].children[0].textContent.includes('1'), true, 'the notice counts the dropped row');
+  assert.equal(
+    second.notices[0].children[0].textContent,
+    t('dash.draftRestoredPartial', { count: 1 }),
+    'the notice counts the dropped row',
+  );
 });
 
 test('a draft whose every row moved is dropped with an outdated notice and stays clean', async () => {

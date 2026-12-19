@@ -11,8 +11,6 @@ import pytest
 
 import dashboard_service
 from models import Appointment, Client, Company, Group, PlanMetric, Staff, StaffSchedule
-from opz_events import OpzEvent
-from staff_roles import BranchStaffContext, role_segments_with_events
 
 BARBER, ADMIN_A, ADMIN_B = 1, 3, 4
 USER_A, USER_B = 500, 501
@@ -190,34 +188,25 @@ async def test_the_editor_baseline_adds_up_the_segments_of_an_administrator_who_
     assert rows[ADMIN_A] == baseline[ADMIN_A]
 
 
-def _event(event_id, day):
-    return OpzEvent(
-        event_id=event_id, company_id=1, client_id=1, create_date=datetime.combine(day, time(12)), event_date=day,
-        appointment_date=day, last_visit_date=day, barber_staff_id=None, created_user_id=None, first_visit=False,
-    )
+@pytest.mark.asyncio
+async def test_an_event_on_the_edge_day_of_a_role_change_goes_to_that_months_administrator(async_session, client):
+    """Catches a role segment losing or doubling an event on the last day of a month or on the 1st of the next."""
+    await _seed_two_administrators_who_swap_roles(async_session)
+    async_session.add_all([
+        Client(id=7, name='Client 7', company_id=1), Client(id=8, name='Client 8', company_id=1),
+        _visit(13, 7, BARBER, date(2025, 1, 31)), _rebooking(14, 7, BARBER, date(2025, 1, 31), by_user=USER_A),
+        _visit(15, 8, BARBER, date(2025, 2, 1)), _rebooking(16, 8, BARBER, date(2025, 2, 1), by_user=USER_B),
+        StaffSchedule(staff_id=ADMIN_A, company_id=1, date=date(2025, 1, 31), slot_from=time(9), slot_to=time(21)),
+        StaffSchedule(staff_id=ADMIN_B, company_id=1, date=date(2025, 2, 1), slot_from=time(9), slot_to=time(21)),
+    ])
+    await async_session.commit()
 
+    for day, expected in (('2025-01-31', {ADMIN_A: 1.0}), ('2025-02-01', {ADMIN_B: 1.0})):
+        editor = await client.get('/dashboard/plan/opz_fact', params={'day': day, 'company_id': 1})
+        assert editor.status_code == 200
+        editor_values = {row['staff_id']: row['current_value'] for row in editor.json()['data']['rows']}
+        facts = await _plan_fact_facts(client, day)
 
-def test_role_segments_are_cut_where_the_roles_change_and_every_event_lands_in_exactly_one():
-    """Catches a segment losing or doubling an event at its edge, or a barber-less segment keeping an empty filter.
-
-    Three months, one change of roles: in January both people are administrators (nobody to filter the events
-    by), from February on one of them sits in the chair. The order of the ids is the order of the branch's staff,
-    because the order of the answers the administrators are credited in follows it.
-    """
-    january, rest = (date(2025, 1, 1), date(2025, 1, 31)), (date(2025, 2, 1), date(2025, 3, 31))
-    always_an_administrator = ([(january[0], rest[1])], [])
-    barber_from_february = ([january], [rest])
-    ctx = BranchStaffContext(
-        staff_rows=[], staff_ids=[2, 1], plans_by_staff={}, categories_by_staff_id={},
-        role_periods_by_staff={1: always_an_administrator, 2: barber_from_february}, user_id_by_staff={},
-    )
-    edge_days = [date(2025, 1, 1), january[1], rest[0], date(2025, 2, 28), date(2025, 3, 1), rest[1]]
-    events = [_event(number, day) for number, day in enumerate(edge_days, start=1)]
-
-    segments = list(role_segments_with_events(ctx, january[0], rest[1], events))
-
-    assert [(segment.start, segment.end) for segment in segments] == [january, rest]
-    assert [(segment.admin_ids, segment.barber_ids) for segment in segments] == [([2, 1], None), ([1], [2])]
-    assert [[event.event_id for event in segment.events] for segment in segments] == [[1, 2], [3, 4, 5, 6]]
-    assert segments[0].categories == {1: 'administrator', 2: 'administrator'}
-    assert segments[1].categories == {1: 'administrator', 2: 'barber'}
+        assert editor_values == expected, day
+        assert facts['administrator'] == editor_values, day
+        assert sum(facts['barber'].values()) == 1.0, day

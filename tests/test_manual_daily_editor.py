@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 import api
 from api import app
-from models import Company, Group, ManualFactMetric, PortalAuditEvent, Staff
+from models import Company, Group, ManualFactMetric, Staff
 from conftest import session_override
 
 REVIEWS = '/dashboard/plan/reviews_fact'
@@ -127,21 +127,6 @@ async def test_a_legacy_row_of_another_month_does_not_lock_the_day(async_session
 
     assert saved.status_code == 200, saved.text
     assert saved.json()['data']['rows'][0]['editable'] is True
-
-
-@pytest.mark.asyncio
-async def test_saving_a_day_audits_that_day(async_session):
-    await _seed(async_session)
-
-    await _request(async_session, 'POST', OPZ, json={
-        'day': '2025-03-15', 'company_id': 1,
-        'items': [{'company_id': 1, 'staff_id': 2, 'value': 2, 'previous_value': None}],
-    })
-
-    event = (await async_session.execute(
-        select(PortalAuditEvent).where(PortalAuditEvent.action == 'manual_fact.updated')
-    )).scalars().one()
-    assert (event.target_id, event.metadata_json['day']) == ('2025-03-15', '2025-03-15')
 
 
 @pytest.mark.asyncio

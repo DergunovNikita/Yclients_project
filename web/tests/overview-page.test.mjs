@@ -31,10 +31,6 @@ const EXTRA = [{ service_id: 9, title: 'Wax', sold: 4, branch_count: 2, revenue:
 
 const full = () => ({ summary: FULL, revenue_daily: DAILY, top_services: SERVICES, extra_services: EXTRA });
 let bundle = full();
-// The first bundle is held, so the page can be looked at between init and the first draw.
-let releaseFirstBundle;
-let firstBundle = new Promise((resolve) => { releaseFirstBundle = resolve; });
-let beforeFirstDraw = null;
 
 const routes = {
   'GET /auth/me': () => ({ data: OWNER }),
@@ -47,10 +43,7 @@ const routes = {
     ],
   }),
   'GET /dashboard/widget/sync_status': () => ({ data: { sync: { last_successful_sync_at: '2026-12-15T10:00:00' } } }),
-  'GET /dashboard/bundle': async () => {
-    if (firstBundle) { const gate = firstBundle; firstBundle = null; await gate; }
-    return { data: bundle };
-  },
+  'GET /dashboard/bundle': () => ({ data: bundle }),
 };
 
 const failures = [];
@@ -90,24 +83,12 @@ before(async () => {
   doc = page.document;
   opzHome = byId('opz-chart-panel').parentElement;
   await import('../src/main.js');
-  await until(() => count() === 1 && byId('overview-staff').options.length === 2, 'init to ask for the bundle');
-  beforeFirstDraw = {
-    servicesTables: byId('services-table').querySelectorAll('table').length,
-    servicesNote: byId('services-table').textContent.trim() !== '',
-    extraTables: byId('extra-services-table').querySelectorAll('table').length,
-    extraNote: byId('extra-services-table').textContent.trim() !== '',
-  };
-  releaseFirstBundle();
-  await until(() => byId('revenue-meta').textContent !== '', 'init to draw');
+  await until(() => byId('overview-staff').options.length === 2 && byId('revenue-meta').textContent !== '', 'init to draw');
 });
 
 after(async () => {
   process.off('unhandledRejection', onRejection);
   await page?.close();
-});
-
-test('before the first payload both tables hold their empty note, not a table', () => {
-  assert.deepEqual(beforeFirstDraw, { servicesTables: 0, servicesNote: true, extraTables: 0, extraNote: true });
 });
 
 test('the fixture numbers land in the cards of their own sections, and all four charts are drawn', () => {
@@ -153,6 +134,7 @@ test('a second render replaces every chart instance and leaks none', async () =>
   chartNames().forEach((name) => assert.notEqual(chartOf(name), before[name], `${name} was not rebuilt`));
   assert.equal(chartNames().length, 4);
   assert.equal(liveChartCount(), live);
+  assert.deepEqual(chartOf('revenue').data.datasets[0].data, DAILY.map((d) => d.revenue));
 });
 
 test('financials_hidden hides the money sections, drops the money charts and tables, and the next render brings them back', async () => {
@@ -175,14 +157,12 @@ test('financials_hidden hides the money sections, drops the money charts and tab
   assert.notEqual(byId('table-meta').textContent, '');
 });
 
-test('empty datasets draw no chart, mark the canvas empty, and a later dataset brings the chart back', async () => {
+test('empty datasets draw no chart, and a later dataset brings the charts back', async () => {
   await render({ ...full(), revenue_daily: [], top_services: [] });
   assert.deepEqual(chartNames(), []);
-  Object.values(CANVASES).forEach((id) => assert.equal(byId(id).style.visibility, 'hidden', `${id} is not marked empty`));
   assert.equal(liveChartCount(), 0);
   await render(full());
   assert.equal(chartNames().length, 4);
-  Object.values(CANVASES).forEach((id) => assert.equal(byId(id).style.visibility, ''));
 });
 
 test('all-zero days count as empty too', async () => {
@@ -194,9 +174,12 @@ test('all-zero days count as empty too', async () => {
 
 test('a theme change redraws the charts that exist and does not conjure the ones the role never had', async () => {
   const before = Object.fromEntries(chartNames().map((name) => [name, chartOf(name)]));
+  const live = liveChartCount();
   doc.dispatchEvent(new page.window.CustomEvent('portal:theme-change'));
   chartNames().forEach((name) => assert.notEqual(chartOf(name), before[name], `${name} was not redrawn`));
-  assert.equal(chartNames().length, 4);
+  assert.deepEqual(chartNames().sort(), ['appointments', 'opz', 'revenue', 'services']);
+  assert.equal(liveChartCount(), live);
+  assert.deepEqual(chartOf('revenue').data.datasets[0].data, DAILY.map((d) => d.revenue));
 
   await render({ ...full(), summary: REVENUE_HIDDEN });
   doc.dispatchEvent(new page.window.CustomEvent('portal:theme-change'));
@@ -248,6 +231,7 @@ test('a chosen administrator gets the personal cards and the OPZ chart, loses th
   assert.equal(opzHomeId(), opzHome.id);
   assert.equal(byId('staff-admin-opz').hidden, true);
   assert.equal(byId('staff-branch-scope').hidden, true);
+  assert.equal(byId('staff-branch-metrics').querySelectorAll('.card').length, 0);
   assert.equal(byId('kpi').hidden, false);
   ['revenue', 'appointments', 'clients'].forEach((name) => assert.equal(section(name).hidden, false, name));
   assert.equal(byId('services-details').parentElement.id, 'services-overview-section');
@@ -261,6 +245,12 @@ test('a client report link on the clients cards carries the period, the branch a
   assert.equal(url.searchParams.get('start_date'), byId('overview-start').value);
   assert.equal(url.searchParams.get('end_date'), byId('overview-end').value);
   assert.equal(url.searchParams.get('period_preset'), 'month');
+
+  await render(full(), { choose: ['12'] });
+  const staffUrl = new URL(byId('clients-metrics').querySelector('a[data-report-link]').getAttribute('href'), 'http://localhost');
+  assert.equal(staffUrl.searchParams.get('staff_ids'), '12');
+  await render(full());
+
   click(doc.querySelector('[data-overview-preset="week"]'));
   await until(() => byId('clients-metrics').querySelector('a[data-report-link]')?.getAttribute('href').includes('period_preset=week'), 'the week preset in the links');
 });

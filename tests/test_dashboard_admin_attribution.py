@@ -465,11 +465,11 @@ async def test_admin_extra_services_include_early_moscow_visit_before_utc_day_ro
 @pytest.mark.asyncio
 async def test_administrator_service_scope_is_explicitly_separated_from_personal_reports(
     async_session,
-    monkeypatch,
+    freeze_now,
     client,
 ):
     factual_at = datetime(2025, 2, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(portal_account_id=1, 
@@ -615,8 +615,7 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
     )
     assert service_report['source_status'] == 'ready'
     assert service_report['calculation_scope']['mode'] == 'personal'
-    assert report_cards['Услуг оказано'] == 0.0
-    assert report_cards['Выручка услуг'] == 0.0
+    assert (report_cards['Услуг оказано'], report_cards['Выручка услуг']) == (0.0, 0.0)
     assert report_extra['rows'] == []
 
     assert bundle_response.status_code == 200
@@ -628,9 +627,9 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
 
 
 @pytest.mark.asyncio
-async def test_administrator_service_scope_fails_closed_without_schedule_coverage(async_session, monkeypatch, client):
+async def test_administrator_service_scope_fails_closed_without_schedule_coverage(async_session, freeze_now, client):
     factual_at = datetime(2025, 2, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(

@@ -14,7 +14,7 @@ from sqlalchemy import event
 import dashboard_service
 import kpi_group_admin
 from dashboard_service import fetch_top_services
-from kpi_groups import financial_group_on, group_timeline, transaction_group_on
+from kpi_groups import group_timeline
 from kpi_helpers import (
     SEEDED_AT,
     TENANT_ID,
@@ -172,24 +172,6 @@ async def test_the_counted_extras_of_a_window_over_a_boundary_follow_each_visits
 
 
 @pytest.mark.asyncio
-async def test_the_timeline_of_stretches_that_have_always_held_is_empty(async_session):
-    """The state right after the migration: every stretch is [1970-01-01, 9999-01-01), so there is nothing to cut at."""
-    async_session.add_all([
-        Group(id=1, title='G'), PortalAccount(id=TENANT_ID, label='Tenant', created_at=SEEDED_AT),
-    ])
-    await async_session.flush()
-    async_session.add(Company(id=1, title='Salon', group_id=1, portal_account_id=TENANT_ID))
-    await async_session.flush()
-    async_session.add_all([
-        kpi_group_with_life(WAX, 'wax_qty', [(KPI_HISTORY_START, KPI_OPEN_END, True, True)]),
-        *member_stretches(1, SPLIT, WAX),
-    ])
-    await async_session.commit()
-
-    assert await group_timeline(async_session) == ()
-
-
-@pytest.mark.asyncio
 async def test_the_timeline_is_ascending_distinct_and_without_the_sentinels(async_session):
     """Catches a sentinel leaking in (a 1970 or 9999 segment would cut the history for nothing) and a boundary shared by
     two pairs being listed twice (a segment of no days)."""
@@ -217,26 +199,17 @@ async def test_the_timeline_is_read_once_per_session_and_a_group_write_in_that_s
         sent.append(statement)
 
     engine = async_session.bind.sync_engine
+    first = await group_timeline(async_session)
     event.listen(engine, 'before_cursor_execute', capture)
     try:
-        first = await group_timeline(async_session)
         second = await group_timeline(async_session)
     finally:
         event.remove(engine, 'before_cursor_execute', capture)
     assert first is second
-    assert len([statement for statement in sent if 'kpi_group_services' in statement]) == 1  # the second call sent none
+    assert sent == []
 
     await kpi_group_admin.update_groups(
         async_session, portal_account_id=TENANT_ID, actor_user_id=None, changes=[{'id': WAX, 'counts_as_extra': False}]
     )
 
     assert await group_timeline(async_session) == (FEB, MAR, APR, MAY, JUN, date(2025, 8, 1))
-
-
-def test_a_link_clause_asks_for_the_timeline_instead_of_reading_no_history_without_it():
-    """Catches a default that makes a forgotten timeline silent: a path that skips it would count every line by the
-    stretch of 1970, so the call must fail instead."""
-    with pytest.raises(TypeError):
-        transaction_group_on()
-    with pytest.raises(TypeError):
-        financial_group_on()

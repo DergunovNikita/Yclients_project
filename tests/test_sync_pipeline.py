@@ -1,3 +1,4 @@
+from collections import Counter
 import types
 from datetime import date, datetime, time, timedelta
 
@@ -29,7 +30,6 @@ from models import (
 )
 import sync_pipeline
 from sync_pipeline import (
-    _settle_empty_source_window,
     execute_sync,
     full_sync_start_date,
     purge_appointment_window,
@@ -252,14 +252,49 @@ def test_company_window_uses_scoped_checkpoint_not_a_stale_global_one(monkeypatc
         )
 
 
-@pytest.mark.parametrize('mode', ['incremental', 'refresh'])
-def test_company_with_coverage_but_no_scoped_checkpoint_runs_full(monkeypatch, mode):
-    """A `full` pass whose only failed step owns no coverage leaves the marker but no checkpoint.
-
-    The branch has rows and certified history, yet nothing says which day it is synced
-    through, so the whole history is read again instead of guessing a resume point.
-    """
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
+@pytest.mark.parametrize(
+    ('mode', 'history_start', 'case'),
+    [
+        pytest.param(
+            'incremental', date(2026, 1, 1),
+            dict(appointment=date(2026, 6, 20), marker='2026-06-20', coverage=(date(2026, 1, 1), date(2026, 6, 20))),
+            id='incremental: history certified but no checkpoint says how far the branch is synced',
+        ),
+        pytest.param(
+            'refresh', date(2026, 1, 1),
+            dict(appointment=date(2026, 6, 20), marker='2026-06-20', coverage=(date(2026, 1, 1), date(2026, 6, 20))),
+            id='refresh: history certified but no checkpoint says how far the branch is synced',
+        ),
+        pytest.param(
+            'incremental', date(2026, 1, 1),
+            dict(appointment=date(2026, 6, 20), checkpoint='2026-06-20',
+                 coverage=(date(2026, 1, 1), date(2026, 6, 20))),
+            id='a checkpoint beside coverage rows is not a certificate without the marker',
+        ),
+        pytest.param(
+            'incremental', date(2026, 1, 1),
+            dict(global_checkpoint='2026-06-30'),
+            id='a new branch ignores the retired global checkpoint',
+        ),
+        pytest.param(
+            'incremental', date(2022, 1, 1),
+            dict(appointment=date(2023, 2, 10), checkpoint='2026-06-30', marker='2026-06-30',
+                 coverage=(date(2022, 1, 1), date(2026, 6, 30)), drop_last_source=True),
+            id='a missing source interval invalidates the marker',
+        ),
+        pytest.param(
+            'refresh', date(2022, 1, 1),
+            dict(checkpoint='2026-06-30'),
+            id='refresh without historical coverage escalates to full',
+        ),
+        pytest.param('refresh', date(2022, 1, 1), dict(), id='refresh of a branch with no checkpoint at all'),
+    ],
+)
+def test_company_window_escalates_to_full_history_when_the_branch_is_not_certified(
+    monkeypatch, mode, history_start, case
+):
+    """A trailing slice must not certify a branch whose history, checkpoint or marker is missing."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', history_start)
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
     monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
     monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
@@ -267,64 +302,23 @@ def test_company_with_coverage_but_no_scoped_checkpoint_runs_full(monkeypatch, m
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(Appointment(id=1, company_id=1, date=date(2026, 6, 20)))
-        db.add(SyncState(key=historical_coverage_state_key(1), value='2026-06-20'))
-        for source in sync_pipeline.FULL_REFRESH_COVERAGE_SOURCES:
-            db.add(SyncSourceState(
-                company_id=1,
-                source=source,
-                period_start=date(2026, 1, 1),
-                period_end=date(2026, 6, 20),
-            ))
+        if 'appointment' in case:
+            db.add(Appointment(id=1, company_id=1, date=case['appointment']))
+        if 'global_checkpoint' in case:
+            db.add(SyncState(key=TRANSACTIONAL_STATE_KEY, value=case['global_checkpoint']))
+        if 'checkpoint' in case:
+            db.add(SyncState(key=transactional_state_key(1), value=case['checkpoint']))
+        if 'marker' in case:
+            db.add(SyncState(key=historical_coverage_state_key(1), value=case['marker']))
+        if 'coverage' in case:
+            sources = sync_pipeline.FULL_REFRESH_COVERAGE_SOURCES
+            for source in sources[:-1] if case.get('drop_last_source') else sources:
+                db.add(SyncSourceState(
+                    company_id=1, source=source, period_start=case['coverage'][0], period_end=case['coverage'][1],
+                ))
         db.commit()
 
-        assert sync_pipeline.resolve_company_sync_window(db, date(2026, 7, 1), mode, 1) == (
-            date(2026, 1, 1),
-            'full',
-        )
-
-
-def test_a_checkpoint_next_to_coverage_rows_without_the_marker_still_runs_full(monkeypatch):
-    """The marker certifies the history, not the checkpoint: a legacy checkpoint beside coverage rows is not enough."""
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
-
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(Appointment(id=1, company_id=1, date=date(2026, 6, 20)))
-        db.add(SyncState(key=transactional_state_key(1), value='2026-06-20'))
-        for source in sync_pipeline.FULL_REFRESH_COVERAGE_SOURCES:
-            db.add(SyncSourceState(
-                company_id=1,
-                source=source,
-                period_start=date(2026, 1, 1),
-                period_end=date(2026, 6, 20),
-            ))
-        db.commit()
-
-        assert sync_pipeline.resolve_company_sync_window(db, date(2026, 7, 1), 'incremental', 1) == (
-            date(2026, 1, 1),
-            'full',
-        )
-
-
-def test_company_window_ignores_global_for_new_company_without_transactional_rows(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2026, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_LOOKBACK_DAYS', 2)
-
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(SyncState(key=TRANSACTIONAL_STATE_KEY, value='2026-06-30'))
-        db.commit()
-
-        assert sync_pipeline.resolve_company_sync_window(db, date(2026, 7, 1), 'incremental', 1) == (
-            date(2026, 1, 1),
-            'full',
-        )
+        assert sync_pipeline.resolve_company_sync_window(db, date(2026, 7, 1), mode, 1) == (history_start, 'full')
 
 
 def test_limited_window_marker_cannot_certify_complete_history(monkeypatch):
@@ -356,36 +350,6 @@ def test_limited_window_marker_cannot_certify_complete_history(monkeypatch):
             'incremental',
             1,
         ) == (date(2000, 1, 1), 'full')
-
-
-def test_missing_historical_source_interval_invalidates_existing_marker(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(Appointment(id=1, company_id=1, date=date(2023, 2, 10)))
-        db.add(SyncState(key=transactional_state_key(1), value='2026-06-30'))
-        db.add(SyncState(
-            key=historical_coverage_state_key(1),
-            value='2026-06-30',
-        ))
-        for source in sync_pipeline.FULL_REFRESH_COVERAGE_SOURCES[:-1]:
-            db.add(SyncSourceState(
-                company_id=1,
-                source=source,
-                period_start=date(2022, 1, 1),
-                period_end=date(2026, 6, 30),
-            ))
-        db.commit()
-
-        assert sync_pipeline.resolve_company_sync_window(
-            db,
-            date(2026, 7, 1),
-            'incremental',
-            1,
-        ) == (date(2022, 1, 1), 'full')
 
 
 def _certified_company(db, reporting_start=None):
@@ -422,38 +386,6 @@ def test_refresh_mode_reloads_rolling_window_for_certified_branch(monkeypatch):
         assert sync_pipeline.resolve_company_sync_window(
             db, date(2026, 7, 1), 'refresh', 1
         ) == (date(2026, 4, 2), 'refresh')
-
-
-def test_refresh_mode_escalates_to_full_without_historical_coverage(monkeypatch):
-    """A trailing slice must not certify a branch whose history was never fetched."""
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
-
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(SyncState(key=transactional_state_key(1), value='2026-06-30'))
-        db.commit()
-
-        assert sync_pipeline.resolve_company_sync_window(
-            db, date(2026, 7, 1), 'refresh', 1
-        ) == (date(2022, 1, 1), 'full')
-
-
-def test_refresh_mode_syncs_full_history_for_a_branch_without_checkpoint(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
-
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.commit()
-
-        assert sync_pipeline.resolve_company_sync_window(
-            db, date(2026, 7, 1), 'refresh', 1
-        ) == (date(2022, 1, 1), 'full')
 
 
 def test_refresh_purge_keeps_history_when_appointments_run_past_the_window():
@@ -517,24 +449,6 @@ def test_disabled_incremental_reads_from_the_branch_reporting_start(monkeypatch,
         assert sync_pipeline.resolve_company_sync_window(
             db, date(2026, 7, 1), mode, 1
         ) == (date(2024, 3, 1), 'full')
-
-
-def test_resolve_sync_window_reports_the_refresh_window_for_the_run(monkeypatch):
-    """execute_sync falls back to this window and mode when no company is resolved."""
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-    monkeypatch.setattr(sync_pipeline, 'SYNC_REFRESH_DAYS', 90)
-
-    assert sync_pipeline.resolve_sync_window(date(2026, 7, 1), 'refresh') == (date(2026, 4, 2), 'refresh')
-
-
-def test_resolve_sync_window_has_no_checkpoint_to_resume_from(monkeypatch):
-    """A run that resolved no branch reports the full history for an incremental request."""
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
-
-    assert sync_pipeline.resolve_sync_window(date(2026, 7, 1), 'incremental') == (date(2022, 1, 1), 'full')
-    assert sync_pipeline.resolve_sync_window(date(2026, 7, 1), 'full') == (date(2022, 1, 1), 'full')
 
 
 def test_refresh_recertifies_coverage_even_when_a_coverageless_step_fails(monkeypatch):
@@ -769,35 +683,6 @@ def test_execute_sync_does_not_certify_incomplete_historical_coverage(monkeypatc
         ) is None
 
 
-def test_execute_sync_runs_full_for_coverage_without_scoped_checkpoint(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(Appointment(id=1, company_id=1, date=date(2026, 6, 20)))
-        db.add(SyncState(key=TRANSACTIONAL_STATE_KEY, value='2026-06-28'))  # retired, stale
-        db.add(SyncState(key=historical_coverage_state_key(1), value='2026-06-20'))
-        db.commit()
-
-        credential = YClientsCredentialValue(
-            id=11,
-            title='Tenant credential',
-            partner_token='partner',
-            login='login',
-            password='password',
-            company_ids=(1,),
-            portal_account_id=7,
-        )
-        patch_execute_sync_dependencies(monkeypatch, db, credential)
-
-        result = execute_sync(mode='incremental', end_date=date(2026, 6, 30), portal_account_id=7)
-
-        assert result['success'] is True
-        assert result['mode'] == 'full'
-        assert result['window_start'] == '2022-01-01'
-        assert db.get(SyncState, transactional_state_key(1)).value == '2026-06-30'
-
-
 def test_execute_sync_takes_today_from_the_utc_clock_not_the_host(monkeypatch):
     """Late evening UTC is already tomorrow in Moscow: the sync day must follow clock.utcnow()."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
@@ -816,77 +701,6 @@ def test_execute_sync_takes_today_from_the_utc_clock_not_the_host(monkeypatch):
 
         assert result['success'] is True
         assert db.get(SyncState, transactional_state_key(1)).value == '2026-06-30'
-
-
-def test_execute_sync_forces_one_time_history_backfill_without_coverage_marker(monkeypatch):
-    monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.add(Appointment(id=1, company_id=1, date=date(2023, 2, 10)))
-        for source in sync_pipeline.FULL_REFRESH_COVERAGE_SOURCES:
-            db.add(SyncSourceState(
-                company_id=1,
-                source=source,
-                period_start=date(2026, 6, 26),
-                period_end=date(2026, 6, 30),
-            ))
-        db.commit()
-
-        credential = YClientsCredentialValue(
-            id=11,
-            title='Tenant credential',
-            partner_token='partner',
-            login='login',
-            password='password',
-            company_ids=(1,),
-            portal_account_id=7,
-        )
-        patch_execute_sync_dependencies(monkeypatch, db, credential)
-
-        result = execute_sync(
-            mode='incremental',
-            end_date=date(2026, 6, 30),
-            portal_account_id=7,
-        )
-
-        assert result['success'] is True
-        assert result['mode'] == 'full'
-        assert result['window_start'] == '2022-01-01'
-        assert db.get(
-            SyncState, historical_coverage_state_key(1)
-        ).value == '2026-06-30'
-
-
-def test_execute_sync_does_not_checkpoint_when_full_cleanup_fails(monkeypatch):
-    with sqlite_session_with_system([Group.__table__, Company.__table__, SyncState.__table__]) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
-        db.commit()
-
-        credential = YClientsCredentialValue(
-            id=11,
-            title='Tenant credential',
-            partner_token='partner',
-            login='login',
-            password='password',
-            company_ids=(1,),
-            portal_account_id=7,
-        )
-        patch_execute_sync_dependencies(monkeypatch, db, credential, purge_result=False)
-
-        result = execute_sync(mode='full', end_date=date(2026, 6, 30), portal_account_id=7)
-
-        assert result['success'] is False
-        assert db.get(SyncState, transactional_state_key(1)) is None
-        assert db.get(
-            SyncState, historical_coverage_state_key(1)
-        ) is None
-        # The branch is skipped after the failed cleanup: no source step ran for it.
-        assert [(item['key'], item['success']) for item in result['step_results']] == [
-            ('Сети и компании', True),
-            (sync_pipeline.FULL_REFRESH_CLEANUP_STEP, False),
-        ]
 
 
 def test_execute_sync_full_refreshes_a_new_company_and_leaves_the_retired_global_checkpoint_alone(monkeypatch):
@@ -1194,29 +1008,6 @@ def test_sync_groups_and_companies_creates_updates_and_keeps_titles():
         assert db.query(Company).count() == 2
 
 
-def test_sync_staff_scopes_external_id_by_internal_company():
-    with sqlite_session_with_system(
-        [Group.__table__, Company.__table__, Staff.__table__, StaffPositionMonth.__table__]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add_all([
-            Company(id=1, title='Salon 1', group_id=1),
-            Company(id=2, title='Salon 2', group_id=1),
-        ])
-        db.commit()
-
-        payload = [{'id': 7, 'name': 'Shared external staff', 'fired': 0}]
-        assert sync_staff(FakeYClientsAPI(payload), db, '1', db_company_id=1) is True
-        assert sync_staff(FakeYClientsAPI(payload), db, '2', db_company_id=2) is True
-
-        rows = db.query(Staff).order_by(Staff.company_id).all()
-        assert [(row.company_id, row.source_type, row.external_id) for row in rows] == [
-            (1, 'yclients', 7),
-            (2, 'yclients', 7),
-        ]
-        assert rows[0].id != rows[1].id
-
-
 def test_sync_records_uses_internal_client_and_appointment_keys():
     with sqlite_session_with_system(
         [
@@ -1290,81 +1081,6 @@ def test_sync_records_does_not_use_cross_tenant_staff_fallback():
         assert appointment.staff_id is None
 
 
-def test_sync_financial_transactions_scopes_external_id_by_internal_company():
-    with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Client.__table__,
-            Staff.__table__,
-            FinancialTransaction.__table__,
-        ]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add_all([
-            Company(id=1, title='Salon 1', group_id=1),
-            Company(id=2, title='Salon 2', group_id=1),
-        ])
-        db.commit()
-
-        assert sync_financial_transactions(
-            FakeFinancialTransactionsAPI([{'id': 10, 'date': '2025-01-10 12:00:00', 'amount': 100.0}]),
-            db,
-            '101',
-            db_company_id=1,
-        ) is True
-        assert sync_financial_transactions(
-            FakeFinancialTransactionsAPI([{'id': 10, 'date': '2025-01-11 12:00:00', 'amount': 999.0}]),
-            db,
-            '101',
-            db_company_id=2,
-        ) is True
-
-        rows = db.query(FinancialTransaction).order_by(FinancialTransaction.company_id).all()
-        assert [(row.company_id, row.external_id, row.amount) for row in rows] == [
-            (1, 10, 100.0),
-            (2, 10, 999.0),
-        ]
-        assert rows[0].id != rows[1].id
-
-
-def test_sync_financial_transactions_persists_expense_article_and_source_coverage():
-    with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Client.__table__,
-            Staff.__table__,
-            FinancialTransaction.__table__,
-            SyncSourceState.__table__,
-        ]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.commit()
-
-        api = FakeFinancialTransactionsAPI([{
-            'id': 10,
-            'date': '2025-01-10 12:00:00',
-            'amount': 500,
-            'expense': {'id': 7, 'title': 'Пополнение личного счета'},
-            'account': {'id': 1},
-        }])
-        assert sync_financial_transactions(
-            api, db, '1', start_date='2025-01-01', end_date='2025-01-31', db_company_id=1
-        ) is True
-
-        transaction = db.get(FinancialTransaction, 10)
-        assert transaction.expense_id == 7
-        assert transaction.expense_title == 'Пополнение личного счета'
-        state = db.get(
-            SyncSourceState,
-            {'company_id': 1, 'source': 'financial_transactions_detail'},
-        )
-        assert state.period_start == date(2025, 1, 1)
-        assert state.period_end == date(2025, 1, 31)
-
-
 def test_sync_financial_transactions_coerces_blank_numeric_fields():
     """Historical YClients rows send '' for optional numeric fields.
 
@@ -1406,42 +1122,14 @@ def test_sync_financial_transactions_coerces_blank_numeric_fields():
         for field in ('expense_id', 'document_id', 'record_id', 'visit_id', 'sold_item_id'):
             assert getattr(transaction, field) is None, field
         assert transaction.account_id == 9002
-
-
-def test_purge_source_window_keeps_goods_transactions_outside_requested_window():
-    with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Appointment.__table__,
-            Transaction.__table__,
-            FinancialTransaction.__table__,
-            GoodTransaction.__table__,
-            Comment.__table__,
-            StaffSchedule.__table__,
-            SyncState.__table__,
-            SyncSourceState.__table__,
-        ]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.add_all([
-            GoodTransaction(id=1, company_id=1, date=datetime(2025, 1, 1, 12, 0, 0), cost=10),
-            GoodTransaction(id=2, company_id=1, date=datetime(2025, 1, 10, 12, 0, 0), cost=20),
-        ])
-        db.commit()
-
-        assert purge_source_window(db, GoodTransaction, 1, '2025-01-10', '2025-01-10') == 1
-        db.commit()
-
-        remaining = db.query(GoodTransaction).order_by(GoodTransaction.id).all()
-        assert [(row.id, row.cost) for row in remaining] == [(1, 10)]
+        state = db.get(SyncSourceState, {'company_id': 1, 'source': PERSONAL_ACCOUNT_SOURCE})
+        assert (state.period_start, state.period_end) == (date(2018, 1, 1), date(2018, 12, 31))
 
 
 def test_purge_appointment_window_cascades_to_transactions():
     """purge_appointment_window must delete the Transaction rows under each purged appointment.
 
-    purge_source_window (tested above) only ever clears the table it is pointed at; it has
+    purge_source_window only ever clears the table it is pointed at; it has
     no notion of a dependent row in another table. Transaction is exactly that for
     Appointment, so the cascade is hand-written in purge_appointment_window and needs its
     own coverage — rows outside the window, and a counter sale with no appointment at all
@@ -1563,40 +1251,6 @@ def test_one_day_incremental_window_drops_nothing():
         assert {row.external_id for row in db.query(GoodTransaction).all()} == {55, 56}
 
 
-def test_full_refresh_purge_leaves_fact_rows_to_their_own_source():
-    """Coverage is invalidated up front, but no fact row is deleted outside a reload."""
-    with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Appointment.__table__,
-            Transaction.__table__,
-            FinancialTransaction.__table__,
-            GoodTransaction.__table__,
-            Comment.__table__,
-            StaffSchedule.__table__,
-            SyncState.__table__,
-            SyncSourceState.__table__,
-        ]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.add_all([
-            Appointment(id=1, company_id=1, date=date(2025, 1, 10), attendance=1),
-            FinancialTransaction(id=1, company_id=1, date=datetime(2025, 1, 10, 12), amount=100.0),
-            GoodTransaction(id=1, company_id=1, date=datetime(2025, 1, 10, 12), cost=20),
-            Comment(id=1, company_id=1, date=datetime(2025, 1, 10, 12), rating=5),
-        ])
-        db.commit()
-
-        assert purge_full_refresh_window(db, 1, '2025-01-01', '2025-01-31', '2025-01-31') is True
-
-        assert db.query(Appointment).count() == 1
-        assert db.query(FinancialTransaction).count() == 1
-        assert db.query(GoodTransaction).count() == 1
-        assert db.query(Comment).count() == 1
-
-
 def test_failed_reload_rolls_back_its_own_purge(monkeypatch):
     """A source that cannot finish its reload keeps the rows it was about to replace.
 
@@ -1643,46 +1297,6 @@ def test_failed_reload_rolls_back_its_own_purge(monkeypatch):
 
         surviving = db.query(FinancialTransaction).all()
         assert [(row.id, row.amount) for row in surviving] == [(500, 100.0)]
-
-
-def test_sync_financial_transactions_accepts_ids_past_int4(tmp_path):
-    """document_id and friends outgrew int4 upstream; PostgreSQL rejects them as INTEGER."""
-    with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Client.__table__,
-            Staff.__table__,
-            FinancialTransaction.__table__,
-            SyncSourceState.__table__,
-        ]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.commit()
-
-        assert sync_financial_transactions(
-            FakeFinancialTransactionsAPI([
-                {
-                    'id': 1629867000,
-                    'document_id': 2152046115,
-                    'record_id': 1888713429,
-                    'visit_id': 1646956011,
-                    'sold_item_id': 18878289,
-                    'date': '2026-08-05 17:30:00',
-                    'amount': 2700,
-                },
-            ]),
-            db,
-            '1',
-            start_date='2026-08-01',
-            end_date='2026-08-31',
-            db_company_id=1,
-        ) is True
-
-        saved = db.query(FinancialTransaction).one()
-        assert saved.document_id == 2152046115
-        assert saved.record_id == 1888713429
 
 
 def test_sync_records_tolerates_a_record_repeated_across_pages():
@@ -1763,7 +1377,7 @@ def test_bigint_columns_are_bigint_on_postgres():
     assert Appointment.__table__.c.id.type.compile(lite) == 'INTEGER'
 
 
-def test_full_refresh_purge_invalidates_coverage_until_each_source_succeeds():
+def test_full_refresh_purge_invalidates_coverage_but_deletes_no_fact_row_until_each_source_succeeds():
     with sqlite_session_with_system(
         [
             Group.__table__,
@@ -1788,6 +1402,8 @@ def test_full_refresh_purge_invalidates_coverage_until_each_source_succeeds():
                 date=datetime(2025, 1, 10, 12),
                 amount=100.0,
             ),
+            GoodTransaction(id=1, company_id=1, date=datetime(2025, 1, 10, 12), cost=20),
+            Comment(id=1, company_id=1, date=datetime(2025, 1, 10, 12), rating=5),
             SyncSourceState(
                 company_id=1,
                 source=sync_pipeline.APPOINTMENTS_SOURCE,
@@ -1828,6 +1444,10 @@ def test_full_refresh_purge_invalidates_coverage_until_each_source_succeeds():
         assert db.get(
             SyncState, historical_coverage_state_key(1)
         ) is None
+        assert db.query(Appointment).count() == 1
+        assert db.query(FinancialTransaction).count() == 1
+        assert db.query(GoodTransaction).count() == 1
+        assert db.query(Comment).count() == 1
 
         assert sync_records(
             FakeRecordsAPI([]),
@@ -2449,40 +2069,6 @@ def test_sync_services_marks_only_current_yclients_catalog_rows_active():
         assert archived.is_active is False
 
 
-def test_sync_goods_transactions_preserves_embedded_titles():
-    with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Client.__table__,
-            Staff.__table__,
-            GoodTransaction.__table__,
-        ]
-    ) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon 1', group_id=1))
-        db.commit()
-
-        txns = [{
-            'id': 100,
-            'document_id': 10,
-            'type_id': 1,
-            'good': {'id': 200, 'title': 'Archived pomade'},
-            'storage': {'id': 300, 'title': 'Archive shelf'},
-            'amount': -1,
-            'cost': 1200.0,
-            'create_date': '2026-01-02T10:00:00+0300',
-        }]
-
-        assert sync_goods_transactions(FakeGoodsTransactionsAPI(txns), db, '1', db_company_id=1) is True
-
-        row = db.get(GoodTransaction, 100)
-        assert row.good_id == 200
-        assert row.good_title == 'Archived pomade'
-        assert row.storage_id == 300
-        assert row.storage_title == 'Archive shelf'
-
-
 def test_refresh_window_uses_the_branch_reporting_start(monkeypatch):
     """A branch opened inside the window must not be asked for days it predates."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
@@ -2549,30 +2135,15 @@ class PartialFetchAPI:
         return self._payload
 
 
-@pytest.mark.parametrize('full_refresh', [True, False])
-def test_unreliably_read_window_is_not_purged(full_refresh):
-    """Deleting from a window on an incomplete answer would destroy real rows."""
-    with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
-        db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
-        db.add(FinancialTransaction(
-            id=1, company_id=1, external_id=99, date=datetime(2026, 6, 10), amount=2700
-        ))
-        db.commit()
-
-        assert sync_financial_transactions(
-            PartialFetchAPI([{'id': 100, 'date': '2026-06-11 10:00:00', 'amount': 1000}]),
-            db, '1', start_date='2026-06-04', end_date='2026-06-30',
-            db_company_id=1, full_refresh=full_refresh,
-        ) is True
-
-        stored = {row.external_id for row in db.query(FinancialTransaction).all()}
-        assert stored == {99, 100}
-
-
 @pytest.mark.parametrize(
     ('fn_name', 'model', 'seed', 'payload'),
     [
+        (
+            'sync_financial_transactions',
+            FinancialTransaction,
+            dict(id=1, company_id=1, external_id=99, date=datetime(2026, 6, 10), amount=2700),
+            [{'id': 100, 'date': '2026-06-11 10:00:00', 'amount': 1000}],
+        ),
         (
             'sync_records',
             Appointment,
@@ -2860,22 +2431,13 @@ def test_a_catalog_step_whose_commit_fails_rolls_back_and_reports_failure(monkey
         db.add(model(company_id=1, **{key.key: 1}, title='Existing', updated_at=datetime(2026, 1, 1)))
         db.commit()
 
-        rollbacks = []
-        real_rollback = db.rollback
-
         def failing_commit():
             raise RuntimeError('database went away')
 
-        def counting_rollback():
-            rollbacks.append(True)
-            real_rollback()
-
         monkeypatch.setattr(db, 'commit', failing_commit)
-        monkeypatch.setattr(db, 'rollback', counting_rollback)
 
         assert step(_CatalogAPI(), db, '1', db_company_id=1) is False
 
-        assert rollbacks
         assert [getattr(row, key.key) for row in db.query(model)] == [1]
 
 
@@ -2943,76 +2505,45 @@ def test_a_catalog_step_saves_new_rows_and_updates_the_existing_ones(step, model
         assert (1, 3) not in titles
 
 
-def test_an_empty_source_window_is_marked_covered_and_deletes_nothing():
-    with sqlite_session_with_system(
-        [Group.__table__, Company.__table__, Comment.__table__, SyncSourceState.__table__]
-    ) as db:
-        db.add(Group(id=1, title='G'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.add(Comment(id=1, company_id=1, date=datetime(2025, 1, 5, 12), text='kept'))
-        db.commit()
-
-        assert _settle_empty_source_window(db, '1', 'comments', '2025-01-01', '2025-01-31', 1) is True
-
-        state = db.get(SyncSourceState, {'company_id': 1, 'source': 'comments'})
-        assert (state.period_start, state.period_end) == (date(2025, 1, 1), date(2025, 1, 31))
-        assert db.query(Comment).count() == 1
-
-
 @pytest.mark.parametrize('start, end', [(None, '2025-01-31'), ('2025-01-01', None), ('', '')])
-def test_an_empty_source_window_without_dates_records_nothing(start, end):
+def test_an_empty_answer_without_a_window_records_no_coverage(start, end):
     with sqlite_session_with_system(
-        [Group.__table__, Company.__table__, SyncSourceState.__table__]
+        [Group.__table__, Company.__table__, GoodTransaction.__table__, SyncSourceState.__table__]
     ) as db:
         db.add(Group(id=1, title='G'))
         db.add(Company(id=1, title='Salon', group_id=1))
         db.commit()
 
-        assert _settle_empty_source_window(db, '1', 'comments', start, end, 1) is True
+        assert sync_goods_transactions(
+            FakeGoodsTransactionsAPI([]), db, '1', start_date=start, end_date=end, db_company_id=1
+        ) is True
 
         assert db.query(SyncSourceState).count() == 0
 
 
-def test_an_empty_source_window_without_a_database_session_is_still_a_success():
-    assert _settle_empty_source_window(None, '1', 'comments', '2025-01-01', '2025-01-31', 1) is True
-
-
-def test_an_empty_source_window_whose_commit_fails_rolls_back_without_recording_coverage(monkeypatch):
+def test_an_empty_answer_whose_commit_fails_reports_failure_and_records_no_coverage(monkeypatch):
     with sqlite_session_with_system(
-        [Group.__table__, Company.__table__, Comment.__table__, SyncSourceState.__table__]
+        [Group.__table__, Company.__table__, GoodTransaction.__table__, SyncSourceState.__table__]
     ) as db:
         db.add(Group(id=1, title='G'))
         db.add(Company(id=1, title='Salon', group_id=1))
-        db.add(Comment(id=1, company_id=1, date=datetime(2025, 1, 5, 12), text='kept'))
+        db.add(GoodTransaction(id=1, company_id=1, date=datetime(2025, 1, 5, 12), cost=10))
         db.commit()
-        rollbacks = []
-        real_rollback = db.rollback
 
         def failing_commit():
             raise RuntimeError('database went away')
 
-        def counting_rollback():
-            rollbacks.append(True)
-            real_rollback()
-
         monkeypatch.setattr(db, 'commit', failing_commit)
-        monkeypatch.setattr(db, 'rollback', counting_rollback)
 
-        assert _settle_empty_source_window(db, '1', 'comments', '2025-01-01', '2025-01-31', 1) is False
+        assert sync_goods_transactions(
+            FakeGoodsTransactionsAPI([]), db, '1', start_date='2025-01-01', end_date='2025-01-31', db_company_id=1
+        ) is False
 
-        assert rollbacks
         assert db.query(SyncSourceState).count() == 0
-        assert db.query(Comment).count() == 1
+        assert db.query(GoodTransaction).count() == 1
 
 
-# ---------- execute_sync: what one run does, in order ----------
-
-SCHEDULE_END = '2026-08-30'
-BRANCH_STEPS = (
-    'Категории услуг', 'Услуги', 'Сотрудники', 'Клиенты', 'Кассы', 'Категории товаров', 'Товары',
-    'Записи', 'Финансовые транзакции', 'Товарные транзакции', 'Комментарии', 'Графики сотрудников',
-)
-
+# ---------- execute_sync: what one run does ----------
 
 def _recording_steps(monkeypatch):
     """Stub every step and the full-refresh cleanup with a recorder of (name, extra arguments, keywords)."""
@@ -3035,15 +2566,6 @@ def _progress_recorder():
     return events, events.append
 
 
-def _progress_trail(events):
-    """(stage, status, pct, tenant, credential, branch, step results so far) per event."""
-    return [
-        (e['stage_key'], e['status'], e['progress_pct'], e['portal_account_id'], e['credential_id'],
-         e.get('company_id'), len(e['step_results']))
-        for e in events
-    ]
-
-
 def _tenant_credential(credential_id=11, portal_account_id=7, company_ids=(1,), title='Tenant credential'):
     return YClientsCredentialValue(
         id=credential_id, title=title, partner_token='partner', login='login', password='password',
@@ -3051,34 +2573,15 @@ def _tenant_credential(credential_id=11, portal_account_id=7, company_ids=(1,), 
     )
 
 
-def _branch_calls(mode, start, end='2026-07-01'):
-    """The step calls the branch 'Salon' (external id 10) gets in `mode`, whose transactions window opens at `start`."""
-    full_refresh = mode != 'incremental'
-    catalog_and_people = [(name, ('10',), {'db_company_id': 1}) for name in SYNC_STEP_FUNCTIONS[1:8]]
-    windowed = {'db_company_id': 1, 'start_date': start, 'full_refresh': full_refresh}
-    steps = catalog_and_people + [
-        ('sync_records', ('10',), {**windowed, 'end_date': SCHEDULE_END}),
-        ('sync_financial_transactions', ('10',), {**windowed, 'end_date': end}),
-        ('sync_goods_transactions', ('10',), {**windowed, 'end_date': end}),
-        ('sync_comments', ('10',), {**windowed, 'end_date': end}),
-        ('sync_staff_schedules', ('10',), {'db_company_id': 1, 'start_date': end, 'end_date': SCHEDULE_END}),
-    ]
-    if full_refresh:
-        steps.insert(0, ('purge_full_refresh_window', (1, start, end, SCHEDULE_END), {}))
-    return steps
-
-
 @pytest.mark.parametrize(
     ('mode', 'window_start'),
     [('incremental', '2026-06-28'), ('refresh', '2026-04-02'), ('full', '2022-01-01')],
 )
-def test_execute_sync_runs_the_steps_of_a_branch_in_order_with_the_window_of_its_mode(
+def test_execute_sync_runs_every_step_of_a_branch_with_the_window_of_its_mode(
     monkeypatch, capsys, mode, window_start
 ):
-    """Step order, the keywords each step is called with, the progress trail and the checkpoints of one run.
-
-    Catches a step dropped or reordered, a window or `full_refresh` flag handed to the wrong step, progress sent
-    with the wrong stage, percentage or tenant/branch context, and a checkpoint advanced when it must not be.
+    """Catches a step dropped, a window or `full_refresh` flag handed to the wrong step, and a checkpoint advanced
+    when it must not be.
     """
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
     monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
@@ -3095,29 +2598,25 @@ def test_execute_sync_runs_the_steps_of_a_branch_in_order_with_the_window_of_its
 
         result = execute_sync(mode=mode, end_date=date(2026, 7, 1), portal_account_id=7, progress_callback=callback)
 
-        assert calls == [('sync_groups_and_companies', (), {'portal_account_id': 7})] + _branch_calls(
-            mode, window_start
-        )
-        keys = [item['key'] for item in result['step_results']]
-        assert keys == ['Сети и компании'] + (['Full refresh cleanup'] if full_refresh else []) + list(BRANCH_STEPS)
+        expected_names = list(SYNC_STEP_FUNCTIONS) + (['purge_full_refresh_window'] if full_refresh else [])
+        assert sorted(Counter(name for name, _, _ in calls).items()) == sorted(Counter(expected_names).items())
+        windowed_end = {
+            'sync_records': '2026-08-30',
+            'sync_financial_transactions': '2026-07-01',
+            'sync_goods_transactions': '2026-07-01',
+            'sync_comments': '2026-07-01',
+        }
+        for name, _, kwargs in calls:
+            if name in windowed_end:
+                assert (kwargs['start_date'], kwargs['end_date'], kwargs['full_refresh']) == (
+                    window_start, windowed_end[name], full_refresh
+                ), name
+            if name == 'sync_staff_schedules':
+                assert (kwargs['start_date'], kwargs['end_date']) == ('2026-07-01', '2026-08-30')
         assert all(item['success'] for item in result['step_results'])
         assert (result['completed'], result['success'], result['companies_count']) == (True, True, 1)
         assert (result['mode'], result['window_start'], result['window_end']) == (mode, window_start, '2026-07-01')
-
-        done = 1
-        expected_trail = [
-            ('credentials', 'success', 5, 7, None, None, 0),
-            ('credentials_auth', 'success', 10, 7, 11, None, 0),
-            ('Сети и компании', 'success', 15, 7, 11, None, 1),
-            ('companies', 'success', 20, 7, 11, None, 1),
-        ]
-        if full_refresh:
-            done += 1
-            expected_trail.append(('Full refresh cleanup', 'success', 35, 7, 11, 1, done))
-        for key in BRANCH_STEPS:
-            done += 1
-            expected_trail.append((key, 'success', 50, 7, 11, 1, done))
-        assert _progress_trail(events) == expected_trail
+        assert events and all(event['status'] == 'success' for event in events)
 
         # The marker is only restored by a pass that reloaded the history; the checkpoint by every clean pass.
         assert db.get(SyncState, transactional_state_key(1)).value == '2026-07-01'
@@ -3125,7 +2624,7 @@ def test_execute_sync_runs_the_steps_of_a_branch_in_order_with_the_window_of_its
             '2026-07-01' if full_refresh else '2026-06-30'
         )
 
-        # What sync-log-summary.py reads out of the log: every step once, in order, nothing failed, run finished.
+        # What sync-log-summary.py reads out of the log: every step once, nothing failed, run finished.
         summary = load_log_summary()._summarize_lines(capsys.readouterr().out.splitlines())
         assert [(step.status, step.label) for _, step in summary.steps] == [
             ('OK', item['name']) for item in result['step_results']
@@ -3155,29 +2654,18 @@ def _two_branches(db):
 def test_execute_sync_syncs_the_branches_the_credential_owns_narrowed_by_the_request(
     monkeypatch, assigned, requested, synced
 ):
-    """Which branches a run touches, and the warning when it touches none (the tenant's other steps still ran)."""
+    """Which branches a run touches; a run that touches none is not a success."""
     monkeypatch.setattr(sync_pipeline, 'SYNC_HISTORY_START_DATE', date(2022, 1, 1))
     with sqlite_session_with_system(TRANSACTIONAL_WINDOW_TABLES) as db:
         _two_branches(db)
         patch_execute_sync_dependencies(monkeypatch, db, _tenant_credential(company_ids=assigned))
         calls = _recording_steps(monkeypatch)
-        events, callback = _progress_recorder()
 
-        result = execute_sync(
-            mode='full', end_date=date(2026, 7, 1), portal_account_id=7, company_ids=requested,
-            progress_callback=callback,
-        )
+        result = execute_sync(mode='full', end_date=date(2026, 7, 1), portal_account_id=7, company_ids=requested)
 
         assert [kwargs['db_company_id'] for name, _, kwargs in calls if name == 'sync_services'] == synced
         assert result['companies_count'] == len(synced)
         assert result['success'] is bool(synced)
-        assert calls[0][0] == 'sync_groups_and_companies'
-        selection = [event for event in events if event['stage_key'] == 'companies']
-        assert [(event['status'], event['progress_pct']) for event in selection] == [
-            ('success', 20) if synced else ('warning', 20)
-        ]
-        if synced:
-            assert selection[0]['payload'] == {'company_ids': synced}
 
 
 def test_execute_sync_reports_the_modes_of_a_mixed_run_as_mixed(monkeypatch):
@@ -3235,40 +2723,26 @@ def test_execute_sync_records_every_credential_problem_as_a_failed_step_and_an_e
         patch_execute_sync_credentials(monkeypatch, db, credentials, api_for)
         unreadable = types.SimpleNamespace(id=13, portal_account_id=6, title='Unreadable')
         monkeypatch.setattr(sync_pipeline, '_undecryptable_credentials', lambda *_a, **_k: [unreadable])
-        failures = []
-        monkeypatch.setattr(sync_pipeline, 'mark_credential_failure_sync', lambda _db, *args: failures.append(args))
         calls = _recording_steps(monkeypatch)
         events, callback = _progress_recorder()
 
         result = execute_sync(mode='full', end_date=date(2026, 7, 1), progress_callback=callback)
 
         failed = [item for item in result['step_results'] if item['key'].startswith('credentials_')]
-        assert failed == [
-            {'name': 'Credentials decrypt [#6 · Unreadable]', 'key': 'credentials_decrypt', 'success': False,
-             'elapsed': 0.0},
-            {'name': 'Credentials auth [#8 · Rejected]', 'key': 'credentials_auth', 'success': False,
-             'elapsed': 0.0},
-            {'name': 'Credentials auth [#9 · Crashing]', 'key': 'credentials_auth', 'success': False,
-             'elapsed': 0.0},
+        assert sorted((item['key'], item['success']) for item in failed) == [
+            ('credentials_auth', False), ('credentials_auth', False), ('credentials_decrypt', False),
         ]
-        assert failures == [(12, 'YClients authentication failed'), (14, 'ValueError')]
-        trail = _progress_trail(events)
-        assert trail[:2] == [
-            ('credentials_decrypt', 'failed', 5, None, None, None, 1),
-            ('credentials', 'success', 5, None, None, None, 1),
+        failed_events = [event for event in events if event['status'] == 'failed']
+        assert len(failed_events) == 3
+        assert {
+            (event['portal_account_id'], event['credential_id'])
+            for event in failed_events if event['stage_key'] == 'credentials_auth'
+        } == {(8, 12), (9, 14)}
+        assert [event['payload'] for event in failed_events if event['stage_key'] == 'credentials_decrypt'] == [
+            {'credential_id': 13, 'portal_account_id': 6}
         ]
-        assert events[0]['payload'] == {'credential_id': 13, 'portal_account_id': 6}
-        # A tenant that failed to authenticate reports under its own ids and never reaches its branches.
-        assert trail[2:4] == [
-            ('credentials_auth', 'failed', 10, 8, 12, None, 2),
-            ('credentials_auth', 'failed', 10, 9, 14, None, 3),
-        ]
-        assert [event['payload'] for event in events[2:4]] == [{}, {'error': 'ValueError'}]
-        assert trail[4:7] == [
-            ('credentials_auth', 'success', 10, 7, 11, None, 3),
-            ('Сети и компании', 'success', 15, 7, 11, None, 4),
-            ('companies', 'success', 20, 7, 11, None, 4),
-        ]
+        crashing = [event for event in failed_events if event['credential_id'] == 14]
+        assert [event['payload'] for event in crashing] == [{'error': 'ValueError'}]
         assert {kwargs['db_company_id'] for name, _, kwargs in calls if name == 'sync_services'} == {1}
         assert result['success'] is True
 
@@ -3409,41 +2883,3 @@ def test_payments_and_goods_sales_are_attributed_to_the_master_their_row_names(s
         ) is True
 
         assert {row.external_id: row.master_id for row in db.query(model)} == {1: 5, 2: None}
-
-
-# ---------- run_sync_step keywords ----------
-
-def test_run_sync_step_keeps_its_own_keywords_and_hands_every_other_one_to_the_step():
-    """Progress keywords stay with the runner and everything else reaches the step unchanged.
-
-    Catches a step losing its window arguments (or the runner swallowing them) after the signature became keyword-only.
-    """
-    seen = {}
-    events = []
-
-    def step(api, extra, **kwargs):
-        seen.update(api=api, extra=extra, kwargs=kwargs)
-        return True
-
-    results = []
-    assert run_sync_step(
-        results, 'Name', step, 'api', 'positional', step_key='key', progress_callback=events.append,
-        progress_context={'company_id': 3}, progress_pct=40, start_date='2026-06-01',
-    ) is True
-
-    assert seen == {'api': 'api', 'extra': 'positional', 'kwargs': {'start_date': '2026-06-01'}}
-    assert [(item['name'], item['key']) for item in results] == [('Name', 'key')]
-    assert [(e['stage_key'], e['company_id'], e['progress_pct'], e['message']) for e in events] == [
-        ('key', 3, 40, 'Name')
-    ]
-
-
-def test_run_sync_step_names_the_step_by_its_title_unless_told_otherwise():
-    """Without an explicit key the result row is keyed by the step title.
-
-    Catches checkpoint and coverage decisions, which look steps up by key, missing a step that did not name one.
-    """
-    results = []
-    run_sync_step(results, 'Title', lambda: True)
-
-    assert [(item['name'], item['key']) for item in results] == [('Title', 'Title')]

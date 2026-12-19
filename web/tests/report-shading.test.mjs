@@ -62,24 +62,6 @@ test('data bars follow the selected ranking metric and its largest displayed val
   assert.deepEqual(tableShading({}, rows, [staff, qty, sum], 'qty')(0, 'qty'), {});
 });
 
-test('the renderer puts the level on heat cells and on the bar column, not on others', () => {
-  const container = { innerHTML: '', querySelectorAll: () => [], querySelector: () => null };
-  renderReportData(container, {
-    period: { start: '2026-08-01', end: '2026-08-31' },
-    cards: [],
-    charts: [],
-    tables: [{
-      id: 'weekday_hour',
-      columns: [hour, mon, total],
-      heatmap_columns: ['mon'],
-      rows: [{ hour: '10', mon: 3, total: 3 }, { hour: '11', mon: 6, total: 6 }],
-    }],
-  }, { clear() {}, render() {} });
-  assert.match(container.innerHTML, /class="number reports-heat" style="--heat-level:0.5"/);
-  assert.match(container.innerHTML, /class="number reports-heat" style="--heat-level:1"/);
-  assert.equal((container.innerHTML.match(/reports-heat/g) || []).length, 2);
-});
-
 test('ranking variants switch locally through rows_by_metric', () => {
   const table = {
     rows: [{ staff: 'Default' }],

@@ -269,6 +269,8 @@ async def test_a_hanging_writer_neither_delays_the_response_nor_outlives_the_tim
     async_session, usage_app, monkeypatch, usage_log
 ):
     await _seed(async_session)
+    healthy = await _data()
+    await report_usage.drain()
 
     async def hang(fields):
         await asyncio.sleep(60)
@@ -280,7 +282,7 @@ async def test_a_hanging_writer_neither_delays_the_response_nor_outlives_the_tim
     answered_in = time.perf_counter() - began
     await report_usage.drain()
 
-    assert response.status_code == 200
+    assert response.status_code == 200 and response.json() == healthy.json()
     assert answered_in < 0.2  # the write was still pending when the response went out
     assert usage_log == ['report usage event not recorded: TimeoutError']
 
@@ -564,14 +566,6 @@ async def test_opening_the_usage_report_is_not_itself_usage(async_session, usage
     await _usage_report()
 
     assert await _events(async_session) == []
-
-
-@pytest.mark.asyncio
-async def test_the_dispatcher_cannot_build_the_usage_report_without_a_tenant(async_session):
-    with pytest.raises(RuntimeError):
-        await dashboard_reports.fetch_report_data(
-            async_session, 'report_usage', date(2026, 3, 1), date(2026, 3, 31)
-        )
 
 
 # --- Retention ---

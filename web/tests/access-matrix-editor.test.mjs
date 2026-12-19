@@ -45,7 +45,7 @@ afterEach(async () => {
 });
 
 // What admin.js does: builds the editor over the page and binds it. Requests are answered from per-call queues.
-function setup({ canManage = true, demo = false, bind = true } = {}) {
+function setup({ canManage = true, demo = false } = {}) {
   const window = createPage('admin.html');
   const document = window.document;
   const els = elementsById(document, IDS);
@@ -75,7 +75,7 @@ function setup({ canManage = true, demo = false, bind = true } = {}) {
       isDemo: () => state.demo,
     },
   });
-  if (bind) editor.bind();
+  editor.bind();
   const box = (role, code, kind = 'capability') =>
     document.querySelector(`input[data-mv-role="${role}"][data-mv-kind="${kind}"][data-mv-code="${code}"]`);
   const tick_ = (input, value) => {
@@ -290,13 +290,6 @@ test('bind() wires the box change, save, floating save and discard', async () =>
   await tick();
   await tick();
   assert.equal(p.sent().length, 2, 'floating save');
-});
-
-test('without bind() the controls do nothing yet', async () => {
-  const p = setup({ bind: false });
-  await p.load();
-  p.tick(p.box('manager', 'revenue', 'money'), true);
-  assert.equal(p.editor.dirty, false);
 });
 
 test('reset() empties the table and the state: the old tenant cannot be ticked or saved while the new one loads', async () => {

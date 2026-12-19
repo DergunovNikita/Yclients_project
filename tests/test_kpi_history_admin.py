@@ -157,22 +157,6 @@ async def test_clearing_the_flag_keeps_earlier_months_as_counted_and_starts_a_st
 
 
 @pytest.mark.asyncio
-async def test_a_second_edit_in_the_same_month_changes_the_open_stretch_in_place(seeded, freeze_now):
-    """Catches every edit opening a stretch: three edits in a month would leave a trail of one-day-old stretches."""
-    freeze_now(datetime(2026, 6, 10, 9, 0))
-    await _edit_group(seeded, WAX, counts_as_extra=False)
-
-    freeze_now(datetime(2026, 6, 25, 9, 0))
-    await _edit_group(seeded, WAX, counts_as_extra=True)
-
-    assert await _periods(seeded, WAX) == [
-        (HISTORY_START, JUNE, True, True),
-        (JUNE, OPEN_END, True, True),
-    ]
-    assert await _mirror(seeded, WAX) == (True, True)
-
-
-@pytest.mark.asyncio
 async def test_an_edit_in_a_later_month_closes_the_stretch_of_the_month_before_it(seeded, freeze_now):
     freeze_now(datetime(2026, 6, 10, 9, 0))
     await _edit_group(seeded, WAX, counts_as_extra=False)
@@ -188,27 +172,6 @@ async def test_an_edit_in_a_later_month_closes_the_stretch_of_the_month_before_i
 
 
 @pytest.mark.asyncio
-async def test_archiving_and_restoring_in_different_months_leaves_the_months_between_archived(seeded, freeze_now):
-    """Catches archive state staying a single value: restoring in July would bring Wax back into May and June."""
-    freeze_now(datetime(2026, 5, 10, 9, 0))
-    await _edit_group(seeded, WAX, is_active=False)
-    freeze_now(datetime(2026, 7, 3, 9, 0))
-    await _edit_group(seeded, WAX, is_active=True)
-
-    assert await _periods(seeded, WAX) == [
-        (HISTORY_START, MAY, True, True),
-        (MAY, JULY, True, False),
-        (JULY, OPEN_END, True, True),
-    ]
-    assert await _mirror(seeded, WAX) == (True, True)
-    # The catalog of a month reads the stretches: archived in June, active again in July and in April.
-    assert [g.code for g in await kpi_groups.active_groups(seeded, [BRANCH], date(2026, 6, 1), date(2026, 6, 30))] == [
-        'spa', 'hair',
-    ]
-    assert 'wax_qty' in [g.code for g in await kpi_groups.active_groups(seeded, [BRANCH], APRIL, date(2026, 4, 30))]
-
-
-@pytest.mark.asyncio
 async def test_an_archive_and_a_flag_edit_in_one_change_write_one_stretch(seeded, freeze_now):
     freeze_now(datetime(2026, 6, 10, 9, 0))
 
@@ -221,13 +184,14 @@ async def test_an_archive_and_a_flag_edit_in_one_change_write_one_stretch(seeded
 
 
 @pytest.mark.asyncio
-async def test_a_title_or_order_edit_leaves_the_history_alone(seeded, freeze_now):
-    """Catches title and order being versioned: a rename would split the history for nothing."""
+async def test_a_title_or_order_edit_leaves_the_history_and_the_memberships_alone(seeded, freeze_now):
+    """Catches title and order being versioned: a rename would split the group's history and every membership of it."""
     freeze_now(datetime(2026, 6, 10, 9, 0))
 
     await _edit_group(seeded, WAX, title='Wax and sugar', sort_order=9)
 
     assert await _periods(seeded, WAX) == [(HISTORY_START, OPEN_END, True, True)]
+    assert await _carried(seeded, 10) == [(HISTORY_START, OPEN_END, WAX, HISTORY_START)]
     [event] = await _audit(seeded, 'kpi_group.updated')
     assert 'effective_from' not in event.metadata_json
 
@@ -240,18 +204,6 @@ async def test_a_flag_edit_that_changes_nothing_writes_no_stretch_and_no_audit(s
 
     assert await _periods(seeded, WAX) == [(HISTORY_START, OPEN_END, True, True)]
     assert await _audit(seeded, 'kpi_group.updated') == []
-
-
-@pytest.mark.asyncio
-async def test_a_group_edit_audit_names_the_month_the_change_starts_in(seeded, freeze_now):
-    freeze_now(datetime(2026, 6, 10, 9, 0))
-
-    await _edit_group(seeded, WAX, counts_as_extra=False)
-
-    [event] = await _audit(seeded, 'kpi_group.updated')
-    assert event.metadata_json == {
-        'changes': {'counts_as_extra': {'old': True, 'new': False}}, 'effective_from': '2026-06-01',
-    }
 
 
 @pytest.mark.asyncio
@@ -282,17 +234,6 @@ async def test_regrouping_a_service_closes_its_stretch_this_month_and_opens_a_ne
     await _regroup(seeded, (10, SPA))
 
     assert await _stretches(seeded, 10) == [(HISTORY_START, JUNE, WAX), (JUNE, OPEN_END, SPA)]
-
-
-@pytest.mark.asyncio
-async def test_a_second_regroup_in_the_same_month_changes_the_open_stretch_in_place(seeded, freeze_now):
-    freeze_now(datetime(2026, 6, 10, 9, 0))
-    await _regroup(seeded, (10, SPA))
-
-    freeze_now(datetime(2026, 6, 20, 9, 0))
-    await _regroup(seeded, (10, HAIR))
-
-    assert await _stretches(seeded, 10) == [(HISTORY_START, JUNE, WAX), (JUNE, OPEN_END, HAIR)]
 
 
 @pytest.mark.asyncio
@@ -614,16 +555,6 @@ async def test_a_group_state_change_reaches_the_memberships_in_every_branch_of_t
 
 
 @pytest.mark.asyncio
-async def test_a_title_or_order_edit_does_not_split_the_memberships(seeded, freeze_now):
-    """Catches the carry running on any edit of a group: a rename would cut every membership of it for nothing."""
-    freeze_now(datetime(2026, 6, 10, 9, 0))
-
-    await _edit_group(seeded, WAX, title='Wax and sugar', sort_order=9)
-
-    assert await _carried(seeded, 10) == [(HISTORY_START, OPEN_END, WAX, HISTORY_START)]
-
-
-@pytest.mark.asyncio
 async def test_archiving_then_restoring_in_two_months_leaves_the_months_between_without_the_group(seeded, freeze_now):
     """Catches a restore that leaves the memberships pointing at the archived period (the group stays absent after it
     returns) or an archive that leaves them pointing at the active one (the group keeps its numbers in the months it
@@ -635,12 +566,21 @@ async def test_archiving_then_restoring_in_two_months_leaves_the_months_between_
     freeze_now(datetime(2026, 7, 3, 9, 0))
     await _edit_group(seeded, WAX, is_active=True)
 
+    assert await _periods(seeded, WAX) == [
+        (HISTORY_START, MAY, True, True), (MAY, JULY, True, False), (JULY, OPEN_END, True, True),
+    ]
     assert await _carried(seeded, 10) == [
         (HISTORY_START, MAY, WAX, HISTORY_START), (MAY, JULY, WAX, MAY), (JULY, OPEN_END, WAX, JULY),
     ]
     assert await classified_lines(seeded) == {
         (APRIL, 10): (WAX, True), (MAY, 10): None, (JUNE, 10): None, (JULY, 10): (WAX, True),
     }
+    assert await _mirror(seeded, WAX) == (True, True)
+    # The catalog of a month reads the stretches: archived in June, active again in July and in April.
+    assert [g.code for g in await kpi_groups.active_groups(seeded, [BRANCH], date(2026, 6, 1), date(2026, 6, 30))] == [
+        'spa', 'hair',
+    ]
+    assert 'wax_qty' in [g.code for g in await kpi_groups.active_groups(seeded, [BRANCH], APRIL, date(2026, 4, 30))]
 
 
 @pytest.mark.asyncio

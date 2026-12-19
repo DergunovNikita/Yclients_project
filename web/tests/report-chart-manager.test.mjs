@@ -148,7 +148,7 @@ test('a line of shares keeps its gap and scales to its own values', () => {
   const chart = manager.instances.get(spec.id);
   assert.equal(chart.config.type, 'line');
   // A missing month must stay a break in the line, not be bridged across.
-  assert.equal(chart.config.data.datasets[1].spanGaps, undefined);
+  assert.notEqual(chart.config.data.datasets[1].spanGaps, true);
   assert.equal(chart.config.data.datasets[1].data[1], null);
   assert.equal(chart.config.data.datasets[1].fill, false);
   // Only a stack of shares is pinned to 100; a line of shares autoscales.

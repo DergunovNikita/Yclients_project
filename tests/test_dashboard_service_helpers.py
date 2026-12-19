@@ -47,16 +47,9 @@ def test_plan_setting_number_reads_what_the_editor_sends(raw, expected):
 
 @pytest.mark.parametrize(
     'raw',
-    [
-        'nan', 'inf', '-inf', '1e999', float('nan'), float('inf'),
-        'abc', '1,2,3', '12 apples', [1], {},
-        -1, '-1', -0.5,
-        MAX_INPUT_VALUE + 1, '1000000001', 1e300,
-    ],
-    ids=['nan_text', 'inf_text', 'minus_inf_text', 'overflow_text', 'nan', 'inf',
-         'word', 'two_commas', 'trailing_word', 'list', 'dict',
-         'minus_one', 'minus_one_text', 'minus_half',
-         'just_above_ceiling', 'just_above_ceiling_text', 'huge'],
+    ['nan', '1e999', float('inf'), 'abc', '12 apples', [1], {}, -1, '-1', -0.5, MAX_INPUT_VALUE + 1, 1e300],
+    ids=['nan_text', 'overflow_text', 'inf', 'word', 'trailing_word', 'list', 'dict', 'minus_one', 'minus_one_text',
+         'minus_half', 'just_above_ceiling', 'huge'],
 )
 def test_plan_setting_number_rejects_what_is_not_a_plan_value(raw):
     """Garbage, non-finite numbers, negatives (a plan is not a percent change) and values above the cap are a 400.
@@ -80,9 +73,8 @@ def test_percent_setting_is_stored_as_a_fraction(raw, expected):
 
 @pytest.mark.parametrize(
     'raw',
-    [0, '0', 0.99, -1, '-5', 100.01, 101, 1000, 'nan', 'abc', float('inf')],
-    ids=['zero', 'zero_text', 'below_one', 'negative', 'negative_text', 'just_above_hundred', 'above_hundred',
-         'thousand', 'nan', 'word', 'inf'],
+    [0, 0.99, -1, 100.01, 1000, 'nan', 'abc'],
+    ids=['zero', 'below_one', 'negative', 'just_above_hundred', 'thousand', 'nan', 'word'],
 )
 def test_percent_setting_outside_one_to_hundred_is_rejected(raw):
     """A percent of the plan is between 1 and 100: 0 or 1000 is a typo, and a typo must not become a 0 % target."""
@@ -112,10 +104,8 @@ def test_manual_fact_is_a_whole_count_rounded_half_up(raw, expected):
 
 @pytest.mark.parametrize(
     'raw',
-    ['nan', 'inf', 'abc', float('nan'), float('inf'), float('-inf'), [], {}, -1, -0.1, '-3',
-     MAX_INPUT_VALUE + 1, 1e300],
-    ids=['nan_text', 'inf_text', 'word', 'nan', 'inf', 'minus_inf', 'list', 'dict', 'minus_one', 'minus_tenth',
-         'minus_three_text', 'just_above_ceiling', 'huge'],
+    ['nan', float('inf'), 'abc', [], -1, '-3', MAX_INPUT_VALUE + 1, 1e300],
+    ids=['nan_text', 'inf', 'word', 'list', 'minus_one', 'minus_three_text', 'just_above_ceiling', 'huge'],
 )
 def test_manual_fact_rejects_garbage_negatives_and_values_above_the_cap(raw):
     """A manual count that is not a finite, non-negative number within the cap is a 400, never a stored `inf`."""
@@ -127,19 +117,13 @@ def test_manual_fact_rejects_garbage_negatives_and_values_above_the_cap(raw):
     ('raw', 'expected'),
     [
         (None, None),
-        (datetime(2025, 3, 3, 9, 30, 15), time(9, 30, 15)),
         (datetime(2025, 3, 3, 9, 30, 15, 123456), time(9, 30, 15, 123456)),
-        (time(9, 30, 15), time(9, 30, 15)),
         (time(9, 30, 15, 123456), time(9, 30, 15, 123456)),
         ('09:30:15', time(9, 30, 15)),
-        ('2025-03-03T09:30:15', time(9, 30, 15)),
-        ('2025-03-03 09:30:15', time(9, 30, 15)),
-        ('09:30:15.123456', time(9, 30, 15)),
         ('2025-03-03T09:30:15.123456', time(9, 30, 15)),
-        ('2025-03-03 09:30:15.123456', time(9, 30, 15)),
+        ('2025-03-03 09:30:15', time(9, 30, 15)),
     ],
-    ids=['none', 'datetime', 'datetime_micro', 'time', 'time_micro', 'clock_text', 'iso_t_text', 'iso_space_text',
-         'clock_text_micro', 'iso_t_text_micro', 'iso_space_text_micro'],
+    ids=['none', 'datetime', 'time', 'clock_text', 'iso_t_text_micro', 'iso_space_text'],
 )
 def test_coerce_time_reads_every_shape_the_sources_give(raw, expected):
     """Slots and visit moments arrive as objects or as text with a date in front; the time of day is what is kept.

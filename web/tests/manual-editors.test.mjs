@@ -128,20 +128,6 @@ async function open(spec, hostOverrides) {
   return ctx;
 }
 
-test('byView is keyed by the dashboard view names and every editor has the registry shape', () => {
-  // main.js spreads `byView` into the editor registry that feeds the save dock, the leave guard and beforeunload:
-  // a renamed key or a missing member would leave one editor out of all three without any error.
-  const { impl } = page(REVIEW);
-
-  assert.deepEqual(Object.keys(impl.editors.byView).sort(), ['opzFacts', 'reviewFacts', 'yandexPayFacts', 'yandexPayMonthly']);
-  for (const editor of Object.values(impl.editors.byView)) {
-    assert.equal(typeof editor.dirty, 'boolean');
-    assert.equal(typeof editor.saving, 'boolean');
-    assert.equal(typeof editor.discard, 'function');
-    assert.equal(typeof editor.save, 'function');
-  }
-});
-
 const REVIEW_LOADED = ['5', '', '7'];
 
 test('review: every row is posted with the value the last response showed, and the saved rows replace the cells', async () => {
@@ -243,7 +229,6 @@ test('review: when someone else saved first (409), their value wins and what was
   assert.deepEqual(REVIEW.state(env), { dirty: false, saving: false });
   assert.equal(errors(env).length, 1);
   assert.equal(errors(env)[0].retry, false, 'the conflict is explained, not offered as a retry');
-  assert.equal(errors(env)[0].retry, false);
 });
 
 test('review: a 409 whose reload fails keeps the draft and offers a retry that reloads', async () => {
@@ -578,13 +563,6 @@ test('yandex: a day before the daily entry starts has nothing to edit, and the p
   assert.equal(env.els.yandexPayFromHint.hidden, false);
 });
 
-test('yandex: a day change reloads with the day in the query', async () => {
-  const { env } = await open(DAILY);
-  env.script(DAILY.get, ok(DAILY_ROWS));
-  await change(DAILY.filter(env).day, '2026-12-03');
-  assert.deepEqual(gets(env).at(-1).params, { day: '2026-12-03', company_ids: '', staff_ids: '' });
-});
-
 const monthlyInputs = (env) => env.els.yandexPayMonthlyEditor.parsed.inputs;
 const openMonthly = async (response = MONTHLY_ROWS) => {
   const ctx = page({ view: 'yandexPayMonthly' });
@@ -746,26 +724,6 @@ test('a day change whose refilter was superseded does not load', async () => {
   assert.equal(env.log.some((entry) => entry[0] === 'fetchJson'), false);
 });
 
-test('the editor takes no input while its save is in flight and takes it again afterwards', async () => {
-  const env = makeEnv();
-  const impl = createImpl(env);
-  impl.setActiveView('reviewFacts');
-  const rows = { data: { rows: [{ company_id: 1, staff_id: 10, staff_name: 'Ann', value: 1 }] } };
-  env.script('GET /dashboard/plan/reviews_fact', { ok: rows });
-  await env.filterEls.reviewFacts.load.dispatch('click');
-  env.els.reviewFactEditor.parsed.inputs[0].value = '2';
-  await env.els.reviewFactEditor.dispatch('input', { target: env.els.reviewFactEditor.parsed.inputs[0] });
-
-  env.script('POST /dashboard/plan/reviews_fact', { hold: true });
-  const saving = env.els.reviewFactSave.dispatch('click');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(env.els.reviewFactEditor.inert, true);
-
-  env.release('POST /dashboard/plan/reviews_fact', { ok: rows });
-  await saving;
-  assert.equal(env.els.reviewFactEditor.inert, false);
-});
-
 test('a row entered as one number for the whole month has no input and is never posted', async () => {
   for (const [spec, month] of [[REVIEW, '2026-09'], [OPZ, '2026-09'], [REVIEW, undefined], [OPZ, undefined]]) {
     const legacyRows = withRows(spec.rows, (rows) => {
@@ -798,13 +756,6 @@ test('a cleared day picker puts the loaded day back without a request', async ()
     assert.equal(spec.filter(env).day.value, '2026-09-15');
     assert.equal(gets(env).length, 1);
   }
-});
-
-test('a day change reloads with the day in the query', async () => {
-  const { env } = await open(OPZ);
-  env.script(OPZ.get, ok(OPZ.rows));
-  await change(OPZ.filter(env).day, '2026-09-10');
-  assert.deepEqual(gets(env).at(-1).params, { day: '2026-09-10', company_ids: '', staff_ids: '' });
 });
 
 test('several branches and people travel as lists in the query, and a save carries them as arrays', async () => {

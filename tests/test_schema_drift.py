@@ -4,7 +4,7 @@ import os
 import pytest
 from sqlalchemy import Column, ForeignKey, Index, Integer, MetaData, Table, create_engine
 
-from models import Base, PortalBranch, PortalUserBranch
+from models import PortalBranch, PortalUserBranch
 from scripts.check_schema_drift import URL_ENV, describe, schema_drift, unexpected_differences
 
 
@@ -49,8 +49,7 @@ def test_a_foreign_key_or_index_difference_names_the_table_columns_and_cascade()
 
 
 def test_the_models_keep_the_constraint_names_production_has():
-    """Names the database comparison guards but a run without PostgreSQL would not notice: constraints keep their
-    explicit names (only indexes follow the naming convention) and the two unique constraints exist."""
-    assert set(Base.metadata.naming_convention) == {'ix'}
+    """Names the database comparison guards but a run without PostgreSQL would not notice: the two unique
+    constraints keep the names production has."""
     assert 'uq_portal_branch_account_company' in {c.name for c in PortalBranch.__table__.constraints}
     assert 'uq_portal_user_branch' in {c.name for c in PortalUserBranch.__table__.constraints}

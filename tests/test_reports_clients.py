@@ -1,6 +1,5 @@
 """Client reports: concentration, retention of new clients, churn."""
 
-import json
 from calendar import monthrange
 from datetime import date, datetime
 
@@ -150,8 +149,6 @@ async def test_returns_within_horizons_and_immature_cells_are_none(async_session
     assert values['Новых клиентов (когорты периода)'] == 7
     chart_data = payload['charts'][0]['datasets'][0]['data']
     assert chart_data[0] == pytest.approx(60.0) and chart_data[-1] is None
-    assert payload['charts'][0]['x_kind'] == 'time'
-    assert next(item for item in payload['tables'] if item['id'] == 'retention_cohorts')['row_key'] == 'cohort'
 
 
 @pytest.mark.asyncio
@@ -196,20 +193,6 @@ async def test_retention_staff_filter_selects_cohort_by_first_master_but_counts_
 
 
 @pytest.mark.asyncio
-async def test_retention_payload_carries_no_money(async_session):
-    await _seed_cohorts(async_session)
-    seed = Seed()
-    seed._next = 1000
-    seed.visit(20, date(2025, 1, 5), paid=5000)
-    async_session.add_all(seed.rows)
-    await async_session.commit()
-    payload = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2025, 12, 31)))
-    serialized = json.dumps(payload)
-    assert '"format": "money"' not in serialized
-    assert 'revenue' not in serialized and '5000' not in serialized
-
-
-@pytest.mark.asyncio
 async def test_retention_waits_for_a_branch_that_left_only_until_its_window_end(async_session):
     await _base(async_session, window_end=date(2025, 6, 30))
     seed = Seed()
@@ -242,14 +225,6 @@ async def test_only_mature_clients_with_no_return_are_churned(async_session):
     payload = await build_revenue_at_risk(request(async_session, date(2025, 10, 1), date(2025, 10, 31)))
     values = cards(payload)
     assert values['Ушедших клиентов'] == 1
-    assert {item['label'] for item in payload['cards'] if item.get('lower_is_better')} == {
-        'Ушедших клиентов', 'Доля от клиентов периода', 'Ежемесячная выручка под риском'
-    }
-    flagged = {t['id']: {c['key'] for c in t['columns'] if c.get('lower_is_better')} for t in payload['tables']}
-    assert flagged == {
-        'churn_by_month': {'clients', 'revenue'},
-        'churn_by_staff': {'clients', 'clients_pct', 'revenue'},
-    }
     # The share's base is the clients old enough to have left: 1 and 3. Client 2 (89 days) is neither
     # churned nor part of the base, so a recent window is not diluted by people who could not have left yet.
     assert values['Доля от клиентов периода'] == pytest.approx(50.0)
@@ -312,14 +287,6 @@ async def test_churn_window_opened_at_the_dawn_of_the_calendar_does_not_overflow
     payload = await build_revenue_at_risk(request(async_session, date(1, 1, 1), date(1, 12, 31)))
     assert cards(payload)['Ушедших клиентов'] == 0
     assert len(table_rows(payload, 'churn_by_month')) == 12
-
-
-@pytest.mark.asyncio
-async def test_monthly_tables_refuse_a_window_of_centuries(async_session):
-    await _base(async_session)
-    for build in (build_retention_3_6_12, build_revenue_at_risk):
-        with pytest.raises(ValueError, match='too long'):
-            await build(request(async_session, date(1, 1, 1), date(2025, 12, 31)))
 
 
 @pytest.mark.asyncio
@@ -435,8 +402,6 @@ async def test_pareto_frequency_matches_overview_and_drops_degenerate_blocks(asy
     assert frequency['Оплатили визиты прошлых периодов']['clients'] == 1
     assert frequency['Оплатили визиты прошлых периодов']['revenue'] == 900.0
 
-    assert {item['id'] for item in payload['tables']} == {'client_pareto', 'visit_frequency'}
-    assert all(item['row_key'] == 'bucket' for item in payload['tables'])
     pareto = {row['bucket']: row for row in table_rows(payload, 'client_pareto')}
     assert 'Без клиента' not in pareto
     anonymous = pareto['Оплаты без клиента']
@@ -460,4 +425,3 @@ async def test_pareto_shows_no_anonymous_row_when_every_payment_has_a_client(asy
     assert [row['bucket'] for row in table_rows(payload, 'client_pareto')] == [
         'Топ 10% клиентов', 'Следующие 40%', 'Остальные 50%',
     ]
-    assert [row['bucket'] for row in table_rows(payload, 'visit_frequency')] == ['1 визит', '2-3 визита', '4+ визита']

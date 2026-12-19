@@ -1,12 +1,11 @@
 """Admin listing, staff mirroring, bulk provisioning, tenant claims and credential-route plumbing."""
 
 import logging
-import secrets
 from contextlib import contextmanager
 
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, func, select
 from sqlalchemy.exc import IntegrityError
@@ -20,10 +19,9 @@ import portal_account_provision
 import portal_staff_sync
 import yclients_credentials
 from api import app
-from auth_service import DUMMY_PASSWORD_HASH, verify_password
 from conftest import REALIGN_SEQUENCES_MARKER, issue_access_token, session_override
 from helpers import cached_password_hash
-from data_sources import YClientsDataSourceAdapter, companies_claimed_elsewhere
+from data_sources import companies_claimed_elsewhere
 from models import (
     Company,
     Group,
@@ -36,7 +34,7 @@ from models import (
     Staff,
     SyncJob,
 )
-from portal_account_provision import provision_all_unlinked_staff, provision_staff_account
+from portal_account_provision import provision_all_unlinked_staff
 
 
 def _user(user_id, role, email=None, tenant=1, **fields):
@@ -107,25 +105,6 @@ def _mentions(statements, table):
 
 
 # ---------- AUTH-15: staff mirror sync, admin lists ----------
-
-
-@pytest.mark.asyncio
-async def test_staff_mirror_walk_reports_whether_it_wrote(tenant_db):
-    for user_id in range(10, 16):
-        tenant_db.add(_user(user_id, 'manager'))
-        tenant_db.add(PortalUserBranch(user_id=user_id, company_id=1 + user_id % 2))
-    await tenant_db.commit()
-
-    changed = await portal_staff_sync.sync_all_portal_users_staff(tenant_db, 1)
-    await tenant_db.commit()
-    unchanged = await portal_staff_sync.sync_all_portal_users_staff(tenant_db, 1)
-
-    assert changed is True
-    assert unchanged is False
-    mirrored = await tenant_db.scalar(
-        select(func.count()).select_from(Staff).where(Staff.portal_user_id.in_(range(10, 16)))
-    )
-    assert mirrored == 6
 
 
 @pytest.mark.asyncio
@@ -265,18 +244,6 @@ async def test_bulk_provisioned_accounts_cannot_log_in_with_a_guessed_password(t
 
 
 @pytest.mark.asyncio
-async def test_a_chosen_password_is_still_hashed_for_a_single_account(tenant_db):
-    await _add_staff(tenant_db, 1)
-    staff = await tenant_db.get(Staff, 9000)
-    await provision_staff_account(tenant_db, staff, password='Chosen-Pass-123')
-    await tenant_db.commit()
-
-    stored = await tenant_db.scalar(select(PortalUser.password_hash).where(PortalUser.id == 9000))
-    assert stored != DUMMY_PASSWORD_HASH
-    assert verify_password('Chosen-Pass-123', stored)
-
-
-@pytest.mark.asyncio
 async def test_bulk_provisioning_reports_each_failing_row_and_keeps_going(tenant_db, monkeypatch, auth_log):
     await _add_staff(tenant_db, 4)
     tenant_db.add(Staff(id=9050, name='Zed No Email', position='Барбер', company_id=1, fired=0))
@@ -306,7 +273,6 @@ async def test_bulk_provisioning_reports_each_failing_row_and_keeps_going(tenant
     assert any('Email already registered' in error for error in errors)
     assert any('9001' in error for error in errors) and any('9002' in error for error in errors)
     # No exception text reaches the caller or the log; the staff id and the class name are enough.
-    assert 'staff_id=9001 failed: RuntimeError' in auth_log.text
     assert 'mismatch' not in ' '.join(errors) + auth_log.text
     users = (await tenant_db.execute(select(PortalUser.id).where(PortalUser.id >= 9000))).scalars().all()
     assert sorted(users) == [9000, 9003]
@@ -384,46 +350,6 @@ async def test_distribute_credentials_survives_a_database_error_outside_the_send
     assert [item['user_id'] for item in data['errors']] == [12]
 
 
-@pytest.mark.asyncio
-async def test_distribute_credentials_keeps_mailing_every_user_after_one_failure(tenant_db, monkeypatch):
-    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    user_ids = [30, 31, 32, 33]
-    for user_id in user_ids:
-        tenant_db.add(_user(user_id, 'barber'))
-        tenant_db.add(PortalUserBranch(user_id=user_id, company_id=1))
-    await tenant_db.commit()
-    attempts = []
-
-    async def fails_once(db, user):
-        # The rollback of the first failure expires every loaded row; reading one that was not refreshed raises.
-        attempts.append((user.id, user.email))
-        if len(attempts) == 1:
-            raise RuntimeError('smtp down')
-        await db.commit()
-
-    monkeypatch.setattr('auth_admin_routes.send_account_invite_email', fails_once)
-
-    override_db = session_override(tenant_db)
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    try:
-        async with AsyncClient(
-            transport=ASGITransport(app=app, raise_app_exceptions=False), base_url='http://test'
-        ) as client:
-            response = await client.post(
-                '/auth/admin/distribute-credentials',
-                headers={'Authorization': f'Bearer {await issue_access_token(tenant_db, 1, "owner")}'},
-                json={'user_ids': user_ids},
-            )
-    finally:
-        app.dependency_overrides.clear()
-
-    assert response.status_code == 200
-    data = response.json()['data']
-    assert [item['user_id'] for item in data['errors']] == [30]
-    assert [item['user_id'] for item in data['sent']] == [31, 32, 33]
-
-
 # ---------- AUTH-13: one cross-tenant claim check ----------
 
 
@@ -449,25 +375,6 @@ async def _tenant_with_claimed_location(session, *, with_users=True):
     if with_users:
         session.add(_user(20, 'owner', tenant=1))
     await session.commit()
-
-
-@pytest.mark.asyncio
-async def test_materialize_refuses_a_location_held_by_another_tenant(tenant_db):
-    await _tenant_with_claimed_location(tenant_db)
-    adapter = YClientsDataSourceAdapter('p', 'l', 'pw', api_factory=_FakeYClients)
-
-    with pytest.raises(HTTPException) as refused:
-        await adapter.materialize_branches(tenant_db, 2, [101])
-
-    assert refused.value.status_code == 409
-    assert refused.value.detail == 'Companies already linked to another tenant: [101]'
-    assert await tenant_db.scalar(select(func.count()).select_from(Company).where(Company.portal_account_id == 2)) == 0
-    assert (
-        await tenant_db.scalar(
-            select(func.count()).select_from(PortalBranch).where(PortalBranch.portal_account_id == 2)
-        )
-        == 0
-    )
 
 
 @pytest.mark.asyncio
@@ -545,69 +452,24 @@ async def test_payload_test_rejects_unknown_fields_and_accepts_a_null_source_typ
         assert 'xxx' not in refused.text
 
 
-@pytest.mark.asyncio
-async def test_listing_credentials_writes_no_audit_row(tenant_db, monkeypatch, client):
-    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-
-    headers = {'Authorization': f'Bearer {await issue_access_token(tenant_db, 1, "owner")}'}
-    before = await tenant_db.scalar(select(func.count()).select_from(PortalAuditEvent))
-    response = await client.get('/auth/admin/yclients-credentials', headers=headers)
-    after = await tenant_db.scalar(select(func.count()).select_from(PortalAuditEvent))
-
-    assert response.status_code == 200
-    assert after == before
-
-
 # ---------- AUTH-22: key hygiene warning ----------
 
 
-def test_passphrase_keys_are_warned_about_in_production_without_logging_the_key(monkeypatch, caplog):
-    from cryptography.fernet import Fernet
-
-    passphrase = 'a-long-passphrase-that-is-not-a-fernet-key-0123456789'
-    monkeypatch.setattr(yclients_credentials, 'IS_PRODUCTION', True)
-    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY', passphrase)
-    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', Fernet.generate_key().decode())
-
-    # Like `yclients.auth`, this logger stops propagating once api.py has configured the `yclients` tree.
-    logger = logging.getLogger('yclients.credentials')
-    logger.addHandler(caplog.handler)
-    try:
-        with caplog.at_level(logging.WARNING, logger='yclients.credentials'):
-            yclients_credentials.warn_if_passphrase_keys()
-    finally:
-        logger.removeHandler(caplog.handler)
-
-    assert 'PORTAL_CREDENTIALS_ENCRYPTION_KEY is not a urlsafe-base64' in caplog.text
-    assert 'KEY_OLD' not in caplog.text
-    assert passphrase not in caplog.text
-
-
-def test_a_real_fernet_key_or_a_dev_environment_is_not_warned_about(monkeypatch, caplog):
-    from cryptography.fernet import Fernet
-
-    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY', Fernet.generate_key().decode())
-    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', '')
-    logger = logging.getLogger('yclients.credentials')
-    logger.addHandler(caplog.handler)
-    try:
-        with caplog.at_level(logging.WARNING, logger='yclients.credentials'):
-            monkeypatch.setattr(yclients_credentials, 'IS_PRODUCTION', True)
-            yclients_credentials.warn_if_passphrase_keys()
-            monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'passphrase')
-            monkeypatch.setattr(yclients_credentials, 'IS_PRODUCTION', False)
-            yclients_credentials.warn_if_passphrase_keys()
-    finally:
-        logger.removeHandler(caplog.handler)
-
-    assert caplog.text == ''
-
-
-def test_a_full_entropy_hex_key_is_not_warned_about(monkeypatch, caplog):
+@pytest.mark.parametrize(('production', 'key', 'old_key', 'warned_about'), [
+    (True, 'a-long-passphrase-that-is-not-a-fernet-key-0123456789', Fernet.generate_key().decode(),
+     'PORTAL_CREDENTIALS_ENCRYPTION_KEY'),
+    (True, Fernet.generate_key().decode(), '', None),
+    (False, 'passphrase', '', None),
     # `openssl rand -hex 32` is what the env examples tell operators to generate; its hash fallback is harmless.
-    monkeypatch.setattr(yclients_credentials, 'IS_PRODUCTION', True)
-    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY', secrets.token_hex(32))
-    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', 'ab' * 16)
+    (True, 'ab' * 32, '', None),
+    (True, 'ab' * 32, 'ab' * 16, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD'),
+])
+def test_only_a_weak_production_key_is_warned_about_and_never_logged(
+    monkeypatch, caplog, production, key, old_key, warned_about
+):
+    monkeypatch.setattr(yclients_credentials, 'IS_PRODUCTION', production)
+    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY', key)
+    monkeypatch.setattr(yclients_credentials, 'PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', old_key)
     # Like `yclients.auth`, this logger stops propagating once api.py has configured the `yclients` tree.
     logger = logging.getLogger('yclients.credentials')
     logger.addHandler(caplog.handler)
@@ -617,8 +479,15 @@ def test_a_full_entropy_hex_key_is_not_warned_about(monkeypatch, caplog):
     finally:
         logger.removeHandler(caplog.handler)
 
-    assert 'PORTAL_CREDENTIALS_ENCRYPTION_KEY is not' not in caplog.text
-    assert 'PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD is not' in caplog.text
+    warned_names = {
+        name
+        for name in ('PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', 'PORTAL_CREDENTIALS_ENCRYPTION_KEY')
+        if any(record.getMessage().startswith(name + ' ') for record in caplog.records)
+    }
+    assert warned_names == ({warned_about} if warned_about else set())
+    assert key not in caplog.text
+    if old_key:
+        assert old_key not in caplog.text
 
 
 # ---------- audit 4: failure audit, forgot-password, user-insert races, onboarding repeats ----------

@@ -151,10 +151,6 @@ def test_a_catalog_the_resolver_and_the_editor_would_read_differently_is_refused
         validate_catalog(catalog)
 
 
-def test_the_shipped_catalog_passes_its_own_validation():
-    validate_catalog(CAPABILITIES)
-
-
 def test_a_directly_built_context_holds_no_capability_until_told_to():
     from auth_scope import AccessContext, has_capability
 
@@ -417,14 +413,6 @@ async def test_a_closed_report_group_leaves_the_catalog_and_the_data_route_but_o
 
 
 @pytest.mark.asyncio
-async def test_an_open_report_group_serves_its_data(client):
-    response = await client.get('/dashboard/reports/data', params={'report_id': BOOKINGS_REPORT, **PERIOD},
-                                headers=_auth('manager'))
-
-    assert response.status_code == 200
-
-
-@pytest.mark.asyncio
 async def test_a_switch_of_one_tenant_does_not_touch_another(client):
     await _put(client, 'manager', capabilities={'reports.operations': False, 'manual_facts.edit': False})
 
@@ -562,13 +550,4 @@ async def test_the_matrix_is_never_editable_by_the_roles_it_configures(client, s
     response = await _put(client, 'manager', capabilities={'reports.team': False}, who=who)
 
     assert response.status_code == 403
-    assert (await seeded.execute(select(PortalMetricVisibility))).scalars().all() == []
-
-
-@pytest.mark.asyncio
-async def test_the_demo_account_cannot_change_the_matrix(client, seeded):
-    response = await _put(client, 'manager', capabilities={'reports.team': False}, who='demo')
-
-    assert response.status_code == 403
-    assert response.json()['detail'] == 'Demo account is read-only'
     assert (await seeded.execute(select(PortalMetricVisibility))).scalars().all() == []

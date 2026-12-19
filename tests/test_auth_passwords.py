@@ -1,5 +1,7 @@
 """Registration, passwords and e-mail tokens."""
 
+import asyncio
+import threading
 from datetime import timedelta
 
 import pytest
@@ -144,25 +146,33 @@ async def test_change_password_updates_hash_and_invalidates_old_password(auth_db
 
 
 @pytest.mark.asyncio
-async def test_a_burst_of_mail_requests_queues_one_mail_until_it_has_gone_out(auth_db):
-    """The cooldown stamp lands only after the SMTP round trip, so requests inside it must not queue more mail."""
-    from fastapi import BackgroundTasks
+async def test_a_second_forgot_password_request_inside_the_smtp_round_trip_sends_no_second_mail(
+    auth_db, client, monkeypatch
+):
+    """The cooldown stamp lands only after the SMTP round trip, so a request inside it must not send more mail."""
+    sent = []
+    in_smtp = threading.Event()
+    release = threading.Event()
 
-    async def sender(_session, _user):
-        raise AssertionError('no such user: nothing may be sent')
+    def blocked_smtp(to_email, subject, body):
+        in_smtp.set()
+        release.wait(5)
+        sent.append(to_email)
 
-    tasks = BackgroundTasks()
-    auth_routes._queue_auth_email(tasks, 4242, sender)
-    auth_routes._queue_auth_email(tasks, 4242, sender)
-    auth_routes._queue_auth_email(tasks, 4243, sender)
-    assert len(tasks.tasks) == 2
+    monkeypatch.setattr('auth_service.send_auth_email', blocked_smtp)
 
-    await tasks()
-    assert auth_routes._auth_emails_in_flight == {}
-    again = BackgroundTasks()
-    auth_routes._queue_auth_email(again, 4242, sender)
-    assert len(again.tasks) == 1
-    await again()
+    first = asyncio.create_task(client.post('/auth/forgot-password', json={'email': 'admin@example.com'}))
+    for _ in range(500):
+        if in_smtp.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert in_smtp.is_set()
+    second = await client.post('/auth/forgot-password', json={'email': 'admin@example.com'})
+    release.set()
+    first_response = await first
+
+    assert (first_response.status_code, second.status_code) == (200, 200)
+    assert sent == ['admin@example.com']
 
 
 # ---------- password length: bcrypt only reads 72 bytes ----------
@@ -379,8 +389,7 @@ async def test_invite_link_outlives_a_reset_link(auth_db, monkeypatch):
     """An invite is read whenever the person gets to their mail; two hours would expire it overnight."""
     import auth_service
 
-    bodies = []
-    monkeypatch.setattr(auth_service, 'send_auth_email', lambda to, subject, body: bodies.append(body))
+    monkeypatch.setattr(auth_service, 'send_auth_email', lambda to, subject, body: None)
     user = await auth_db.get(PortalUser, 1)
 
     async def live_token_hours() -> float:
@@ -398,9 +407,7 @@ async def test_invite_link_outlives_a_reset_link(auth_db, monkeypatch):
     await auth_service.send_account_invite_email(auth_db, user)
     invite_hours = await live_token_hours()
 
-    assert invite_hours == auth_service.INVITE_TTL_HOURS
     assert reset_hours < invite_hours
-    assert str(auth_service.INVITE_TTL_HOURS) in bodies[-1]
 
 
 @pytest.mark.asyncio

@@ -12,73 +12,63 @@ const translate_keys = {
 };
 const translate = (key) => translate_keys[key];
 
-test('a labelled row shows the role and keeps the bare name for titles', () => {
-  assert.deepEqual(
-    staffOption({ name: 'Admin A', category: 'administrator' }, { translate }),
-    { name: 'Admin A', text: 'Admin A — администратор' },
-  );
-  assert.equal(staffOption({ name: 'Barber B', category: 'mixed' }, { translate }).text, 'Barber B — барбер/админ');
-});
+const trFired = (key) => ({ ...translate_keys, 'dash.staffFired': 'уволен(а)' })[key];
+const adminLevel = { key: 'администратор', title: 'Администратор', kind: 'administrator' };
+const premiumLevel = { key: 'премиумбарбер', title: 'ПРЕМИУМ-барбер' };
 
-test('the administrator position reads as the role word, not as a level named after the post', () => {
-  const level = { key: 'администратор', title: 'Администратор', kind: 'administrator' };
-  assert.equal(staffOption({ name: 'Виктория', category: 'administrator', level }, { translate }).text, 'Виктория — администратор');
-  assert.equal(staffOption({ name: 'Ян', category: 'mixed', level }, { translate }).text, 'Ян — барбер/админ');
-});
+const OPTION_CASES = [
+  ['role is shown, bare name kept for titles',
+    { name: 'Admin A', category: 'administrator' }, {},
+    { name: 'Admin A', text: 'Admin A — администратор' }],
+  ['mixed role',
+    { name: 'Barber B', category: 'mixed' }, {},
+    { name: 'Barber B', text: 'Barber B — барбер/админ' }],
+  ['administrator position reads as the role word',
+    { name: 'Виктория', category: 'administrator', level: adminLevel }, {},
+    { name: 'Виктория', text: 'Виктория — администратор' }],
+  ['administrator position of a mixed person',
+    { name: 'Ян', category: 'mixed', level: adminLevel }, {},
+    { name: 'Ян', text: 'Ян — барбер/админ' }],
+  ['branch suffix follows the label and stays in the title name',
+    { name: 'Barber B', category: 'barber' }, { branchTitle: 'Branch A' },
+    { name: 'Barber B · Branch A', text: 'Barber B — барбер · Branch A' }],
+  ['barber level replaces the generic role word',
+    { name: 'Barber A', category: 'barber', level: premiumLevel }, { branchTitle: 'Branch A' },
+    { name: 'Barber A · Branch A', text: 'Barber A — ПРЕМИУМ-барбер · Branch A' }],
+  ['mixed person with a barber level',
+    { name: 'Barber A', category: 'mixed', level: premiumLevel }, { branchTitle: 'Branch A' },
+    { name: 'Barber A · Branch A', text: 'Barber A — ПРЕМИУМ-барбер / администратор · Branch A' }],
+  ['no level falls back to the role word',
+    { name: 'Barber A', category: 'barber', level: null }, {},
+    { name: 'Barber A', text: 'Barber A — барбер' }],
+  ['row without a category (portal owner) is shown as before',
+    { name: 'Owner A', category: null }, { branchTitle: 'Branch A' },
+    { name: 'Owner A · Branch A', text: 'Owner A · Branch A' }],
+  ['dismissed person is marked, bare name kept',
+    { name: 'Виктория', category: 'administrator', is_active: false }, { translate: trFired },
+    { name: 'Виктория', text: 'Виктория — администратор · уволен(а)' }],
+  ['dismissed person with a branch: the mark follows the whole label',
+    { name: 'Виктория', category: 'administrator', is_active: false }, { branchTitle: 'Премиум', translate: trFired },
+    { name: 'Виктория · Премиум', text: 'Виктория — администратор · Премиум · уволен(а)' }],
+  ['dismissed person without a role',
+    { name: 'Анна', category: null, is_active: false }, { translate: trFired },
+    { name: 'Анна', text: 'Анна · уволен(а)' }],
+  ['a list without the flag reads as before',
+    { name: 'Эльмира', category: 'administrator' }, { translate: trFired },
+    { name: 'Эльмира', text: 'Эльмира — администратор' }],
+  ['a working person is not marked',
+    { name: 'Эльмира', category: 'administrator', is_active: true }, { translate: trFired },
+    { name: 'Эльмира', text: 'Эльмира — администратор' }],
+];
 
-test('the branch suffix follows the label and stays in the title name', () => {
-  assert.deepEqual(
-    staffOption({ name: 'Barber B', category: 'barber' }, { branchTitle: 'Branch A', translate }),
-    { name: 'Barber B · Branch A', text: 'Barber B — барбер · Branch A' },
-  );
-});
-
-test('a barber level replaces the generic role word', () => {
-  const level = { key: 'премиумбарбер', title: 'ПРЕМИУМ-барбер' };
-  assert.deepEqual(
-    staffOption({ name: 'Barber A', category: 'barber', level }, { branchTitle: 'Branch A', translate }),
-    { name: 'Barber A · Branch A', text: 'Barber A — ПРЕМИУМ-барбер · Branch A' },
-  );
-  assert.equal(
-    staffOption({ name: 'Barber A', category: 'mixed', level }, { branchTitle: 'Branch A', translate }).text,
-    'Barber A — ПРЕМИУМ-барбер / администратор · Branch A',
-  );
-  assert.equal(
-    staffOption({ name: 'Barber A', category: 'barber', level: null }, { translate }).text,
-    'Barber A — барбер',
-  );
-});
-
-test('a row without a category (portal owner) is shown as before', () => {
-  assert.deepEqual(staffOption({ name: 'Owner A', category: null }, { branchTitle: 'Branch A', translate }), {
-    name: 'Owner A · Branch A',
-    text: 'Owner A · Branch A',
+for (const [label, person, options, expected] of OPTION_CASES) {
+  test(`staffOption: ${label}`, () => {
+    assert.deepEqual(staffOption(person, { translate, ...options }), expected);
   });
+}
+
+test('a missing category has no role label', () => {
   assert.equal(staffRoleLabel(undefined, translate), '');
-});
-
-test('a dismissed person is marked in the option text and keeps the bare name for titles', () => {
-  const tr = (key) => ({ ...translate_keys, 'dash.staffFired': 'уволен(а)' })[key];
-  const dismissed = { name: 'Виктория', category: 'administrator', is_active: false };
-  assert.deepEqual(staffOption(dismissed, { translate: tr }), {
-    name: 'Виктория',
-    text: 'Виктория — администратор · уволен(а)',
-  });
-  assert.deepEqual(staffOption(dismissed, { branchTitle: 'Премиум', translate: tr }), {
-    name: 'Виктория · Премиум',
-    text: 'Виктория — администратор · Премиум · уволен(а)',
-  });
-  // No role to show: the mark still follows the whole label.
-  assert.equal(
-    staffOption({ name: 'Анна', category: null, is_active: false }, { translate: tr }).text,
-    'Анна · уволен(а)',
-  );
-  // Only an explicit `false` marks: a list without the flag, or a working person, reads as before.
-  assert.equal(staffOption({ name: 'Эльмира', category: 'administrator' }, { translate: tr }).text, 'Эльмира — администратор');
-  assert.equal(
-    staffOption({ name: 'Эльмира', category: 'administrator', is_active: true }, { translate: tr }).text,
-    'Эльмира — администратор',
-  );
 });
 
 test('a branch without a title is named by its id', () => {
@@ -106,9 +96,8 @@ test('the staff selector names the branch only when the list spans several', () 
   const single = staffFilterOptions(people, { singleBranch: true, translate: tr });
 
   assert.deepEqual(several.map((option) => option.value), [4, 5]);
-  assert.equal(several[0].text, staffOption(people[0], { branchTitle: 'Branch A', translate: tr }).text);
-  assert.notEqual(single[0].text, several[0].text);
-  assert.equal(single[0].text, staffOption(people[0], { translate: tr }).text);
+  assert.equal(several[0].text, 'Barber B — барбер · Branch A');
+  assert.equal(single[0].text, 'Barber B — барбер');
   // The bare name is what the section titles read: with the branch only when the list spans several.
   assert.equal(single[0].name, 'Barber B');
   assert.equal(several[0].name, 'Barber B · Branch A');
@@ -121,10 +110,7 @@ test('a branch without a title is named the same way in every staff selector', (
     { singleBranch: false, translate: tr },
   );
 
-  assert.equal(option.text, staffOption(
-    { name: 'Admin A', category: 'administrator' },
-    { branchTitle: branchRowTitle({ company_title: '', company_id: 8 }, tr), translate: tr },
-  ).text);
+  assert.equal(option.text, 'Admin A — администратор · dash.branchFallbackWithId:8');
   assert.ok(!option.text.endsWith(' · 8'));
 });
 

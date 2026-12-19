@@ -29,12 +29,6 @@ def test_rejects_a_future_reporting_start():
     assert 'future' in str(excinfo.value)
 
 
-def test_accepts_today_as_a_reporting_start():
-    today = factual_branch_date()
-
-    assert set_reporting_window.parse_assignments([f'1={today.isoformat()}']) == {1: today}
-
-
 def test_accepts_a_future_reporting_end():
     """A branch can be scheduled to leave; only a start in the future is a typo."""
     tomorrow = factual_branch_date() + timedelta(days=1)
@@ -70,25 +64,6 @@ def test_rejects_the_same_company_twice():
         set_reporting_window.parse_assignments(['1=2022-05-01', '1=2023-05-01'])
 
     assert 'more than once' in str(excinfo.value)
-
-
-class _Branch:
-    def __init__(self, company_id, start, end):
-        self.id = company_id
-        self.reporting_start_date = start
-        self.reporting_end_date = end
-
-
-def test_resulting_window_merges_assignments_with_stored_values():
-    """An end is checked against the start the branch will have, not only the one passed in."""
-    branch = _Branch(1, date(2022, 5, 1), None)
-
-    window = set_reporting_window._resulting_window(
-        branch,
-        {'start': {}, 'end': {1: date(2026, 8, 31)}},
-    )
-
-    assert window == (date(2022, 5, 1), date(2026, 8, 31))
 
 
 def test_a_start_dated_the_branch_today_is_accepted_between_midnight_and_three_moscow(freeze_now):

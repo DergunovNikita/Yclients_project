@@ -196,7 +196,35 @@ test('a catalog save posts only the changed rows and cuts the merged list by the
     assert.equal(page.select(101) === null, true, 'the saved row left the list that was loaded for kpi_group=none');
     assert.ok(page.select(103), 'the untouched row of that list stays');
     assert.equal(page.editor.dirty, false);
+    assert.equal(page.editor.loading, false);
+    assert.equal(page.els.serviceFilterLoad.disabled, false);
+    assert.ok(editorsEnabled(page.els.serviceCatalogTable.querySelectorAll('select')), 'the catalogue is editable again');
   });
+
+test('a failed catalog save keeps the edits, releases the controls and offers a retry', async () => {
+  const page = setup();
+  await page.load();
+  page.pick(101, '2');
+  env.script(PATCH_SERVICES, fail('Server error', 500));
+
+  await page.editor.save();
+
+  assert.equal(page.editor.dirty, true);
+  assert.equal(page.editor.saving, false);
+  assert.equal(page.editor.loading, false);
+  assert.equal(page.select(101).value, '2', 'the typed choice is still there');
+  assert.equal(page.els.serviceFilterLoad.disabled, false);
+  assert.ok(editorsEnabled(page.els.serviceCatalogTable.querySelectorAll('select')));
+  const errors = env.calls('showError');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0][1], 'Server error');
+  assert.equal(errors[0][2].retry, true, 'an ordinary failure offers the retry');
+
+  env.script(PATCH_SERVICES, ok({ data: { rows: [{ company_id: 7, service_id: 101, kpi_group_id: 2, reviewed: true }] } }));
+  await page.editor.save();
+  assert.equal(env.patched(SERVICES).length, 2);
+  assert.equal(page.editor.dirty, false);
+});
 
 test('a stale-state answer to a catalog save drops both drafts, re-reads both panels and shows the error', async () => {
   const page = setup();

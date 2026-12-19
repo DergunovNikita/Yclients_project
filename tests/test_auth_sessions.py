@@ -181,21 +181,20 @@ async def test_sessions_list_removes_inactive_and_oldest_excess_sessions(auth_db
 
 
 @pytest.mark.asyncio
-async def test_logout_requires_csrf_for_cookie_session(auth_db, monkeypatch, client):
+async def test_logout_needs_csrf_and_then_ends_the_session_everywhere(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 
     login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
     assert login.status_code == 200
 
     missing_csrf = await client.post('/auth/logout')
-    assert client.cookies.get(ACCESS_COOKIE_NAME)
-    assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
     bearer_without_csrf = await client.post(
         '/auth/logout',
         headers={'Authorization': 'Bearer not-a-valid-session-choice'},
     )
     assert client.cookies.get(ACCESS_COOKIE_NAME)
     assert client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    assert await _session_count(auth_db) == 1
 
     csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
     logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
@@ -205,7 +204,12 @@ async def test_logout_requires_csrf_for_cookie_session(auth_db, monkeypatch, cli
     assert logout.status_code == 200
     assert not client.cookies.get(ACCESS_COOKIE_NAME)
     assert not client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    assert not client.cookies.get(REFRESH_COOKIE_NAME, path='/api/auth')
     assert not client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+    cleared = _refresh_set_cookies(logout)
+    assert set(cleared) == {'/auth', '/api/auth'}
+    assert all(any(a.startswith('max-age=0') for a in attrs) for _, attrs in cleared.values())
+    assert await _session_count(auth_db) == 0
 
 
 def _refresh_set_cookies(response):
@@ -260,37 +264,8 @@ async def test_refresh_works_for_a_client_that_only_holds_the_proxied_cookie(aut
     assert rotated['/auth'][0] != proxied_token
 
 
-@pytest.mark.asyncio
-async def test_logout_clears_the_refresh_cookie_on_both_paths(auth_db, client):
-    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-    assert login.status_code == 200
-    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
-    logout = await client.post('/auth/logout', headers={'X-CSRF-Token': csrf})
-
-    assert logout.status_code == 200
-    cleared = _refresh_set_cookies(logout)
-    assert set(cleared) == {'/auth', '/api/auth'}
-    assert all(value == '""' or value == '' for value, _ in cleared.values())
-    assert all(any(a.startswith('max-age=0') for a in attrs) for _, attrs in cleared.values())
-    assert cleared['/auth'][1] == cleared['/api/auth'][1]
-    assert not client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
-    assert not client.cookies.get(REFRESH_COOKIE_NAME, path='/api/auth')
-
-
 async def _session_count(db):
     return await db.scalar(select(func.count()).select_from(PortalRefreshToken))
-
-
-@pytest.mark.asyncio
-async def test_logout_ends_the_session_on_the_server_not_only_in_the_browser(auth_db, client):
-    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
-    assert login.status_code == 200
-    assert await _session_count(auth_db) == 1
-
-    logout = await client.post('/auth/logout', headers={'X-CSRF-Token': client.cookies.get(AUTH_CSRF_COOKIE_NAME)})
-
-    assert logout.status_code == 200
-    assert await _session_count(auth_db) == 0
 
 
 @pytest.mark.asyncio
@@ -384,18 +359,6 @@ async def test_cookie_mutation_requires_csrf_but_bearer_does_not(auth_db, monkey
     assert bearer_with_cookies_without_csrf.status_code == 403
     assert with_csrf.status_code == 200
     assert bearer.status_code == 200
-
-
-@pytest.mark.asyncio
-async def test_dashboard_auth_alias_login(auth_db, monkeypatch, client):
-    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-
-    login = await client.post(
-        '/dashboard/auth/login',
-        json={'email': 'admin@example.com', 'password': 'Admin12345!'},
-    )
-    assert login.status_code == 200
-    assert login.json()['data']['user']['role'] == 'owner'
 
 
 @pytest.mark.asyncio
@@ -626,9 +589,8 @@ async def test_refresh_replay_after_the_grace_window_revokes_the_session(auth_db
 
     assert exc_info.value.status_code == 401
     assert (await auth_db.scalar(select(func.count()).select_from(PortalRefreshToken))) == 0
-    messages = ' '.join(record.getMessage() for record in caplog.records)
-    assert 'replayed' in messages
-    assert first not in messages and second not in messages
+    assert [record for record in caplog.records if record.name == 'yclients.auth']
+    assert first not in caplog.text and second not in caplog.text
     # The thief's rotated token died with the session.
     with pytest.raises(HTTPException):
         await _rotate(auth_db, second)

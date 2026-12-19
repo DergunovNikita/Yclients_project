@@ -332,18 +332,6 @@ async def test_manual_opz_facts_cleared_value_restores_calculated_fact(async_ses
     ])
     await async_session.commit()
 
-    negative_response = await client.post(
-        '/dashboard/plan/opz_fact',
-        json={
-            'day': '2025-01-10',
-            'company_id': 1,
-            'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}],
-        },
-    )
-    invalid_day_response = await client.get(
-        '/dashboard/plan/opz_fact',
-        params={'day': '2025-01', 'company_id': 1},
-    )
     # A non-finite number passes `value < 0`, so it needs its own guard to stay a 400.
     not_a_number_response = await client.post(
         '/dashboard/plan/opz_fact',
@@ -364,8 +352,6 @@ async def test_manual_opz_facts_cleared_value_restores_calculated_fact(async_ses
         params={'start_date': '2025-01-01', 'end_date': '2025-01-31', 'company_id': 1},
     )
 
-    assert negative_response.status_code == 400
-    assert invalid_day_response.status_code == 400
     assert not_a_number_response.status_code == 400
     assert cleared_response.status_code == 200
     cleared_row = cleared_response.json()['data']['rows'][0]
@@ -725,7 +711,7 @@ async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_s
 
 
 @pytest.mark.asyncio
-async def test_manual_opz_delta_compares_like_periods(async_session, client, monkeypatch):
+async def test_manual_opz_delta_compares_like_periods(async_session, client):
     """A flat top-up every month must read as no growth, whatever the period length."""
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -871,72 +857,6 @@ async def test_manual_opz_respects_the_branch_reporting_start(async_session, cli
         for cell in plan_before.json()['data']['parent_group']['metrics']
     }
     assert plan_cells['opz_qty']['fact'] == 0.0
-
-
-@pytest.mark.asyncio
-async def test_manual_facts_respect_the_branch_reporting_end(async_session, client):
-    """A month after the branch left counts nowhere, and the editor says so up front.
-
-    The stored value stays visible and editable: the branch was still ours when somebody
-    typed it, and hiding it would leave a number nobody can see or correct.
-    """
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(
-        id=1,
-        title='Salon',
-        group_id=1,
-        reporting_end_date=date(2025, 8, 31),
-    ))
-    async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
-    await async_session.flush()
-    async_session.add_all([
-        ManualFactMetric(
-            period_start=date(2025, 7, 15),
-            period_end=date(2025, 7, 15),
-            company_id=1,
-            staff_id=2,
-            metric_code='opz_qty',
-            value=4.0,
-            updated_at=datetime(2025, 7, 20, 10, 0, 0),
-        ),
-        ManualFactMetric(
-            period_start=date(2025, 9, 15),
-            period_end=date(2025, 9, 15),
-            company_id=1,
-            staff_id=2,
-            metric_code='opz_qty',
-            value=6.0,
-            updated_at=datetime(2025, 9, 20, 10, 0, 0),
-        ),
-    ])
-    await async_session.commit()
-
-    before_handover = await get_summary(
-        client,
-        params={'start_date': '2025-07-01', 'end_date': '2025-07-31', 'company_id': 1},
-    )
-    after_handover = await get_summary(
-        client,
-        params={'start_date': '2025-09-01', 'end_date': '2025-09-30', 'company_id': 1},
-    )
-    editor_before = await client.get(
-        '/dashboard/plan/opz_fact',
-        params={'day': '2025-07-15', 'company_id': 1},
-    )
-    editor_after = await client.get(
-        '/dashboard/plan/opz_fact',
-        params={'day': '2025-09-15', 'company_id': 1},
-    )
-
-    assert before_handover.json()['data']['visit_metrics']['opz_qty'] == 4.0
-    assert after_handover.json()['data']['visit_metrics']['opz_qty'] == 0.0
-
-    assert editor_before.json()['data']['manual_total'] == 4.0
-    # The branch is gone from the editor: months after the handover are not ours to enter.
-    # Unlike a month before the opening, which stays editable with `counted: false`.
-    after_rows = editor_after.json()['data']
-    assert after_rows['rows'] == []
-    assert after_rows['manual_total'] == 0.0
 
 
 @pytest.mark.asyncio
@@ -1092,55 +1012,3 @@ async def test_manual_review_facts_keep_branch_total_equal_to_staff_rows(async_s
 
     assert clear_response.status_code == 200
     assert [row['staff_id'] for row in clear_response.json()['data']['rows']] == [2]
-
-
-@pytest.mark.asyncio
-async def test_manual_review_facts_respect_reporting_start_date(async_session, client):
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(
-        id=1,
-        title='Salon',
-        group_id=1,
-        reporting_start_date=date(2025, 5, 1),
-    ))
-    async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
-    async_session.add_all([
-        ManualFactMetric(
-            period_start=date(2025, month, 15),
-            period_end=date(2025, month, 15),
-            company_id=1,
-            staff_id=2,
-            metric_code='reviews_qty',
-            value=value,
-            source='dashboard',
-            updated_at=datetime(2025, month, 1, 0, 0, 0),
-        )
-        for month, value in ((4, 9.0), (5, 3.0))
-    ])
-    await async_session.commit()
-
-    before_start_response = await client.get(
-        '/dashboard/widget/plan_fact',
-        params={'start_date': '2025-04-01', 'end_date': '2025-04-30', 'company_id': 1},
-    )
-    after_start_response = await client.get(
-        '/dashboard/widget/plan_fact',
-        params={'start_date': '2025-05-01', 'end_date': '2025-05-31', 'company_id': 1},
-    )
-    editor_response = await client.get(
-        '/dashboard/plan/reviews_fact',
-        params={'day': '2025-04-15', 'company_id': 1},
-    )
-
-    before_cells = {
-        cell['code']: cell
-        for cell in before_start_response.json()['data']['parent_group']['metrics']
-    }
-    after_cells = {
-        cell['code']: cell
-        for cell in after_start_response.json()['data']['parent_group']['metrics']
-    }
-    assert before_cells['reviews_qty']['fact'] == 0.0
-    assert after_cells['reviews_qty']['fact'] == 3.0
-    # The editor still shows the uncounted value so it can be corrected.
-    assert editor_response.json()['data']['rows'][0]['value'] == 9.0

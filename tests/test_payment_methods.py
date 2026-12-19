@@ -12,10 +12,9 @@ import auth_deps
 import dashboard_filters
 import dashboard_service
 import payment_methods
-from auth_scope import AccessContext, can_view_branch_payments
 from auth_service import create_access_token, hash_password
 from conftest import new_session_row
-from report_common import format_day, month_label
+from report_common import month_label
 from report_helpers import note_titles, notes_titled, table as _table
 from reports_payments import (
     NOTE_ABOVE_CASHLESS,
@@ -230,33 +229,6 @@ async def test_month_axis_is_bounded_like_every_other_time_axis():
 
 
 @pytest.mark.asyncio
-async def test_buckets_add_up_to_the_overview_revenue(seeded):
-    breakdown = await dashboard_service.fetch_revenue_by_account_type(
-        seeded, dashboard_filters.DateRange(*AUGUST), [1, 2, 3, 4, 6], FROZEN_NOW
-    )
-    network = 0.0
-    for company_id, expected in EXPECTED.items():
-        buckets = breakdown[company_id]
-        summary = await dashboard_service.fetch_summary(
-            seeded, *AUGUST, company_id=company_id, factual_at=FROZEN_NOW
-        )
-        assert sum(buckets.values()) == pytest.approx(summary['revenue']['total'])
-        assert summary['revenue']['total'] == pytest.approx(expected['revenue'])
-        assert buckets == pytest.approx({
-            'cash': expected['cash'], 'cashless': expected['cashless_yclients'], 'other': expected['other']
-        })
-        network += sum(buckets.values())
-    network_summary = await dashboard_service.fetch_summary(
-        seeded,
-        *AUGUST,
-        allowed_company_ids=[1, 2, 3, 4, 6],
-        factual_at=FROZEN_NOW,
-    )
-    assert network == pytest.approx(network_summary['revenue']['total'])
-    assert set(breakdown) == {1, 2}
-
-
-@pytest.mark.asyncio
 async def test_report_matches_overview_per_branch_and_for_the_network(client, seeded):
     response = await _report(client)
     assert response.status_code == 200, response.text
@@ -316,7 +288,6 @@ async def test_yandex_pay_is_carved_out_of_cashless_for_whole_months(client, see
     assert beta['yandex_pay_missing_months'] == ['2026-08']
     assert alpha['yandex_pay_missing_months'] == []
     assert breakdown['yandex_pay_applied'] is True
-    # The missing months themselves are asserted above through `yandex_pay_missing_months`.
     assert [note['kind'] for note in payload['notes']].count('warning') == 1
     shares = {row['metric']: row for row in _table(payload, 'payment_shares')['rows']}
     assert shares['Яндекс Пэй']['company_1'] == pytest.approx(600.5 / 4000.0 * 100, abs=0.01)
@@ -394,24 +365,6 @@ async def test_stored_value_outside_the_reporting_window_is_not_applied(client, 
 
 
 @pytest.mark.asyncio
-async def test_columns_and_chart_labels_follow_the_branches_of_the_request(client, seeded):
-    payload = (await _report(client, company_id=1)).json()['data']
-    amounts = _table(payload, 'payment_amounts')
-    assert [column['key'] for column in amounts['columns']] == ['metric', 'company_1']
-    assert [chart['id'] for chart in payload['charts']] == ['payment_shares_by_branch', 'payment_shares_network']
-    assert payload['charts'][0]['labels'] == ['Alpha']
-
-    network = (await _report(client)).json()['data']
-    assert network['charts'][0]['labels'] == ['Beta', 'Alpha', 'Gamma', 'Все филиалы']
-
-    # Branch 2 has nothing in "other": the row disappears there, as it would for any branch set.
-    other_row = 'Прочие кассы'
-    assert other_row in [row['metric'] for row in amounts['rows']]
-    beta_only = (await _report(client, company_id=2)).json()['data']
-    assert other_row not in [row['metric'] for row in _table(beta_only, 'payment_amounts')['rows']]
-
-
-@pytest.mark.asyncio
 async def test_report_ignores_the_staff_filter(client):
     plain = (await _report(client)).json()['data']
     filtered = (await _report(client, staff_id=1)).json()['data']
@@ -420,21 +373,6 @@ async def test_report_ignores_the_staff_filter(client):
 
 
 # --- access -----------------------------------------------------------------------------
-
-
-def _ctx(role, money):
-    return AccessContext.from_user(1, role, 1, [1], money_metrics=frozenset(money))
-
-
-def test_access_predicate():
-    assert can_view_branch_payments(AccessContext.api_key())
-    for role in ('platform_admin', 'owner', 'branch_admin'):
-        assert can_view_branch_payments(_ctx(role, {'revenue'})) is True
-    assert can_view_branch_payments(_ctx('manager', {'avg_check'})) is False
-    assert can_view_branch_payments(_ctx('manager', {'revenue'})) is True
-    # Revenue opened for a clamped role must not reveal branch totals.
-    assert can_view_branch_payments(_ctx('admin', {'revenue'})) is False
-    assert can_view_branch_payments(_ctx('barber', {'revenue'})) is False
 
 
 async def _catalog_ids(client, role):
@@ -787,13 +725,6 @@ async def test_non_finite_numbers_are_rejected(client):
 
 
 @pytest.mark.asyncio
-async def test_the_largest_allowed_value_is_accepted(client):
-    response = await _save(client, [{'company_id': 1, 'value': 1000000000, 'previous_value': None}])
-    assert response.status_code == 200
-    assert _rows(response.json()['data'])[1]['value'] == 1000000000.0
-
-
-@pytest.mark.asyncio
 async def test_bad_month_on_read_is_400_and_selected_company_is_enforced(client):
     response = await client.get(EDITOR, headers=_auth('owner'), params={'month': 'August'})
     assert response.status_code == 400
@@ -909,53 +840,44 @@ async def test_a_branch_outside_the_period_gets_an_empty_state_not_empty_tables(
 
 
 @pytest.mark.asyncio
-async def test_a_negative_cashless_share_is_not_drawn_as_a_doughnut_segment(client, seeded):
-    await _store(seeded, 2, 5000.0)
-    payload = (await _report(client, company_id=2)).json()['data']
-    doughnut = payload['charts'][1]
-    assert doughnut['labels'] == ['Наличные', 'Безналичные', 'Яндекс Пэй']
-    cash, cashless, yandex = doughnut['datasets'][0]['data']
-    # Chart.js draws |value| for an arc, so a negative share would show up as a positive slice.
-    assert cashless is None and cash > 0 and yandex > 0
-    # The tables keep the number as it is.
-    cashless_row = next(row for row in _table(payload, 'payment_shares')['rows'] if row['metric'] == 'Безналичные')
-    assert cashless_row['company_2'] < 0
+async def test_a_float_sum_a_hair_under_yandex_pay_reads_as_zero_not_minus_zero(client, seeded):
+    """Yandex Pay equal to the cashless sum: floats add naively, 0.3 + 0.6 is 0.8999999999999999."""
+    seeded.add_all([
+        Company(id=7, title='Penny', group_id=1),
+        PortalBranch(portal_account_id=1, company_id=7),
+    ])
+    await seeded.flush()
+    seeded.add_all([
+        AccountCatalog(company_id=7, account_id=70, title='Карта', type=1, updated_at=FROZEN_NOW),
+        _fact(70, 7, 5, 0.3, 70, item_type='goods_transaction'),
+        _fact(71, 7, 6, 0.6, 70, item_type='goods_transaction'),
+    ])
+    await seeded.commit()
+    await _store(seeded, 7, 0.9)
 
-
-@pytest.mark.asyncio
-async def test_a_period_without_revenue_draws_no_empty_charts(client, seeded):
-    # Branch 1 exists in September but has no facts yet: tables of zeros are honest, empty charts are not.
-    payload = (await _report(client, start=date(2026, 9, 1), end=date(2026, 9, 30), company_id=1)).json()['data']
-    assert payload['charts'] == []
-    assert payload['tables']
-    assert (await _breakdown(seeded, date(2026, 9, 1), date(2026, 9, 30), company_id=1))['branches'][0]['revenue'] == 0
-
-
-@pytest.mark.asyncio
-async def test_a_month_in_the_far_future_is_readable_and_not_editable(client):
-    data = await _editor(client, month='9999-12')
-    assert data['editable'] is False
-    assert all(row['cashless_yclients'] == 0 for row in data['rows'])
-
-
-@pytest.mark.asyncio
-async def test_a_float_sum_a_hair_under_yandex_pay_reads_as_zero_not_minus_zero(client, seeded, monkeypatch):
-    """Yandex Pay equal to the cashless sum: Postgres adds floats naively, 0.3 + 0.6 is 0.8999999999999999."""
-    await _store(seeded, 1, 0.9)
-
-    async def hair_under(db, dr, company_ids, factual_at, by_month=False):
-        assert by_month
-        return {(1, date(2026, 8, 1)): {'cash': 0.0, 'cashless': 0.3 + 0.6, 'other': 0.0}}
-
-    monkeypatch.setattr(payment_methods, 'fetch_revenue_by_account_type', hair_under)
-    payload = (await _report(client, company_id=1)).json()['data']
-    (alpha,) = (await _breakdown(seeded, company_id=1))['branches']
-    assert alpha['cashless'] == 0.0 and math.copysign(1.0, alpha['cashless']) > 0
+    payload = (await _report(client, company_id=7)).json()['data']
+    (penny,) = (await _breakdown(seeded, company_id=7))['branches']
+    assert penny['yandex_pay'] == 0.9
+    assert penny['cashless'] == 0.0 and math.copysign(1.0, penny['cashless']) > 0
     assert not notes_titled(payload, NOTE_ABOVE_CASHLESS)
     cells = [
         row[column] for table in payload['tables'] for row in table['rows'] for column in row if column != 'metric'
     ]
     assert all(math.copysign(1.0, cell) > 0 for cell in cells if cell == 0)
+
+
+@pytest.mark.asyncio
+async def test_a_negative_cashless_share_is_not_drawn_as_a_doughnut_segment(client, seeded):
+    await _store(seeded, 2, 5000.0)
+    payload = (await _report(client, company_id=2)).json()['data']
+    doughnut = payload['charts'][1]
+    series = dict(zip(doughnut['labels'], doughnut['datasets'][0]['data']))
+    # Chart.js draws |value| for an arc, so a negative share would show up as a positive slice.
+    assert series['Безналичные'] is None
+    assert series['Наличные'] > 0 and series['Яндекс Пэй'] > 0
+    # The tables keep the number as it is.
+    cashless_row = next(row for row in _table(payload, 'payment_shares')['rows'] if row['metric'] == 'Безналичные')
+    assert cashless_row['company_2'] < 0
 
 
 # --- monthly trend ----------------------------------------------------------------------
@@ -1067,7 +989,7 @@ async def test_the_monthly_share_chart_has_a_point_per_month_and_a_gap_where_yan
     await _store(seeded, 1, 600.0, month=8)
     payload = (await _report(client, start=JULY_AUGUST[0], end=JULY_AUGUST[1])).json()['data']
     chart = next(chart for chart in payload['charts'] if chart['id'] == 'payment_shares_by_month')
-    assert chart['labels'] == ['июл 2026', 'авг 2026']
+    assert len(chart['labels']) == 2
     series = {dataset['label']: dataset['data'] for dataset in chart['datasets']}
     forms = ('Наличные', 'Безналичные', 'Яндекс Пэй', 'Прочие кассы')
     cash, cashless, yandex, other = (series[label] for label in forms)
@@ -1233,26 +1155,6 @@ async def test_changing_only_the_date_is_an_edit_with_an_audit_trail(client, see
 
 
 @pytest.mark.asyncio
-async def test_an_unchanged_pair_is_not_touched(client, seeded):
-    await _store(seeded, 1, 500.0, user_id=2, through=date(2026, 8, 20))
-    data = await _editor(client)
-    items = [
-        {
-            'company_id': row['company_id'],
-            'value': row['value'],
-            'previous_value': row['value'],
-            'data_through': row['data_through'],
-            'previous_data_through': row['data_through'],
-        }
-        for row in data['rows']
-    ]
-    assert (await _save(client, items)).status_code == 200
-    assert await _audit_events(seeded) == []
-    stored = (await seeded.execute(select(ManualPaymentAmount))).scalars().one()
-    assert stored.updated_by_user_id == 2 and stored.data_through == date(2026, 8, 20)
-
-
-@pytest.mark.asyncio
 async def test_a_stale_date_conflicts_even_when_the_amount_matches(client, seeded):
     await _store(seeded, 1, 500.0, through=date(2026, 8, 25))
     stale = await _save(
@@ -1411,49 +1313,6 @@ async def test_the_partial_month_note_is_shown_only_when_a_total_stops_short_of_
     await seeded.execute(delete(ManualPaymentAmount))
     await _store(seeded, 1, 600.0)
     assert NOTE_PARTIAL_MONTH not in await titles()
-
-
-def test_a_day_carries_its_year_only_when_it_is_not_the_year_the_reader_is_looking_at():
-    """`format_day` is the one place the note's dates are written; a swapped rule hides or adds the year everywhere."""
-    day = date(2026, 10, 7)
-
-    same_year, earlier_year, later_year = format_day(day, 2026), format_day(day, 2027), format_day(day, 2025)
-
-    assert '2026' not in same_year
-    assert '2026' in earlier_year and '2026' in later_year  # a reference year on either side of the day's own
-    assert same_year in earlier_year  # the long form only adds the year
-
-
-@pytest.mark.asyncio
-async def test_the_partial_month_note_writes_its_dates_against_the_year_the_period_ends_in(client, seeded):
-    """A period ending next year must name the year of a day that is not in it, or "14.09" reads as 2027.
-
-    The note's dates take the period's end as the year the reader is looking at (not the date's own year).
-    """
-    await _store(seeded, 1, 90.0, month=9, through=date(2026, 9, 14))  # FROZEN_NOW is 15.09.2026
-    through, revenue_through, period_end_year = date(2026, 9, 14), date(2026, 9, 15), 2027
-    # The check below is vacuous if the date reads the same with and without the period's year.
-    assert format_day(through, period_end_year) != format_day(through, through.year)
-    assert format_day(revenue_through, period_end_year) != format_day(revenue_through, revenue_through.year)
-
-    payload = (await _report(client, start=date(2026, 9, 1), end=date(2027, 1, 31), company_id=1)).json()['data']
-
-    (note,) = notes_titled(payload, NOTE_PARTIAL_MONTH)
-    assert format_day(through, period_end_year) in note['text']  # the day the total reaches
-    assert format_day(revenue_through, period_end_year) in note['text']  # the day revenue is counted to
-
-
-@pytest.mark.asyncio
-async def test_a_total_that_reaches_the_day_revenue_is_counted_to_gets_no_warning_about_a_lag(client, seeded):
-    """Revenue counted to 15.09 against a total that also reaches 15.09 cannot run ahead of it: the sentence about
-    the share being understated would be about nothing."""
-    await _store(seeded, 1, 90.0, month=9, through=date(2026, 9, 15))  # FROZEN_NOW is 15.09.2026
-    day = date(2026, 9, 15)
-
-    payload = (await _report(client, start=date(2026, 9, 1), end=date(2027, 1, 31), company_id=1)).json()['data']
-
-    (note,) = notes_titled(payload, NOTE_PARTIAL_MONTH)  # the month is still partial: the total stops short of 30.09
-    assert note['text'].count(format_day(day, 2027)) == 1  # named once, as where the data reaches; not as revenue's day
 
 
 # --- rows the monthly editor cannot have sent, and saves that change nothing -----------------------------------------

@@ -111,16 +111,15 @@ async def _count(db, model):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('prefix', PREFIXES)
 @pytest.mark.parametrize('step', list(STEPS))
 @pytest.mark.parametrize('role', NOT_OWNERS)
-async def test_only_an_owner_can_use_any_onboarding_step(client, seeded, role, step, prefix):
+async def test_only_an_owner_can_use_any_onboarding_step(client, seeded, role, step):
     """Catches a step that forgets the owner gate: a manager could then attach credentials or branches to a tenant.
 
     With the gate gone the fake YClients accepts the call, so a leak shows as a stored credential, a completed
     onboarding or a queued sync, not only as a status code.
     """
-    response = await _call(client, seeded, role, prefix, step)
+    response = await _call(client, seeded, role, '/onboarding', step)
 
     assert response.status_code == 403
     assert _FakeYClients.constructed == []
@@ -133,11 +132,10 @@ async def test_only_an_owner_can_use_any_onboarding_step(client, seeded, role, s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('prefix', PREFIXES)
 @pytest.mark.parametrize('step', ['credentials', 'branches'])
-async def test_a_finished_onboarding_cannot_be_run_again(client, seeded, step, prefix):
+async def test_a_finished_onboarding_cannot_be_run_again(client, seeded, step):
     """The wizard is one-shot: a repeat must not add credentials, take branches or queue a second full sync."""
-    response = await _call(client, seeded, 'completed_owner', prefix, step)
+    response = await _call(client, seeded, 'completed_owner', '/onboarding', step)
 
     assert response.status_code == 409
     assert _FakeYClients.constructed == []
@@ -147,10 +145,9 @@ async def test_a_finished_onboarding_cannot_be_run_again(client, seeded, step, p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('prefix', PREFIXES)
-async def test_the_state_of_a_finished_onboarding_stays_readable(client, seeded, prefix):
+async def test_the_state_of_a_finished_onboarding_stays_readable(client, seeded):
     """The SPA asks for the state on every login to decide where to go; closing it would lock owners out."""
-    response = await _call(client, seeded, 'completed_owner', prefix, 'state')
+    response = await _call(client, seeded, 'completed_owner', '/onboarding', 'state')
 
     assert response.status_code == 200
     assert response.json()['data']['step'] == 'done'

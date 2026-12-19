@@ -107,18 +107,30 @@ LIST_FILTERS = [(path, base, 'company_ids') for path, base in ENDPOINTS] + [
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('path, base, name', LIST_FILTERS)
-async def test_a_malformed_list_is_a_400_on_every_filtered_endpoint(async_session, path, base, name):
+@pytest.mark.parametrize('name', ['company_ids', 'staff_ids'])
+async def test_a_malformed_list_is_a_400(async_session, name):
     await _seed(async_session)
     too_many = ','.join(str(i) for i in range(1, 202))
     # Negative ids are real (the demo tenant's); a bare or doubled sign and a signed zero are not.
     for bad in ('abc', '1,,2', '-', '--1', '-0', '-2147483649', '0', '1.5', '99999999999', '1' * 5000, too_many):
-        response = await _get(async_session, path, **base, **{name: bad})
+        response = await _get(async_session, BUNDLE, **PERIOD, **{name: bad})
         assert response.status_code == 400, (name, bad[:20])
         assert name in response.json()['detail']
     # Empty means absent, and repeated ids collapse.
-    assert (await _get(async_session, path, **base, **{name: ''})).status_code == 200
-    assert (await _get(async_session, path, **base, **{name: '1,1'})).status_code == 200
+    assert (await _get(async_session, BUNDLE, **PERIOD, **{name: ''})).status_code == 200
+    assert (await _get(async_session, BUNDLE, **PERIOD, **{name: '1,1'})).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path, base, name', LIST_FILTERS)
+async def test_every_filtered_endpoint_parses_the_list_filters(async_session, path, base, name):
+    await _seed(async_session)
+
+    bad = await _get(async_session, path, **base, **{name: 'abc'})
+    empty = await _get(async_session, path, **base, **{name: ''})
+
+    assert bad.status_code == 400 and name in bad.json()['detail']
+    assert empty.status_code == 200
 
 
 @pytest.mark.asyncio
@@ -476,11 +488,9 @@ async def test_group_reports_add_up_over_the_people_of_the_group(async_session):
         return cards(await _data(async_session, REPORT, **_report(report_id=report_id), **extra))
 
     for report_id, label in (
-        ('bookings_dynamics', 'Записей'), ('financial_overview', 'Завершённые визиты'),
+        ('bookings_dynamics', 'Всего записей'), ('financial_overview', 'Завершённые визиты'),
     ):
         group = await card_values(report_id, staff_ids='2,4,7')
-        if label not in group:
-            label = next(iter(group))
         parts = [(await card_values(report_id, staff_id=staff_id))[label] for staff_id in (2, 4, 7)]
         assert group[label] == sum(parts), report_id
 
@@ -497,24 +507,11 @@ async def test_the_group_of_a_staff_filtered_report_survives_a_comparison(async_
 
 
 @pytest.mark.asyncio
-async def test_the_notes_of_a_filtered_report_speak_of_one_person_for_one_and_of_a_group_for_several(async_session):
-    await _seed(async_session)
-
-    def note_texts(data):
-        return ' '.join(note['text'] for note in notes_titled(data, reports_goods.NOTE_STAFF_FILTER))
-
-    one = await _data(async_session, REPORT, **_report(report_id='goods_dynamics', staff_id=2))
-    group = await _data(async_session, REPORT, **_report(report_id='goods_dynamics', staff_ids='2,4'))
-
-    assert 'этого сотрудника как продавца' in note_texts(one)
-    assert 'выбранных сотрудников как продавцов' in note_texts(group)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('report_id, builder', [
     ('retention_3_6_12', reports_clients),
     ('revenue_at_risk', reports_clients),
     ('nps_dashboard', reports_feedback),
+    ('goods_dynamics', reports_goods),
 ])
 async def test_the_staff_filter_note_tells_a_group_from_one_person(async_session, report_id, builder):
     """A group read as one master (or one master as a group) means the form is chosen by something other than the

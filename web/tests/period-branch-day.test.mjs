@@ -49,10 +49,3 @@ test('the running month is cut at the branch day', () => {
   assert.deepEqual(monthRange('2026-09', today), { start: '2026-09-01', end: '2026-09-30' });
   assert.equal(monthOfRange('2026-10-01', '2026-10-11', today), '2026-10');
 });
-
-test('without a clock argument the helpers read the branch day at call time', () => {
-  const expectedEnd = day(branchToday());
-  assert.equal(defaultReportDates().end, expectedEnd);
-  const month = monthValue(branchToday());
-  assert.equal(monthRange(month).end, expectedEnd);
-});

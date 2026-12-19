@@ -323,17 +323,15 @@ async def test_retry_after_longer_than_a_page_load_can_wait_fails_fast(async_ses
     assert len(clients[0].tokens_seen) == 1
 
 
-def test_retry_delay_follows_retry_after_within_the_cap():
-    class Response:
-        def __init__(self, headers):
-            self.headers = headers
+@pytest.mark.asyncio
+async def test_a_retry_after_given_as_a_date_still_retries_the_request(async_session, monkeypatch):
+    await _seed_db_credentials(async_session, monkeypatch, company_ids=(1,))
+    clients = _use_counting_client(monkeypatch, script=[(429, 'Wed, 21 Oct 2026 07:28:00 GMT')])
 
-    assert yclients_analytics._retry_delay(Response({'Retry-After': '2'}), 0) == 2.0
-    assert yclients_analytics._retry_delay(Response({'Retry-After': '600'}), 0) is None
-    assert yclients_analytics._retry_delay(Response({}), 0) == yclients_analytics.YCLIENTS_RETRY_BACKOFF
-    assert yclients_analytics._retry_delay(Response({'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'}), 1) == (
-        yclients_analytics.YCLIENTS_RETRY_BACKOFF * 2
-    )
+    result = await _record_stats(async_session)
+
+    assert result['total'] == 15
+    assert len(clients[0].tokens_seen) == 2
 
 
 @pytest.mark.asyncio

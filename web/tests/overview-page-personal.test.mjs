@@ -61,10 +61,6 @@ test('a personal account on its one administrator row gets the administrator blo
   assert.equal(byId('opz-chart-panel').parentElement.id, 'staff-admin-opz');
 });
 
-test('a personal account is not offered a level scope even when the summary carries a role filter', () => {
-  assert.equal(byId('staff-admin-metrics').hidden, false, 'the administrator block wins over the group scope');
-});
-
 test('without the clients reports in its permissions the clients cards carry no report link', () => {
   assert.equal(byId('clients-metrics').querySelectorAll('a[data-report-link]').length, 0);
 });

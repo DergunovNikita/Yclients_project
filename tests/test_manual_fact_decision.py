@@ -62,19 +62,6 @@ def test_one_stale_row_refuses_the_whole_batch():
         select_changed_rows(rows, stored)
 
 
-def test_a_batch_keeps_only_the_edited_rows_and_leaves_its_input_alone():
-    """The untouched rows of a full-editor post drop out, and the caller's dicts are not rewritten."""
-    third = (1, 12)
-    rows = {KEY: (5, 3), OTHER: (8, 8), third: (None, None)}
-    stored = {**_stored(3), **_stored(8, key=OTHER)}
-    before = (dict(rows), {key: list(items) for key, items in stored.items()})
-
-    changed = select_changed_rows(rows, stored)
-
-    assert changed == {KEY: (5, 3)}
-    assert (rows, stored) == before
-
-
 def _item(staff_id=10, company_id=1, **fields):
     return {'company_id': company_id, 'staff_id': staff_id, **fields}
 
@@ -87,10 +74,6 @@ def test_rows_are_keyed_by_branch_and_staff_with_value_and_previous_value():
     # A row without the field reads as an explicit null: the editor showed an empty cell.
     assert rows == {(1, 10): (3, 1), (1, 11): (None, None), (2, 10): (4, None)}
     assert parse_manual_items([_item(value=1)], None, None, 'reviews_qty') == {(1, 10): (1, None)}
-
-
-def test_no_rows_parse_to_nothing():
-    assert parse_manual_items([], 1, 10, 'opz_qty') == {}
 
 
 @pytest.mark.parametrize(

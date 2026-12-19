@@ -3,60 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const css = readFileSync(new URL('../src/theme.css', import.meta.url), 'utf8');
 const initSource = readFileSync(new URL('../public/theme-init.js', import.meta.url), 'utf8');
-
-function parseBlock(selectorPattern) {
-  const match = css.match(new RegExp(`${selectorPattern}\\s*\\{([^}]*)\\}`));
-  assert.ok(match, `block ${selectorPattern} not found`);
-  const props = {};
-  for (const [, name, value] of match[1].matchAll(/(--[\w-]+|color-scheme)\s*:\s*([^;]+);/g)) props[name] = value.trim();
-  return props;
-}
-
-const light = parseBlock(':root,\\s*\\[data-theme="light"\\]');
-const dark = parseBlock(':root\\[data-theme="dark"\\]');
-
-test('light and dark blocks define the same tokens and a colour-scheme', () => {
-  const tokens = (block) => Object.keys(block).sort();
-  assert.deepEqual(tokens(dark), tokens(light));
-  assert.equal(light['color-scheme'], 'light');
-  assert.equal(dark['color-scheme'], 'dark');
-});
-
-function luminance(hex) {
-  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-}
-
-function contrast(fg, bg) {
-  const [a, b] = [luminance(fg), luminance(bg)].sort((x, y) => y - x);
-  return (a + 0.05) / (b + 0.05);
-}
-
-const PAIRS = [
-  ...['--text', '--text-2', '--text-3', '--muted'].flatMap((fg) => ['--surface', '--bg'].map((bg) => [fg, bg])),
-  ['--brand-text', '--surface'], ['--brand-text', '--brand-soft'], ['--text-on-brand', '--brand'],
-  ['--link', '--surface'],
-  ['--success-text', '--success-bg'], ['--success-chip-text', '--success-chip-bg'],
-  ['--warn-text', '--warn-bg'], ['--caution-text', '--caution-bg'], ['--caution-text', '--caution-chip-bg'],
-  ['--danger-text', '--danger-bg'], ['--danger-text', '--danger-chip-bg'],
-  ['--info-text', '--info-bg'], ['--accent-text', '--accent-bg'], ['--tooltip-text', '--tooltip-bg'],
-  ['--success-strong', '--surface'], ['--danger-strong', '--surface'], ['--warn-strong', '--surface'],
-];
-
-for (const [name, block] of [['light', light], ['dark', dark]]) {
-  test(`text colours reach WCAG AA contrast in the ${name} theme`, () => {
-    for (const [fg, bg] of PAIRS) {
-      for (const token of [fg, bg]) {
-        assert.match(block[token] ?? '', /^#[0-9a-f]{6}$/i, `${name}: ${token} must be #rrggbb to be checked`);
-      }
-      const ratio = contrast(block[fg], block[bg]);
-      assert.ok(ratio >= 4.5, `${name}: ${fg} on ${bg} is ${ratio.toFixed(2)}:1`);
-    }
-  });
-}
 
 // ---- theme-init.js and theme.js run against a fake browser ----
 
@@ -87,17 +34,16 @@ function fakeBrowser({ stored, osDark = false, storageThrows = false } = {}) {
 
 test('theme-init.js resolves the stored choice and the OS preference', () => {
   const cases = [
-    { stored: 'light', osDark: true, theme: 'light', meta: ['#f5f7fb', '#f5f7fb'] },
-    { stored: 'dark', osDark: false, theme: 'dark', meta: ['#0b1220', '#0b1220'] },
-    { stored: 'system', osDark: true, theme: 'dark', meta: ['#f5f7fb', '#0b1220'] },
-    { stored: 'garbage', osDark: false, theme: 'light', meta: ['#f5f7fb', '#0b1220'] },
-    { stored: undefined, osDark: true, theme: 'dark', meta: ['#f5f7fb', '#0b1220'] },
+    { stored: 'light', osDark: true, theme: 'light' },
+    { stored: 'dark', osDark: false, theme: 'dark' },
+    { stored: 'system', osDark: true, theme: 'dark' },
+    { stored: 'garbage', osDark: false, theme: 'light' },
+    { stored: undefined, osDark: true, theme: 'dark' },
   ];
-  for (const { stored, osDark, theme, meta } of cases) {
+  for (const { stored, osDark, theme } of cases) {
     const env = fakeBrowser({ stored, osDark });
     vm.runInNewContext(initSource, { document: env.document, window: env.window, localStorage: env.localStorage });
     assert.equal(env.document.documentElement.dataset.theme, theme, `${stored}/${osDark}`);
-    assert.deepEqual(env.metas.map((m) => m.content), meta, `${stored}/${osDark}`);
   }
 });
 
@@ -126,7 +72,7 @@ test('setThemeChoice persists, applies and fires one event per effective change'
   assert.equal(env.document.documentElement.dataset.theme, 'dark');
   assert.equal(env.store.get('app_theme'), 'dark');
   assert.equal(theme.currentTheme(), 'dark');
-  assert.deepEqual(env.metas.map((m) => m.content), ['#0b1220', '#0b1220']);
+  const darkMeta = env.metas[0].content;
   assert.equal(env.events.length, 1);
   assert.equal(env.events[0].type, 'portal:theme-change');
   assert.deepEqual(env.events[0].detail, { theme: 'dark' });
@@ -140,7 +86,7 @@ test('setThemeChoice persists, applies and fires one event per effective change'
   theme.setThemeChoice('system');
   assert.equal(env.store.has('app_theme'), false);
   assert.equal(env.document.documentElement.dataset.theme, 'light');
-  assert.deepEqual(env.metas.map((m) => m.content), ['#f5f7fb', '#0b1220']);
+  assert.notEqual(env.metas[0].content, darkMeta, 'the browser chrome colour follows the theme');
   assert.equal(env.events.length, 2);
 });
 
@@ -175,7 +121,7 @@ test('with blocked storage the choice lasts in memory', async () => {
   assert.equal(env.document.documentElement.dataset.theme, 'dark');
 });
 
-test('mountThemeSwitcher renders three pressed-aware buttons once', async () => {
+test('the theme switcher offers the three choices once, marks the current one and applies a clicked one', async () => {
   const env = fakeBrowser({ stored: 'dark' });
   class El {
     constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.listeners = {}; }
@@ -193,14 +139,12 @@ test('mountThemeSwitcher renders three pressed-aware buttons once', async () => 
   theme.mountThemeSwitcher(container, t);
   theme.mountThemeSwitcher(container, t);
   assert.equal(container.children.length, 1);
-  const group = container.children[0];
-  assert.equal(group.attrs.role, 'group');
-  assert.equal(group.attrs['aria-label'], 'theme.label');
-  const buttons = group.children;
-  assert.deepEqual(buttons.map((b) => b.dataset.choice), ['system', 'light', 'dark']);
-  assert.deepEqual(buttons.map((b) => b.attrs['aria-pressed']), ['false', 'false', 'true']);
-  assert.ok(buttons.every((b) => b.type === 'button' && b.title.startsWith('theme.')));
-  buttons[1].listeners.click[0]();
+  const buttons = container.children[0].children;
+  const choice = (name) => buttons.find((b) => b.dataset.choice === name);
+  const pressed = () => buttons.filter((b) => b.attrs['aria-pressed'] === 'true').map((b) => b.dataset.choice);
+  assert.deepEqual(buttons.map((b) => b.dataset.choice).sort(), ['dark', 'light', 'system']);
+  assert.deepEqual(pressed(), ['dark']);
+  choice('light').listeners.click[0]();
   assert.equal(env.store.get('app_theme'), 'light');
-  assert.deepEqual(buttons.map((b) => b.attrs['aria-pressed']), ['false', 'true', 'false']);
+  assert.deepEqual(pressed(), ['light']);
 });

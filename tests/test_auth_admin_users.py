@@ -478,6 +478,50 @@ async def test_created_manager_is_mirrored_but_hidden_from_dashboard_staff(auth_
     assert await auth_db.scalar(select(func.count()).select_from(Staff).where(Staff.name == 'Worker One')) == 1
 
 
+@pytest.mark.asyncio
+async def test_only_active_users_below_the_tenant_owner_get_a_staff_mirror_row(auth_db, monkeypatch, client):
+    """An owner on the staff selector would be offered as a chair; a deactivated account must stop being one."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(
+        PortalUser(
+            id=53, portal_account_id=None, email='platform.mirror@example.com',
+            password_hash=hash_password('Platform12345!'), full_name='Platform Admin', role='platform_admin',
+            is_active=True, email_verified_at=utcnow(), created_at=utcnow(),
+        )
+    )
+    await auth_db.commit()
+    headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 53, "platform_admin")}'}
+
+    async def create(email, role):
+        response = await client.post(
+            '/auth/admin/users',
+            headers=headers,
+            json={
+                'email': email, 'password': 'Passw0rd!xyz', 'full_name': email, 'role': role,
+                'portal_account_id': 1, 'company_ids': [] if role == 'owner' else [1],
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()['data']['id']
+
+    async def live_mirror_rows(user_id):
+        auth_db.expire_all()
+        return await auth_db.scalar(
+            select(func.count()).select_from(Staff).where(Staff.portal_user_id == user_id, Staff.fired == 0)
+        )
+
+    owner_id = await create('mirror.owner@example.com', 'owner')
+    branch_admin_id = await create('mirror.branch-admin@example.com', 'branch_admin')
+
+    assert await live_mirror_rows(owner_id) == 0
+    assert await live_mirror_rows(branch_admin_id) == 1
+
+    disabled = await client.patch(f'/auth/admin/users/{branch_admin_id}', headers=headers, json={'is_active': False})
+
+    assert disabled.status_code == 200, disabled.text
+    assert await live_mirror_rows(branch_admin_id) == 0
+
+
 def test_access_context_money_metric_helpers():
     from auth_scope import (
         AccessContext,
@@ -485,7 +529,6 @@ def test_access_context_money_metric_helpers():
         can_view_money_metric,
         hidden_money_codes,
     )
-    from plan_config import ALL_MONEY_CODES, PAYLOAD_MONEY_CODES
 
     api_ctx = AccessContext.api_key()
     assert can_view_financials(api_ctx) is True
@@ -497,7 +540,7 @@ def test_access_context_money_metric_helpers():
     assert manager.money_metrics == frozenset({'avg_check'})
     assert can_view_financials(manager) is False
     # Only codes that own keys of the Overview / Plan-fact / ratings payloads count: `yandex_pay` has none.
-    assert hidden_money_codes(manager) == PAYLOAD_MONEY_CODES - {'avg_check'}
+    assert hidden_money_codes(manager) == frozenset({'revenue', 'cosmo_sum'})
 
     barber = AccessContext.from_user(4, 'barber', 1, [1])
     admin = AccessContext.from_user(5, 'admin', 1, [1])
@@ -505,15 +548,22 @@ def test_access_context_money_metric_helpers():
     # Equal rank, different sight: an administrator reads the branch and so sees cosmetics money; a barber sees none.
     assert admin.money_metrics == frozenset({'cosmo_sum'})
 
+    every_money_metric = frozenset({'revenue', 'avg_check', 'cosmo_sum', 'yandex_pay'})
     branch_admin = AccessContext.from_user(2, 'branch_admin', 1, [1])
-    assert branch_admin.money_metrics == ALL_MONEY_CODES
+    assert branch_admin.money_metrics == every_money_metric
     assert can_view_financials(branch_admin) is True
+    owner = AccessContext.from_user(1, 'owner', 1, [1])
+    platform_admin = AccessContext.from_user(6, 'platform_admin', None, [])
+    assert owner.money_metrics == every_money_metric
+    assert platform_admin.money_metrics == every_money_metric
+    assert can_view_financials(owner) is True
+    assert can_view_financials(platform_admin) is True
 
     partial = AccessContext.from_user(3, 'manager', 1, [1], money_metrics=frozenset({'avg_check'}))
     assert can_view_money_metric(partial, 'avg_check') is True
     assert can_view_money_metric(partial, 'revenue') is False
     assert can_view_financials(partial) is False
-    assert hidden_money_codes(partial) == PAYLOAD_MONEY_CODES - {'avg_check'}
+    assert hidden_money_codes(partial) == frozenset({'revenue', 'cosmo_sum'})
 
 
 async def _create_then_relabel(client, token: str, email: str, role: str) -> dict:

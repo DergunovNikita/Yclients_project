@@ -24,22 +24,27 @@ const SHARES = {
   ],
 };
 
-test('a stacked spec stacks both axes and a plain one leaves them alone', () => {
+test('a stacked spec builds a live chart with stacked axes and a 100 ceiling; a plain one does not stack', () => {
   const manager = new ReportChartManager();
-  const stacked = manager.optionsFor(SHARES, 'bar').scales;
-  assert.equal(stacked.x.stacked, true);
-  assert.equal(stacked.y.stacked, true);
+  manager.render(stubCanvas().canvas, SHARES);
+  const stacked = manager.instances.get(SHARES.id);
+  assert.equal(stacked.scales.x.options.stacked, true);
+  assert.equal(stacked.scales.y.options.stacked, true);
+  assert.equal(stacked.scales.y.max, 100);
+  manager.clear();
 
-  const plain = manager.optionsFor({ ...SHARES, stacked: undefined }, 'bar').scales;
-  assert.equal(plain.x, undefined);
-  assert.equal(plain.y.stacked, undefined);
   // Only a literal true stacks: a stray truthy value from the backend must not.
-  assert.equal(manager.optionsFor({ ...SHARES, stacked: 'yes' }, 'bar').scales.x, undefined);
+  for (const stackedFlag of [undefined, 'yes']) {
+    manager.render(stubCanvas().canvas, { ...SHARES, stacked: stackedFlag });
+    const plain = manager.instances.get(SHARES.id);
+    assert.notEqual(plain.scales.x.options.stacked, true);
+    assert.notEqual(plain.scales.y.options.stacked, true);
+    manager.clear();
+  }
 });
 
 test('an axis made only of shares ends at 100', () => {
   assert.equal(axisMax(SHARES), 100);
-  assert.equal(new ReportChartManager().optionsFor(SHARES, 'bar').scales.y.max, 100);
   // Rounded shares may add up to a hair over a hundred; that is not a reason to unpin the axis.
   assert.equal(axisMax({ ...SHARES, datasets: [share('a', [33.4]), share('b', [33.4]), share('c', [33.3])] }), 100);
 });
@@ -80,37 +85,4 @@ test('an arc chart names the hovered segment, a bar chart names the series', () 
   assert.equal(tooltipSeriesLabel(SHARES, 'bar', { datasetIndex: 1, dataIndex: 0 }), 'Безналичные');
   // No label for the segment: the dataset's own name is better than "undefined".
   assert.equal(tooltipSeriesLabel({ ...doughnut, labels: [] }, 'doughnut', { dataIndex: 0 }), 'Доля');
-});
-
-test('the tooltip line carries the segment label and the formatted value', () => {
-  const manager = new ReportChartManager();
-  const doughnut = {
-    type: 'doughnut',
-    labels: ['Наличные', 'Безналичные'],
-    datasets: [{ label: 'Доля', data: [30, 70], format: 'percent' }],
-  };
-  const { label } = manager.optionsFor(doughnut, 'doughnut').plugins.tooltip.callbacks;
-  const line = label({ datasetIndex: 0, dataIndex: 1, parsed: 70, chart: { options: {} } });
-  assert.match(line, /Безналичные/);
-  assert.match(line, /70/);
-  assert.doesNotMatch(line, /Доля/);
-
-  const bar = manager.optionsFor(SHARES, 'bar').plugins.tooltip.callbacks.label({
-    datasetIndex: 2,
-    dataIndex: 0,
-    parsed: { x: 0, y: 20 },
-    chart: { options: {} },
-  });
-  assert.match(bar, /Яндекс Пэй/);
-});
-
-test('a stacked spec builds a live chart with stacked scales and a 100 ceiling', () => {
-  const manager = new ReportChartManager();
-  const { canvas } = stubCanvas();
-  manager.render(canvas, SHARES);
-  const chart = manager.instances.get(SHARES.id);
-  assert.equal(chart.scales.x.options.stacked, true);
-  assert.equal(chart.scales.y.options.stacked, true);
-  assert.equal(chart.scales.y.max, 100);
-  manager.clear();
 });

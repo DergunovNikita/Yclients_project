@@ -193,7 +193,7 @@ async def test_manual_opz_fact_write_is_scoped_to_the_user_branches(async_sessio
 
 
 @pytest.mark.asyncio
-async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session, client):
+async def test_a_personal_role_without_a_staff_row_is_closed_out_of_summary_and_editors(async_session, client):
     """A stale login must fail closed, not fall back to the whole branch.
 
     YClients can fire an employee while the portal account stays active; the staff row is then
@@ -220,12 +220,20 @@ async def test_a_personal_role_without_a_staff_row_sees_nothing(async_session, c
     params = {'start_date': '2025-01-01', 'end_date': '2025-01-31'}
     branch_wide = await get_summary(client, params=params)
     colleague = await get_summary(client, params={**params, 'staff_id': 2})
-    editor = await client.get('/dashboard/plan/reviews_fact', params={'day': '2025-01-15'})
+    editor_statuses = {}
+    for metric in ('reviews_fact', 'opz_fact'):
+        editor_statuses[f'get {metric}'] = (
+            await client.get(f'/dashboard/plan/{metric}', params={'day': '2025-01-15'})
+        ).status_code
+        editor_statuses[f'post {metric}'] = (await client.post(
+            f'/dashboard/plan/{metric}',
+            json={'day': '2025-01-15', 'company_id': 1, 'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}]},
+        )).status_code
 
     assert branch_wide.status_code == 403
     assert colleague.status_code == 403
-    # The manual-fact editors already refused this context; now the rest of the dashboard agrees.
-    assert editor.status_code == 403
+    assert set(editor_statuses.values()) == {403}, editor_statuses
+    assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -786,16 +794,17 @@ async def test_manual_fact_save_refuses_a_boolean_as_a_number(async_session, fie
     """`true` is not one review: lax float parsing would store it as 1, as the Yandex Pay editor already forbids."""
     await _seed_two_admins_with_a_value(async_session)
 
-    item = {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None}
-    item[field] = True
-    response = await client.post(
-        f'/dashboard/plan/{endpoint}',
-        json={'month': '2025-01', 'company_id': 1, 'items': [item]},
-    )
+    url = f'/dashboard/plan/{endpoint}'
+    base = {'company_id': 1, 'staff_id': 3, 'value': 2, 'previous_value': None}
 
-    assert response.status_code == 422
+    refused = await client.post(url, json={'day': '2025-01-15', 'company_id': 1, 'items': [{**base, field: True}]})
+
+    assert refused.status_code == 422
     stored = (await async_session.execute(select(ManualFactMetric))).scalars().all()
     assert [(row.staff_id, row.value) for row in stored] == [(2, 5.0)]
+    # The same payload with a number is valid, so the 422 above came from the boolean alone.
+    accepted = await client.post(url, json={'day': '2025-01-15', 'company_id': 1, 'items': [base]})
+    assert accepted.status_code == 200, accepted.text
 
 
 @pytest.mark.asyncio
@@ -963,47 +972,6 @@ async def test_manual_fact_save_keeps_the_author_of_an_untouched_row(async_sessi
         (300, [[1, 3]], []),
         (300, [[1, 3]], [[1, 3]]),
     ]
-
-
-@pytest.mark.asyncio
-async def test_manual_facts_are_closed_to_a_user_without_a_staff_row(async_session, client):
-    """The fail-closed side of the scope: no own row, no editors at all."""
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
-    async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
-    await async_session.commit()
-
-    async def override_access():
-        return AccessContext.from_user(
-            user_id=42,
-            role='barber',
-            portal_account_id=1,
-            company_ids=[1],
-            staff_keys=(),
-        )
-
-    app.dependency_overrides[dashboard_routes.get_dashboard_access] = override_access
-    responses = {}
-    for metric in ('reviews_fact', 'opz_fact'):
-        responses[f'get {metric}'] = await client.get(
-            f'/dashboard/plan/{metric}', params={'day': '2025-01-15'}
-        )
-        responses[f'post {metric}'] = await client.post(
-            f'/dashboard/plan/{metric}',
-            json={
-                'day': '2025-01-15',
-                'company_id': 1,
-                'items': [{'company_id': 1, 'staff_id': 2, 'value': 1}],
-            },
-        )
-
-    assert {name: response.status_code for name, response in responses.items()} == {
-        'get reviews_fact': 403,
-        'post reviews_fact': 403,
-        'get opz_fact': 403,
-        'post opz_fact': 403,
-    }
-    assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -1481,39 +1449,21 @@ async def test_manual_review_facts_month_value_sums_the_daily_rows(async_session
 
 
 @pytest.mark.asyncio
-async def test_manual_review_facts_period_validation(async_session, client):
+@pytest.mark.parametrize('metric', ['reviews_fact', 'opz_fact'])
+async def test_a_zero_count_is_a_value_and_a_negative_one_is_refused(async_session, client, metric):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
     async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
     await async_session.commit()
+    url = f'/dashboard/plan/{metric}'
+    body = {'day': '2025-06-15', 'company_id': 1}
 
-    invalid_day_response = await client.get(
-        '/dashboard/plan/reviews_fact',
-        params={'day': '2025-06', 'company_id': 1},
-    )
-    negative_response = await client.post(
-        '/dashboard/plan/reviews_fact',
-        json={
-            'day': '2025-06-15',
-            'company_id': 1,
-            'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}],
-        },
-    )
-    zero_response = await client.post(
-        '/dashboard/plan/reviews_fact',
-        json={
-            'day': '2025-06-15',
-            'company_id': 1,
-            'items': [{'company_id': 1, 'staff_id': 2, 'value': 0}],
-        },
-    )
+    negative = await client.post(url, json={**body, 'items': [{'company_id': 1, 'staff_id': 2, 'value': -1}]})
+    zero = await client.post(url, json={**body, 'items': [{'company_id': 1, 'staff_id': 2, 'value': 0}]})
 
-    assert invalid_day_response.status_code == 400
-    assert negative_response.status_code == 400
-    assert zero_response.status_code == 200
-    zero_row = zero_response.json()['data']['rows'][0]
-    assert zero_row['value'] == 0.0
-    assert 'values' not in zero_row
+    assert negative.status_code == 400
+    assert zero.status_code == 200
+    assert zero.json()['data']['rows'][0]['value'] == 0.0
 
 
 @pytest.mark.asyncio
@@ -1553,37 +1503,6 @@ async def test_manual_fact_service_refuses_a_row_outside_the_selection_without_t
         )
 
     assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
-
-
-@pytest.mark.asyncio
-async def test_saving_no_manual_fact_rows_writes_nothing_and_returns_the_editor(async_session):
-    """A smoke test of the empty batch: it cannot tell the early return from the full path (that is an optimisation).
-
-    It catches an empty save that drops the editor from its answer or writes a value or an audit event.
-    """
-    async_session.add_all([Group(id=1, title='G1'), Company(id=1, title='Salon', group_id=1)])
-    await async_session.flush()
-    async_session.add(Staff(id=2, name='Admin', position='Администратор', company_id=1, fired=0))
-    await async_session.commit()
-
-    saved = await manual_fact_editor.save_manual_facts(
-        async_session,
-        '2025-01-15',
-        dashboard_service.REVIEWS_QTY_CODE,
-        1,
-        None,
-        [],
-        allowed_company_ids=[1],
-        force_allowed=True,
-        actor_user_id=100,
-        portal_account_id=None,
-    )
-
-    assert [(row['staff_id'], row['value']) for row in saved['rows']] == [(2, None)]
-    assert (await async_session.execute(select(ManualFactMetric))).scalars().all() == []
-    assert (await async_session.execute(
-        select(PortalAuditEvent).where(PortalAuditEvent.action == 'manual_fact.updated')
-    )).scalars().all() == []
 
 
 @pytest.mark.asyncio

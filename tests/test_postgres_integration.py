@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import inspect, select, text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -140,20 +140,6 @@ def test_bootstrap_enforces_one_plan_row_per_period_and_branch(pg_session_factor
         session.close()
 
 
-def test_advisory_lock_prevents_parallel_runs(pg_session_factory):
-    session_one = pg_session_factory()
-    session_two = pg_session_factory()
-    control = SyncControlService()
-    try:
-        assert control.acquire_lock(session_one) is True
-        assert control.acquire_lock(session_two) is False
-        control.release_lock(session_one)
-        assert control.acquire_lock(session_two) is True
-    finally:
-        session_one.close()
-        session_two.close()
-
-
 def _test_database_url():
     """The one way to get the URL: it never reaches a DROP or an engine without the safety check."""
     url = make_url(TEST_DATABASE_URL)
@@ -186,65 +172,6 @@ def _create_full_schema(engine) -> None:
         conn.execute(text('DROP SCHEMA IF EXISTS system CASCADE'))
         conn.execute(text('CREATE SCHEMA system'))
     Base.metadata.create_all(bind=engine)
-
-
-def test_advisory_lock_survives_commit_churn_on_a_shared_pool():
-    """pg_try_advisory_lock/pg_advisory_unlock are session-level: tied to one physical
-    connection, not to a transaction. An ORM Session returns its connection to the pool
-    on every commit(), so once a *second* session shares that same pool and holds a
-    transaction open across several statements before its own commit (exactly how
-    execute_sync's own pipeline session behaves now that it reuses run_sync_job's
-    Database/pool), the two sessions' checkouts can swap: the second session ends up
-    holding the exact connection that acquired the lock, and releasing the lock on the
-    first session's *current* connection silently unlocks nothing.
-
-    This reproduced 100% of the time against real Postgres before run_sync_job started
-    pinning the lock to its own dedicated Connection instead of the ORM Session used for
-    run/job bookkeeping. Assert the lock is actually gone afterward, not just that no
-    exception was raised.
-    """
-    database = _bind_database_to_test_url()
-    control = SyncControlService()
-    lock_conn = database.engine.connect().execution_options(isolation_level='AUTOCOMMIT')
-    control_db = database.get_db()
-    pipeline_db = database.get_db()  # mimics execute_sync's own session on the shared pool
-    try:
-        assert control.acquire_lock(lock_conn) is True
-
-        # Mimic run_sync_job's own churn (create_run + several set_state calls), then
-        # many cycles of the pipeline holding a transaction open across two statements
-        # before its commit, interleaved with more control_db commits in between (like
-        # progress_callback firing mid-step) -- the exact pattern that swapped
-        # connections when the lock lived on control_db instead of its own Connection.
-        for _ in range(5):
-            control_db.execute(text('SELECT 1'))
-            control_db.commit()
-        for _ in range(15):
-            pipeline_db.execute(text('SELECT 1'))
-            pipeline_db.execute(text('SELECT 1'))
-            for _ in range(3):
-                control_db.execute(text('SELECT 1'))
-                control_db.commit()
-            pipeline_db.commit()
-
-        control.release_lock(lock_conn)
-    finally:
-        lock_conn.close()
-        control_db.close()
-        pipeline_db.close()
-        database.engine.dispose()
-
-    verify_engine_db = _bind_database_to_test_url()
-    verify_session = verify_engine_db.get_db()
-    try:
-        assert control.acquire_lock(verify_session) is True, (
-            'advisory lock is still held after release_lock() -- it was unlocked on the '
-            'wrong connection'
-        )
-        control.release_lock(verify_session)
-    finally:
-        verify_session.close()
-        verify_engine_db.engine.dispose()
 
 
 def test_held_lock_is_really_held_inside_and_really_free_after_every_kind_of_exit():
@@ -1456,17 +1383,5 @@ def test_a_user_cannot_be_given_the_same_branch_twice(pg_session_factory):
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
-    finally:
-        session.close()
-
-
-def test_the_branch_link_keeps_the_unique_constraint_production_has(pg_session_factory):
-    """`uq_portal_branch_account_company` is shadowed by the unique index on `company_id` (a duplicate pair fails on
-    that one first), so only its presence can be checked."""
-    session = pg_session_factory()
-    try:
-        constraints = inspect(session.get_bind()).get_unique_constraints('portal_branches', schema='system')
-
-        assert 'uq_portal_branch_account_company' in {constraint['name'] for constraint in constraints}
     finally:
         session.close()

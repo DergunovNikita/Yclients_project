@@ -11,6 +11,7 @@ import {
   historyNavigationDecision,
   shouldHandleSameTabNavigation,
 } from '../src/unsavedChanges.js';
+import { closePage, createPage } from './helpers/dom-env.mjs';
 
 test('clean forms navigate without confirmation', async () => {
   let confirmations = 0;
@@ -91,65 +92,44 @@ const editorsOf = (overrides = {}) => ({
   ...overrides,
 });
 
-test('floating save dock follows the active editor dirty and saving state', () => {
-  const dock = (activeView, overrides) => editorSaveDockState({ activeView, editors: editorsOf(overrides) });
+const DIRTY = { dirty: true, saving: false };
+const SAVING = { dirty: false, saving: true };
+const HIDDEN = { visible: false, saving: false };
+const SHOWN = { visible: true, saving: false };
+const SHOWN_SAVING = { visible: true, saving: true };
 
-  assert.deepEqual(dock('planSettings'), { visible: false, saving: false });
-  assert.deepEqual(
-    dock('planSettings', { planSettings: { dirty: true, saving: false } }),
-    { visible: true, saving: false },
-  );
-  assert.deepEqual(
-    dock('planSettings', { planSettings: { dirty: false, saving: true } }),
-    { visible: true, saving: true },
-  );
-  assert.deepEqual(
-    dock('reviewFacts', { reviewFacts: { dirty: true, saving: false } }),
-    { visible: true, saving: false },
-  );
-  assert.deepEqual(
-    dock('opzFacts', { opzFacts: { dirty: true, saving: false } }),
-    { visible: true, saving: false },
-  );
-  assert.deepEqual(
-    dock('opzFacts', { opzFacts: { dirty: false, saving: true } }),
-    { visible: true, saving: true },
-  );
-});
+const DOCK_CASES = [
+  ['a clean active editor', 'planSettings', {}, {}, HIDDEN],
+  ['plan settings with edits', 'planSettings', { planSettings: DIRTY }, {}, SHOWN],
+  ['plan settings while saving', 'planSettings', { planSettings: SAVING }, {}, SHOWN_SAVING],
+  ['review facts with edits', 'reviewFacts', { reviewFacts: DIRTY }, {}, SHOWN],
+  ['OPZ facts with edits', 'opzFacts', { opzFacts: DIRTY }, {}, SHOWN],
+  ['OPZ facts while saving', 'opzFacts', { opzFacts: SAVING }, {}, SHOWN_SAVING],
+  ['daily Yandex Pay with edits', 'yandexPayFacts', { yandexPayFacts: DIRTY }, {}, SHOWN],
+  ['daily Yandex Pay while saving', 'yandexPayFacts', { yandexPayFacts: SAVING }, {}, SHOWN_SAVING],
+  ['monthly Yandex Pay with edits', 'yandexPayMonthly', { yandexPayMonthly: DIRTY }, {}, SHOWN],
+  ['services with edits', 'serviceManagement', { serviceManagement: DIRTY }, {}, SHOWN],
+  ['services while saving', 'serviceManagement', { serviceManagement: SAVING }, {}, SHOWN_SAVING],
+  ['clean services', 'serviceManagement', {}, {}, HIDDEN],
+  ['metric visibility with edits', 'metricVisibility', { metricVisibility: DIRTY }, {}, SHOWN],
+  ['metric visibility while saving', 'metricVisibility', { metricVisibility: SAVING }, {}, SHOWN_SAVING],
+  ['clean metric visibility', 'metricVisibility', { metricVisibility: { dirty: false, saving: false } }, {}, HIDDEN],
+  ['another editor\'s edits on daily Yandex Pay', 'yandexPayFacts', { opzFacts: DIRTY }, {}, HIDDEN],
+  ['daily Yandex Pay edits on the OPZ tab', 'opzFacts', { yandexPayFacts: DIRTY }, {}, HIDDEN],
+  ['monthly edits on the daily tab', 'yandexPayFacts', { yandexPayMonthly: DIRTY }, {}, HIDDEN],
+  ['daily edits on the monthly tab', 'yandexPayMonthly', { yandexPayFacts: DIRTY }, {}, HIDDEN],
+  ['a view without an editor', 'overview', { planSettings: DIRTY }, {}, HIDDEN],
+  ['services edits on another view', 'overview', { serviceManagement: DIRTY }, {}, HIDDEN],
+  ['demo mode on plan settings', 'planSettings', { planSettings: DIRTY }, { isDemo: true }, HIDDEN],
+  ['demo mode on daily Yandex Pay', 'yandexPayFacts', { yandexPayFacts: DIRTY }, { isDemo: true }, HIDDEN],
+  ['demo mode on services', 'serviceManagement', { serviceManagement: DIRTY }, { isDemo: true }, HIDDEN],
+  ['demo mode on metric visibility', 'metricVisibility', { metricVisibility: DIRTY }, { isDemo: true }, HIDDEN],
+];
 
-test('floating save dock follows the Yandex Pay editors', () => {
-  const dock = (activeView, overrides, extra = {}) => editorSaveDockState({
-    activeView,
-    editors: editorsOf(overrides),
-    ...extra,
-  });
-  const dirty = { dirty: true, saving: false };
-
-  assert.deepEqual(dock('yandexPayFacts', { yandexPayFacts: dirty }), { visible: true, saving: false });
-  assert.deepEqual(
-    dock('yandexPayFacts', { yandexPayFacts: { dirty: false, saving: true } }),
-    { visible: true, saving: true },
-  );
-  // Another editor's draft does not light up this tab's dock, and vice versa.
-  assert.equal(dock('yandexPayFacts', { opzFacts: dirty }).visible, false);
-  assert.equal(dock('opzFacts', { yandexPayFacts: dirty }).visible, false);
-  assert.equal(dock('yandexPayFacts', { yandexPayMonthly: dirty }).visible, false);
-  assert.equal(dock('yandexPayMonthly', { yandexPayMonthly: dirty }).visible, true);
-  assert.equal(dock('yandexPayMonthly', { yandexPayFacts: dirty }).visible, false);
-  assert.equal(dock('yandexPayFacts', { yandexPayFacts: dirty }, { isDemo: true }).visible, false);
-});
-
-test('floating save dock stays hidden outside editors and in demo mode', () => {
-  const dirtyPlan = editorsOf({ planSettings: { dirty: true, saving: false } });
-
-  assert.deepEqual(
-    editorSaveDockState({ activeView: 'overview', editors: dirtyPlan }),
-    { visible: false, saving: false },
-  );
-  assert.deepEqual(
-    editorSaveDockState({ activeView: 'planSettings', editors: dirtyPlan, isDemo: true }),
-    { visible: false, saving: false },
-  );
+test('the floating save dock shows only for the active editor with edits or a save in flight, never in demo', () => {
+  for (const [label, activeView, overrides, extra, expected] of DOCK_CASES) {
+    assert.deepEqual(editorSaveDockState({ activeView, editors: editorsOf(overrides), ...extra }), expected, label);
+  }
 });
 
 test('repeated history traversals restore the guarded position instead of navigating', () => {
@@ -213,55 +193,32 @@ test('same-tab navigation guard preserves modified link clicks', () => {
   assert.equal(shouldHandleSameTabNavigation({ button: 0, altKey: true }), false);
 });
 
-test('one edit re-checks the draft once: change for toggles, input for typed cells', () => {
-  const control = (selectors) => ({ matches: (selector) => selector.split(', ').some((one) => selectors.includes(one)) });
-  const checkbox = control(['input[type="checkbox"]']);
-  const select = control(['select']);
-  const text = control([]);
-  const fired = (target, ...types) => types.filter((type) => editEventChecksDraft({ type, target })).length;
+test('one edit re-checks the draft once: change for toggles, input for typed cells', async () => {
+  const window = createPage();
+  try {
+    const field = (tag, type) => {
+      const element = window.document.createElement(tag);
+      if (type) element.setAttribute('type', type);
+      return element;
+    };
+    const checkbox = field('input', 'checkbox');
+    const select = field('select');
+    const text = field('input', 'text');
+    const fired = (target, ...types) => types.filter((type) => editEventChecksDraft({ type, target })).length;
 
-  // A click on a checkbox or a pick in a select fires input and change; only one of them counts.
-  assert.equal(fired(checkbox, 'input', 'change'), 1);
-  assert.equal(fired(select, 'input', 'change'), 1);
-  assert.equal(editEventChecksDraft({ type: 'change', target: checkbox }), true);
-  // Typing fires input per keystroke and change once on blur; only the keystrokes count.
-  assert.equal(fired(text, 'input', 'change'), 1);
-  assert.equal(editEventChecksDraft({ type: 'input', target: text }), true);
-  // A target that cannot say what it is counts as typed.
-  assert.equal(editEventChecksDraft({ type: 'input', target: {} }), true);
-  assert.equal(editEventChecksDraft({ type: 'change', target: {} }), false);
-});
-
-test('the services editor drives the dock like any other, and only on its own view', () => {
-  // How the two Services panels fold into one `{ dirty, saving }` is held by services-editors.test.mjs.
-  const dock = (state, extra = {}) => editorSaveDockState({
-    activeView: 'serviceManagement',
-    editors: editorsOf({ serviceManagement: state }),
-    ...extra,
-  });
-  assert.deepEqual(dock({ dirty: false, saving: false }), { visible: false, saving: false });
-  assert.deepEqual(dock({ dirty: true, saving: false }), { visible: true, saving: false });
-  assert.deepEqual(dock({ dirty: false, saving: true }), { visible: true, saving: true });
-  assert.deepEqual(
-    editorSaveDockState({
-      activeView: 'overview',
-      editors: editorsOf({ serviceManagement: { dirty: true, saving: false } }),
-    }),
-    { visible: false, saving: false },
-  );
-  assert.deepEqual(dock({ dirty: true, saving: false }, { isDemo: true }), { visible: false, saving: false });
-});
-
-test('the metric visibility editor of the Team page shows the dock while dirty or saving, never in demo', () => {
-  const dock = (state, extra = {}) => editorSaveDockState({
-    activeView: 'metricVisibility',
-    editors: { metricVisibility: state },
-    ...extra,
-  });
-  assert.deepEqual(dock({ dirty: true, saving: false }), { visible: true, saving: false });
-  assert.deepEqual(dock({ dirty: false, saving: true }), { visible: true, saving: true });
-  assert.deepEqual(dock({ dirty: false, saving: false }), { visible: false, saving: false });
-  assert.deepEqual(dock({ dirty: true, saving: false }, { isDemo: true }), { visible: false, saving: false });
+    // A click on a checkbox or a pick in a select fires input and change; only one of them counts.
+    assert.equal(fired(checkbox, 'input', 'change'), 1);
+    assert.equal(fired(select, 'input', 'change'), 1);
+    assert.equal(editEventChecksDraft({ type: 'change', target: checkbox }), true);
+    // Typing fires input per keystroke and change once on blur; only the keystrokes count.
+    assert.equal(fired(text, 'input', 'change'), 1);
+    assert.equal(editEventChecksDraft({ type: 'input', target: text }), true);
+    // A target that cannot say what it is counts as typed.
+    assert.equal(editEventChecksDraft({ type: 'input', target: {} }), true);
+    assert.equal(editEventChecksDraft({ type: 'change', target: {} }), false);
+  } finally {
+    await closePage(window);
+  }
 });
 
 test('navigation asks about the active editor only, closing the tab asks about every editor', () => {

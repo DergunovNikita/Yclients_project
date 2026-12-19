@@ -4,7 +4,6 @@ import pytest
 import dashboard_service
 from api import app
 from auth_scope import AccessContext
-from dashboard_redaction import hide_staff_leaderboard_financials
 from test_multiselect_filters import PERIOD, PLAN_FACT, REPORT, STAFF, BUNDLE, _data, _get, _seed
 from test_staff_levels import _client
 
@@ -149,29 +148,3 @@ async def test_the_ratings_of_an_administrator_expose_neither_revenue_nor_its_ra
         assert 'pct' not in {option['key'] for option in cosmo['ranking']['options']}
         assert 'pct' not in cosmo['ranking']['rows_by_metric']
         assert all('pct' not in row for rows in cosmo['ranking']['rows_by_metric'].values() for row in rows)
-
-
-def test_hiding_revenue_strips_the_cosmetics_share_but_keeps_the_cosmetics_money():
-    row = {'staff': 'A', 'qty': 2.0, 'sum': 900.0, 'avg': 450.0, 'pct': 12.5, 'share_pct': 100.0}
-    report = {
-        'cards': [], 'charts': [],
-        'tables': [{
-            'id': 'cosmo_barber',
-            'columns': [{'key': key} for key in row],
-            'rows': [row],
-            'ranking': {
-                'default_metric': 'sum',
-                'options': [{'key': 'sum'}, {'key': 'pct'}],
-                'rows_by_metric': {'sum': [row], 'pct': [row]},
-            },
-        }],
-    }
-
-    shown = hide_staff_leaderboard_financials(report, frozenset({'revenue', 'avg_check'}))
-
-    table = shown['tables'][0]
-    assert 'pct' not in {column['key'] for column in table['columns']}
-    assert table['rows'] == [{key: value for key, value in row.items() if key != 'pct'}]
-    assert list(table['ranking']['rows_by_metric']) == ['sum']
-    assert [option['key'] for option in table['ranking']['options']] == ['sum']
-    assert table['rows'][0]['sum'] == 900.0

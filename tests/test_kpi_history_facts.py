@@ -17,7 +17,7 @@ from sqlalchemy.dialects import postgresql
 
 import dashboard_service
 import reports_year_over_year
-from dashboard_service import fetch_plan_fact, fetch_summary, fetch_top_services, group_plan_pcts
+from dashboard_service import fetch_plan_fact, fetch_summary, fetch_top_services
 from kpi_groups import ACTIVE_GROUP_LINK, financial_group_on, transaction_group_on
 from kpi_helpers import SEEDED_AT, TENANT_ID, group_plan_pct, kpi_group_with_life, member_stretches
 from models import (
@@ -70,7 +70,7 @@ def _always_in(group_id, service_id=SERVICE):
     return _service_of((KPI_HISTORY_START, KPI_OPEN_END, group_id), service_id=service_id)
 
 
-async def _seed(db, *rows, pay_january_visit_on=datetime(2025, 1, 10, 13)):
+async def _seed(db, *rows):
     db.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, portal_account_id=TENANT_ID),
@@ -85,7 +85,7 @@ async def _seed(db, *rows, pay_january_visit_on=datetime(2025, 1, 10, 13)):
             datetime=datetime(day.year, day.month, day.day, 12), attendance=1,
         ))
     await db.flush()
-    for visit_id, paid_at in ((1, pay_january_visit_on), (2, datetime(2025, 2, 10, 13))):
+    for visit_id, paid_at in ((1, datetime(2025, 1, 10, 13)), (2, datetime(2025, 2, 10, 13))):
         db.add_all([
             Transaction(
                 id=visit_id, appointment_id=visit_id, company_id=1, service_id=SERVICE, service_title='Услуга',
@@ -283,22 +283,6 @@ async def test_a_group_created_in_a_month_has_no_numbers_before_it_even_for_an_o
     assert (february['wax_qty'], february['extra_services_qty']) == (2.0, 2.0)
 
 
-@pytest.mark.asyncio
-async def test_a_payment_is_classified_by_its_visits_month_not_by_the_month_it_was_paid_in(async_session):
-    # The January visit is paid on February 3: revenue lands in February, the group is the one January had.
-    await _seed(
-        async_session,
-        _flag_changes_in_february(1, 'wax_qty', before=True, after=False),
-        *_always_in(1),
-        pay_january_visit_on=datetime(2025, 2, 3, 13),
-    )
-
-    _, revenue, _, by_staff = await _extras(async_session, FEB_RANGE)
-
-    assert revenue == 100.0
-    assert by_staff == {1: 100.0}
-
-
 async def _plan_two_months(db, camouflage=None):
     """Wax (10 %) and camouflage (20 %) planned in both months; camouflage stops being an extra in February."""
     await _seed(
@@ -398,11 +382,20 @@ async def test_a_percent_stored_for_a_month_the_group_did_not_exist_in_does_not_
         _flag_changes_in_february(3, 'beard_qty', before=True, after=True, active_after=False),
     )
     async_session.add_all([group_plan_pct(1, group_id, 0.1, JAN, date(2025, 1, 31)) for group_id in (1, 2, 3)])
+    async_session.add(PlanStaffInput(
+        period_start=JAN, period_end=date(2025, 1, 31), company_id=1, staff_id=1, staff_category='barber',
+        clients=100, avg_check_total=1000, updated_at=SEEDED_AT,
+    ))
     await async_session.commit()
 
-    pcts = await group_plan_pcts(async_session, JAN, date(2025, 1, 31), [1])
+    async_session.info.clear()
+    january = await fetch_plan_fact(async_session, *JAN_RANGE, company_id=1)
+    _, barber = _plans(january)
 
-    assert {group_id: is_active for group_id, (_, is_active, _) in pcts[1].items()} == {1: False, 2: True, 3: True}
+    assert 'wax_qty' not in january['plan_rules']
+    assert 'wax_qty' not in {metric['code'] for metric in january['metrics']}
+    assert (barber['camouflage_qty'], barber['beard_qty']) == (10.0, 10.0)
+    assert 'wax_qty' not in barber
 
 
 @pytest.mark.asyncio

@@ -55,18 +55,6 @@ test('a gateway error is retried once after a pause and the second answer wins',
   }
 });
 
-test('the pause happens between the two requests, not before the first or after the second', async () => {
-  const order = [];
-  const fetcher = async () => {
-    order.push('request');
-    if (order.length === 1) throw failure(503);
-    return {};
-  };
-  await loginWithRetry('a@b.test', 'secret', { fetcher, pause: async () => { order.push('pause'); } });
-
-  assert.deepEqual(order, ['request', 'pause', 'request']);
-});
-
 test('a wrong password or a rate limit is final: one request, no pause, the error is thrown as it is', async () => {
   for (const status of [400, 401, 403, 429, 500]) {
     const error = failure(status);

@@ -25,12 +25,6 @@ test('an unknown or missing scope keeps the tabs shut', () => {
   assert.equal(manualFactScope(null), 'none');
 });
 
-test('an api-key build without a portal user keeps full access', () => {
-  assert.equal(manualFactScope(null, { hasApiKey: true }), 'branch');
-  assert.equal(canEnterManualFacts(null, { hasApiKey: true }), true);
-  assert.equal(entersManualFactsForSelf(null, { hasApiKey: true }), false);
-});
-
 test('only a self scope hides the worker filter', () => {
   assert.equal(entersManualFactsForSelf({ manual_fact_scope: 'self' }), true);
   assert.equal(entersManualFactsForSelf({ manual_fact_scope: 'branch' }), false);

@@ -2,15 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  BRANCH_PLAN_SETTING_FIELDS,
-  STAFF_PLAN_SETTING_FIELDS,
   buildPlanSettingsPayload,
   planSettingsBranchValue,
-  planSettingsGroupField,
   planSettingsInputReader,
 } from '../src/planSettings.js';
 
-test('plan settings payload preserves the editable field contract', () => {
+test('the payload carries every typed cell under its row and leaves untyped ones null', () => {
   const data = {
     month: '2026-08',
     groups: [{ id: 5 }, { id: 9 }],
@@ -36,11 +33,6 @@ test('plan settings payload preserves the editable field contract', () => {
 
   const payload = buildPlanSettingsPayload(data, readValue);
 
-  assert.deepEqual(Object.keys(payload.branches[0]), ['company_id', 'group_pcts', ...BRANCH_PLAN_SETTING_FIELDS]);
-  assert.deepEqual(
-    Object.keys(payload.staff[0]),
-    ['company_id', 'staff_id', 'staff_category', ...STAFF_PLAN_SETTING_FIELDS],
-  );
   assert.deepEqual(payload, {
     month: '2026-08',
     branches: [{
@@ -103,13 +95,11 @@ test('the reader returns the trimmed value of the first matching input, and null
   assert.equal(read('staff', { staff_id: 13 }, 'clients'), null);
 });
 
-test('group inputs are read from group_pcts by id, empty when the branch has no value', () => {
-  assert.equal(planSettingsGroupField(5), 'group:5');
+test('a branch value is read from group_pcts by group, empty when the branch has none', () => {
   assert.equal(planSettingsBranchValue({ group_pcts: { 5: 12.5 } }, 'group:5'), 12.5);
   assert.equal(planSettingsBranchValue({ group_pcts: {} }, 'group:9'), null);
   assert.equal(planSettingsBranchValue({}, 'group:9'), null);
   assert.equal(planSettingsBranchValue({ opz_pct: 3 }, 'opz_pct'), 3);
-  assert.deepEqual(BRANCH_PLAN_SETTING_FIELDS, ['cosmo_pct', 'opz_pct', 'cosmo_price']);
 });
 
 test('a branch row posts percents only for the groups the server listed for it', () => {

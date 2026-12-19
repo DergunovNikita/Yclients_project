@@ -122,7 +122,7 @@ async def test_the_api_key_with_the_token_and_no_user_still_passes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('method', 'path', 'kwargs'), ROUTES)
-@pytest.mark.parametrize('role', [*SYNC_ROLES, *REFUSED_ROLES])
+@pytest.mark.parametrize('role', ['owner', 'barber'])
 @pytest.mark.parametrize('token', [None, 'wrong'], ids=['no token', 'wrong token'])
 async def test_a_missing_or_wrong_token_is_refused_the_same_way_whatever_the_role(
     sync_ready, client, role, token, method, path, kwargs

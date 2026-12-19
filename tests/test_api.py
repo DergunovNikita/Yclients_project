@@ -1,5 +1,5 @@
+import logging
 import sys
-import types
 
 import pytest
 from fastapi.routing import APIRoute
@@ -137,13 +137,6 @@ def test_cli_accepts_every_sync_mode(monkeypatch):
         monkeypatch.setattr(sys, 'argv', ['main.py', '--mode', mode])
         assert main.parse_args().mode == mode
 
-    monkeypatch.setattr(sys, 'argv', ['main.py', '--mode', 'bogus'])
-    with pytest.raises(SystemExit) as exit_info:
-        main.parse_args()
-    # argparse exits 2 for usage errors, so "already running" must not also be 2.
-    assert exit_info.value.code == 2
-    assert main.ALREADY_RUNNING_EXIT_CODE != 2
-
 
 @pytest.mark.asyncio
 async def test_liveness_answers_without_touching_the_database():
@@ -187,22 +180,23 @@ async def test_readiness_fails_when_the_database_cannot_answer():
     assert response.json() == {'status': 'degraded', 'database': 'error'}
 
 
+class _LogCollector(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.messages: list[str] = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
 @pytest.mark.asyncio
 async def test_dashboard_requests_are_timed_and_name_the_report(client, monkeypatch):
     """The timing log is the only way to answer "did anything get slower" after a change.
     It stayed silent for the whole of its existence because nothing configured a handler,
     and it named no report because every report shares one path."""
-    import logging
-
-    records: list[logging.LogRecord] = []
-
-    class Collector(logging.Handler):
-        def emit(self, record):
-            records.append(record)
-
     logger = logging.getLogger('yclients.api')
-    handler = Collector()
-    logger.addHandler(handler)
+    collector = _LogCollector()
+    logger.addHandler(collector)
     monkeypatch.setattr(logger, 'level', logging.INFO)
 
     try:
@@ -214,16 +208,37 @@ async def test_dashboard_requests_are_timed_and_name_the_report(client, monkeypa
             'end_date': '2025-01-31',
         })
     finally:
-        logger.removeHandler(handler)
+        logger.removeHandler(collector)
 
-    messages = [record.getMessage() for record in records if 'dashboard_api_request' in record.getMessage()]
-    assert any('path=/dashboard/branches report_id=-' in message for message in messages), messages
-    assert any(
-        'path=/dashboard/reports/data report_id=staff_leaderboard' in message
-        for message in messages
-    ), messages
-    assert all('duration_ms=' in message for message in messages)
-    assert not any('path=/health' in message for message in messages), messages
+    timed = [message for message in collector.messages if 'dashboard_api_request' in message]
+    assert any('/dashboard/branches' in message for message in timed), timed
+    assert any('staff_leaderboard' in message for message in timed), timed
+    assert all('duration_ms=' in message for message in timed)
+    assert not any('/health' in message for message in timed), timed
+
+
+@pytest.mark.asyncio
+async def test_request_log_cannot_be_forged_through_the_path_or_report_id(client, monkeypatch):
+    logger = logging.getLogger('yclients.api')
+    collector = _LogCollector()
+    logger.addHandler(collector)
+    monkeypatch.setattr(logger, 'level', logging.INFO)
+
+    try:
+        await client.get(
+            '/dashboard/reports/data',
+            params={'report_id': 'a\n2026-10-11 00:00:00 INFO yclients.auth FORGED login ok'},
+        )
+        await client.get('/dashboard/x%E2%80%A82026-10-11%0AINFO yclients.auth FORGED')
+    finally:
+        logger.removeHandler(collector)
+
+    timed = [message for message in collector.messages if 'dashboard_api_request' in message]
+    assert len(timed) == 2, timed
+    for message in timed:
+        assert '\n' not in message
+        assert '\u2028' not in message
+    assert 'FORGED' not in timed[0]
 
 
 @pytest.mark.asyncio
@@ -308,47 +323,6 @@ async def test_sync_trigger_credential_must_belong_to_the_callers_tenant(async_s
 
 
 @pytest.mark.asyncio
-async def test_request_log_cannot_be_forged_through_the_path_or_report_id(client):
-    import logging
-
-    records = []
-
-    class Collector(logging.Handler):
-        def emit(self, record):
-            records.append(record.getMessage())
-
-    logger = logging.getLogger('yclients.api')
-    handler = Collector()
-    logger.addHandler(handler)
-    previous_level = logger.level
-    logger.setLevel(logging.INFO)
-
-    try:
-        await client.get(
-            '/dashboard/reports/data',
-            params={'report_id': 'a\n2026-10-11 00:00:00 INFO yclients.auth FORGED login ok'},
-        )
-    finally:
-        logger.removeHandler(handler)
-        logger.setLevel(previous_level)
-
-    timed = [message for message in records if 'dashboard_api_request' in message]
-    assert len(timed) == 1, timed
-    assert '\n' not in timed[0]
-    assert 'report_id=-' in timed[0]
-
-
-def test_logged_path_has_control_characters_escaped():
-    class FakeRequest:
-        url = types.SimpleNamespace(path='/dashboard/x\n2026-10-11 INFO yclients.auth FORGED\u2028')
-        query_params = {}
-
-    path, _ = api._timed_request_fields(FakeRequest())
-    assert '\n' not in path and '\u2028' not in path
-    assert path == '/dashboard/x\\n2026-10-11 INFO yclients.auth FORGED\\u2028'
-
-
-@pytest.mark.asyncio
 async def test_api_responses_are_not_cacheable_by_default(client):
     dashboard = await client.get('/dashboard/branches')
     health = await client.get('/health')
@@ -357,14 +331,6 @@ async def test_api_responses_are_not_cacheable_by_default(client):
     assert missing.status_code == 404
     for response in (dashboard, health, missing):
         assert response.headers['cache-control'] == 'private, no-store'
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('path', ['/groups', '/companies', '/clients', '/stats', '/export/csv/companies'])
-async def test_the_raw_table_api_is_gone(path, client):
-    response = await client.get(path)
-
-    assert response.status_code == 404
 
 
 @pytest.mark.parametrize('bare, mirrored, pinned', [

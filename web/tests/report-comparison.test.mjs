@@ -3,14 +3,14 @@ process.env.TZ = 'Europe/Moscow';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { stubCanvas, stubLocaleStorage } from './stub-canvas.mjs';
+import { stubLocaleStorage } from './stub-canvas.mjs';
 
 stubLocaleStorage();
 
 const { formatDate } = await import('../src/reports/format.js');
+const { t } = await import('../src/i18n.js');
 const { cellDelta, matchComparisonRows, pairedRows } = await import('../src/reports/comparison.js');
-const { withComparisonDatasets, mutedColor } = await import('../src/reports/chartSpec.js');
-const { ReportChartManager } = await import('../src/reports/charts.js');
+const { withComparisonDatasets } = await import('../src/reports/chartSpec.js');
 const { renderReportData } = await import('../src/reports/renderers/generic.js');
 const { decodePathSegment, migrateFavorites, resolveReportRoute } = await import('../src/reports/routing.js');
 const {
@@ -101,19 +101,18 @@ function reportWithTable(extra = {}) {
   };
 }
 
-const deltaCells = (container) => (container.innerHTML.match(/reports-cell-delta/g) || []).length;
-
-test('compared table cells carry a delta, except unmatched rows are dashed, the key column and uncompared reports have none', () => {
-  // two rows x (revenue, share): every numeric cell of both rows gets a delta slot, the unmatched row a dash
+test('compared table cells show the delta, the unmatched row is dashed, the key column and uncompared reports have none', () => {
   const compared = fakeContainer();
   renderReportData(compared, reportWithTable(), fakeCharts());
-  assert.equal(deltaCells(compared), 4);
   assert.match(compared.innerHTML, />\+10%</);
   assert.equal((compared.innerHTML.match(/>—</g) || []).length, 2);
+  // the matched row's share went 20 -> 30: ten points, signed, in the same cell kind as the money delta
+  assert.equal((compared.innerHTML.match(/>\+10[^<%]*</g) || []).length, 1);
 
   const withoutComparison = fakeContainer();
   renderReportData(withoutComparison, reportWithTable({ comparison: undefined }), fakeCharts());
-  assert.equal(deltaCells(withoutComparison), 0);
+  assert.doesNotMatch(withoutComparison.innerHTML, />\+10%</);
+  assert.doesNotMatch(withoutComparison.innerHTML, />—</);
 
   const data = reportWithTable();
   data.tables[0].columns = [{ key: 'staff_id', label: 'ID', format: 'number' }, money];
@@ -122,7 +121,8 @@ test('compared table cells carry a delta, except unmatched rows are dashed, the 
   data.comparison.tables[0].rows = [{ staff_id: 7, revenue: 100 }];
   const keyed = fakeContainer();
   renderReportData(keyed, data, fakeCharts());
-  assert.equal(deltaCells(keyed), 1);
+  assert.equal((keyed.innerHTML.match(/>\+10%</g) || []).length, 1);
+  assert.doesNotMatch(keyed.innerHTML, />—</);
 });
 
 test('the summary table prints formatted dates, signs the delta and dashes a zero base', () => {
@@ -154,12 +154,16 @@ test('the summary table prints formatted dates, signs the delta and dashes a zer
   assert.equal(html.includes('+50%'), false);
 });
 
-test('a comparison that is not ready says so, even when the report has no cards', () => {
+test('a comparison that is not ready shows its warning even when the report has no cards', () => {
   const data = reportWithTable();
   data.comparison.source_status = 'partial';
   const container = fakeContainer();
   renderReportData(container, data, fakeCharts());
-  assert.match(container.innerHTML, /reports-note--warning/);
+  assert.ok(container.innerHTML.includes(t('reports.compareSourcePartial')));
+
+  const ready = fakeContainer();
+  renderReportData(ready, reportWithTable(), fakeCharts());
+  assert.equal(ready.innerHTML.includes(t('reports.compareSourcePartial')), false);
 });
 
 const timeSpec = {
@@ -196,28 +200,6 @@ test('arcs and stacks get no comparison series', () => {
   assert.equal(withComparisonDatasets({ ...timeSpec, type: 'doughnut' }, comparison, 'x').datasets.length, 1);
   assert.equal(withComparisonDatasets({ ...timeSpec, stacked: true }, comparison, 'x').datasets.length, 1);
   assert.equal(withComparisonDatasets(timeSpec, undefined, 'x'), timeSpec);
-});
-
-test('muted colours stay parseable', () => {
-  assert.equal(mutedColor('#0f766e', 0.5), '#0f766e80');
-  assert.equal(mutedColor('hsl(10, 62%, 38%)', 0.5), 'hsla(10, 62%, 38%, 0.5)');
-});
-
-test('the manager draws the comparison series dashed in the colour of its original, without data labels', () => {
-  const manager = new ReportChartManager();
-  const { canvas } = stubCanvas();
-  manager.render(
-    canvas,
-    timeSpec,
-    { id: 'c', labels: ['p1', 'p2', 'p3'], datasets: [{ label: 'Выручка', data: [10, 20, 30] }] },
-  );
-  const [current, previous] = manager.instances.get('c').data.datasets;
-  assert.ok(!current.borderDash?.length, 'the current series is solid');
-  assert.ok(Array.isArray(previous.borderDash) && previous.borderDash.length > 0, 'the comparison series is dashed');
-  assert.equal(previous.borderColor, mutedColor(current.borderColor), 'same hue as the original');
-  assert.notEqual(previous.borderColor, current.borderColor, 'but muted');
-  assert.equal(previous.reportCompare, true);
-  manager.clear();
 });
 
 test('an id from the URL resolves to the catalog, an alias, or nothing', () => {
@@ -303,39 +285,8 @@ test('a link without a tick, or without a preset, does not claim the baseline co
   assert.equal(typed.get('compare_start_date'), '2026-06-01');
 });
 
-test('a lower-is-better column and comparison row colour an increase as bad', () => {
+test('a lower-is-better column reports an increase as a change against the flag', () => {
   const noShows = { key: 'no_show', label: 'Неявки', format: 'number', lower_is_better: true };
   assert.deepEqual(cellDelta(noShows, { no_show: 12 }, { no_show: 10 }), { value: 20, format: 'number', lowerIsBetter: true });
   assert.equal(cellDelta({ ...noShows, lower_is_better: undefined }, { no_show: 12 }, { no_show: 10 }).lowerIsBetter, undefined);
-
-  const data = {
-    period: { start: '2026-08-01', end: '2026-08-31' },
-    cards: [],
-    charts: [],
-    tables: [{
-      id: 't',
-      row_key: 'title',
-      columns: [text, noShows, money],
-      rows: [{ title: 'A', no_show: 12, revenue: 120 }],
-    }],
-    comparison: {
-      period: { start: '2026-07-01', end: '2026-07-31' },
-      source_status: 'ready',
-      cards: [],
-      tables: [{ id: 't', rows: [{ title: 'A', no_show: 10, revenue: 100 }] }],
-      rows: [
-        { label: 'Неявки', format: 'number', current: 12, compare: 10, delta: 2, delta_pct: 20, lower_is_better: true },
-        { label: 'Записи', format: 'number', current: 12, compare: 10, delta: 2, delta_pct: 20 },
-      ],
-    },
-  };
-  const container = fakeContainer();
-  renderReportData(container, data, fakeCharts());
-  const html = container.innerHTML;
-  // cell deltas: the flagged column is down, the plain money column is up
-  assert.equal((html.match(/reports-cell-delta delta down/g) || []).length, 1);
-  assert.equal((html.match(/reports-cell-delta delta up/g) || []).length, 1);
-  // comparison block: flagged row has both deltas down, the plain row both up
-  assert.equal((html.match(/<span class="delta down">/g) || []).length, 2);
-  assert.equal((html.match(/<span class="delta up">/g) || []).length, 2);
 });

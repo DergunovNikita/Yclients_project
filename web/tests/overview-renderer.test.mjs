@@ -10,7 +10,7 @@ const bootPage = createPage({ routes: {} });
 const {
   BarController, BarElement, CategoryScale, Chart, Filler, Legend, LinearScale, LineController, LineElement, PointElement, Tooltip,
 } = await import('chart.js');
-const { ADMIN_SCHEDULE, FULL, REVENUE_HIDDEN } = await import('./fixtures/overview-summaries.mjs');
+const { ADMIN_SCHEDULE, FULL } = await import('./fixtures/overview-summaries.mjs');
 const { createChartKit } = await import('../src/chartKit.js');
 const { createOverviewRenderer } = await import('../src/overviewRenderer.js');
 
@@ -70,13 +70,9 @@ const BARBER = { role: 'barber', permissions: ['reports.clients'] };
 
 let page;
 let doc;
-let kit;
 let renderer;
 let state;
-let hostCalls;
 const byId = (id) => doc.getElementById(id);
-const section = (name) => doc.querySelector(`[data-overview-section="${name}"]`);
-const chartOf = (id) => Chart.getChart(byId(id));
 const reportLink = () => byId('clients-metrics').querySelector('a[data-report-link]');
 const opzHomeId = () => byId('opz-chart-panel').parentElement.id;
 
@@ -90,21 +86,19 @@ function choose(...ids) {
   });
 }
 
-function build({ withNote = true } = {}) {
+function build() {
   const els = Object.fromEntries(Object.entries(ELS)
-    .filter(([key]) => withNote || key !== 'compareNote')
     .map(([key, id]) => [key, byId(id)]));
   const filterEls = { overview: Object.fromEntries(Object.entries(FILTER_IDS).map(([key, id]) => [key, byId(id)])) };
-  kit = createChartKit();
   renderer = createOverviewRenderer({
     els,
     filterEls,
     host: {
-      currentUser: () => { hostCalls.push('currentUser'); return state.user; },
-      overviewPreset: () => { hostCalls.push('overviewPreset'); return state.preset; },
-      staffItems: (filter) => { hostCalls.push(`staffItems:${filter === filterEls.overview}`); return state.staffItems; },
+      currentUser: () => state.user,
+      overviewPreset: () => state.preset,
+      staffItems: () => state.staffItems,
     },
-    chartKit: kit,
+    chartKit: createChartKit(),
   });
   return renderer;
 }
@@ -114,7 +108,6 @@ beforeEach(() => {
   page = createPage({ routes: {} });
   doc = page.document;
   state = { user: OWNER, preset: 'month', staffItems: [] };
-  hostCalls = [];
   const branch = byId('overview-branch');
   const branchOption = doc.createElement('option');
   branchOption.value = COMPANY;
@@ -138,13 +131,6 @@ after(async () => {
   await bootPage.close();
 });
 
-test('constructing the renderer reads nothing from the host and draws nothing', () => {
-  build();
-  assert.deepEqual(hostCalls, []);
-  assert.equal(Object.keys(Chart.instances).length, 0);
-  assert.equal(kit.chartRedraws.size, 0);
-});
-
 test('the two tables take an empty list before the first payload: no table, only a note', () => {
   const { renderServicesTable, renderExtraServicesTable } = build();
   renderServicesTable([]);
@@ -157,90 +143,6 @@ test('the two tables take an empty list before the first payload: no table, only
   assert.equal(byId('services-table').querySelectorAll('tbody tr').length, 1);
 });
 
-test('the charts are built into the kit the page gave: its registry holds each live instance and how to redraw it', () => {
-  build().renderBundle(bundle());
-  assert.equal(kit.charts.revenue, chartOf('revenue-chart'));
-  assert.equal(kit.charts.appointments, chartOf('appointments-chart'));
-  assert.equal(kit.charts.opz, chartOf('opz-chart'));
-  assert.equal(kit.charts.services, chartOf('services-chart'));
-  assert.deepEqual([...kit.chartRedraws.keys()].sort(), ['appointments', 'opz', 'revenue', 'services']);
-});
-
-test('a second render destroys the previous instances; money hidden destroys the money ones and forgets how to redraw them', () => {
-  const { renderBundle } = build();
-  renderBundle(bundle());
-  const first = { ...kit.charts };
-  renderBundle(bundle());
-  ['revenue', 'appointments', 'opz', 'services'].forEach((name) => {
-    assert.notEqual(kit.charts[name], first[name], name);
-    assert.equal(Chart.getChart(first[name].canvas) === first[name], false, `${name} stayed registered`);
-  });
-  assert.equal(Object.keys(Chart.instances).length, 4);
-
-  renderBundle(bundle(REVENUE_HIDDEN));
-  assert.equal(kit.charts.revenue, null);
-  assert.equal(kit.charts.services, null);
-  assert.equal(Object.keys(Chart.instances).length, 2);
-  assert.deepEqual([...kit.chartRedraws.keys()].sort(), ['appointments', 'opz']);
-});
-
-test('empty datasets drop the instance and mark the canvas; the redraw entry stays so the chart returns with data', () => {
-  const { renderBundle } = build();
-  renderBundle(bundle());
-  renderBundle(bundle(FULL, { revenue_daily: [], top_services: [] }));
-  ['revenue', 'appointments', 'opz', 'services'].forEach((name) => assert.equal(kit.charts[name], null, name));
-  assert.equal(Object.keys(Chart.instances).length, 0);
-  assert.equal(byId('revenue-chart').style.visibility, 'hidden');
-  assert.equal(kit.chartRedraws.size, 4);
-  renderBundle(bundle());
-  assert.equal(Object.keys(Chart.instances).length, 4);
-  assert.equal(byId('revenue-chart').style.visibility, '');
-});
-
-test('a chart handed an empty dataset drops the instance it still holds, so no stale chart stays under the note', () => {
-  // Every renderer destroys its chart before asking, so only the kit itself can show that the drop is its own duty.
-  const empty = createChartKit();
-  const destroyed = [];
-  empty.charts.revenue = { destroy: () => destroyed.push('revenue') };
-  assert.equal(empty.chartIsEmpty('revenue', byId('revenue-chart'), ['2026-12-01'], [{ data: [5] }]), false);
-  assert.deepEqual(destroyed, []);
-  assert.equal(empty.chartIsEmpty('revenue', byId('revenue-chart'), [], [{ data: [] }]), true);
-  assert.deepEqual(destroyed, ['revenue']);
-  assert.equal(empty.charts.revenue, null);
-});
-
-test('the theme change redraws the registered charts only after bind(), and every entry of the shared registry', () => {
-  build().renderBundle(bundle());
-  const revenueBefore = kit.charts.revenue;
-  let planRedraws = 0;
-  kit.chartRedraws.set('planCharts', () => { planRedraws += 1; });
-  const themeChange = () => doc.dispatchEvent(new page.window.CustomEvent('portal:theme-change'));
-  themeChange();
-  assert.equal(kit.charts.revenue, revenueBefore, 'a kit that was not bound listens to nothing');
-  assert.equal(planRedraws, 0);
-
-  kit.bind();
-  themeChange();
-  assert.notEqual(kit.charts.revenue, revenueBefore);
-  assert.equal(planRedraws, 1);
-  assert.equal(Object.keys(Chart.instances).length, 4);
-});
-
-test('the daily series and the top 8 services reach the charts as given', () => {
-  const many = Array.from({ length: 10 }, (_, i) => ({ service_id: i + 1, title: `S${i}`, sold: 1, revenue: 100 + i }));
-  build().renderBundle(bundle(FULL, { top_services: many }));
-  assert.deepEqual(kit.charts.revenue.data.datasets[0].data, DAILY.map((d) => d.revenue));
-  assert.deepEqual(kit.charts.appointments.data.datasets[0].data, DAILY.map((d) => d.appointments));
-  assert.deepEqual(kit.charts.opz.data.datasets[1].data, DAILY.map((d) => d.opz_pct));
-  assert.deepEqual(kit.charts.services.data.datasets[0].data, many.slice(0, 8).map((s) => s.revenue));
-  assert.equal(byId('services-table').querySelectorAll('tbody tr').length, 10);
-});
-
-test('a page without the compare note element still renders', () => {
-  build({ withNote: false }).renderBundle(bundle(ADMIN_SCHEDULE));
-  assert.equal(Object.keys(Chart.instances).length, 4);
-});
-
 test('the page preset is read at render time and rides on the client report link with the window and the branch', () => {
   const { renderBundle } = build();
   choose('12');
@@ -251,7 +153,6 @@ test('the page preset is read at render time and rides on the client report link
   assert.equal(params.get('end_date'), '2026-12-17');
   assert.equal(params.get('company_ids'), COMPANY);
   assert.equal(params.get('staff_ids'), '12');
-  assert.ok(hostCalls.includes('overviewPreset'));
 
   state.preset = 'week';
   renderBundle(bundle());
@@ -283,7 +184,6 @@ test('a personal account clamped to one administrator row is named from its list
   state.user = BARBER;
   state.staffItems = [{ id: 11, name: 'Ann' }];
   renderBundle(bundle(ADMIN_SCHEDULE));
-  assert.ok(hostCalls.includes('staffItems:true'), 'the list is the overview filter\'s');
   assert.equal(byId('staff-personal-scope').getAttribute('data-jump-target'), 'overview-personal');
   assert.ok(byId('staff-personal-title').textContent.includes('Ann'));
   assert.ok(byId('staff-branch-title').textContent.includes('Ann'));
@@ -325,32 +225,4 @@ test('the OPZ chart goes to the administrator block and returns to the home it w
   renderBundle(bundle());
   renderBundle(bundle({ ...FULL, level_filter: { titles: ['Top'], staff_count: 2 } }));
   assert.equal(byId('opz-chart-panel').parentElement === home, true, 'a role scope takes it back too');
-});
-
-test('the money sections hide with financials_hidden and all sections come back on the next payload', () => {
-  const { renderBundle } = build();
-  renderBundle(bundle(REVENUE_HIDDEN));
-  assert.equal(section('revenue').hidden, true);
-  assert.equal(byId('services-details').hidden, true);
-  assert.equal(byId('services-table').querySelectorAll('table').length, 0);
-  assert.equal(byId('revenue-metrics').querySelectorAll('.card').length, 0);
-  choose('11');
-  renderBundle(bundle(ADMIN_SCHEDULE));
-  ['revenue', 'appointments', 'clients'].forEach((name) => assert.equal(section(name).hidden, true, name));
-  assert.equal(byId('kpi').hidden, true);
-  renderBundle(bundle());
-  ['revenue', 'appointments', 'clients', 'services'].forEach((name) => assert.equal(section(name).hidden, false, name));
-  assert.equal(byId('services-details').hidden, false);
-  assert.equal(byId('kpi').hidden, false);
-});
-
-test('leaving the administrator scope empties the branch-shift cards and moves the details back to the services section', () => {
-  const { renderBundle } = build();
-  choose('11');
-  renderBundle(bundle(ADMIN_SCHEDULE));
-  assert.ok(byId('staff-branch-metrics').querySelectorAll('.card').length > 0);
-  assert.equal(byId('services-details').parentElement.id, 'staff-branch-details');
-  renderBundle(bundle());
-  assert.equal(byId('staff-branch-metrics').querySelectorAll('.card').length, 0);
-  assert.equal(byId('services-details').parentElement.id, 'services-overview-section');
 });

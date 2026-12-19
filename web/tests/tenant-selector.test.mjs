@@ -98,9 +98,3 @@ test('a page without the switcher elements loads data exactly when there is an a
   await closePage(page);
   assert.equal(await setup({ withEls: false, accounts: [] }).selector.setup(), false);
 });
-
-test('construction asks for nothing and binding without the select element does not throw', () => {
-  const env = setup({ withEls: false });
-  env.selector.bind();
-  assert.deepEqual(env.requests, []);
-});

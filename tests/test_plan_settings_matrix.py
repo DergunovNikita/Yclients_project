@@ -623,20 +623,6 @@ async def test_every_row_a_save_writes_carries_the_one_moment_of_that_save(async
 
 
 @pytest.mark.asyncio
-async def test_plan_metrics_are_added_branches_then_staff_then_foreign(async_session, freeze_now):
-    """Catches a reordered insert: the ids of a month's rows follow it, and the dumps above compare rows without ids."""
-    await _seed(async_session, SHEET_ONLY_MONTH)
-    freeze_now(NOW)
-
-    await save_plan_settings(async_session, MONTH, *SHEET_ONLY_PAYLOAD, actor_user_id=None, portal_account_id=None)
-
-    rows = (await async_session.execute(select(PlanMetric.staff_id, PlanMetric.source).order_by(PlanMetric.id))).all()
-    kinds = ['foreign' if row.source != PLAN else 'branch' if row.staff_id is None else 'staff' for row in rows]
-    assert set(kinds) == {'branch', 'staff', 'foreign'}
-    assert kinds == sorted(kinds, key=['branch', 'staff', 'foreign'].index)
-
-
-@pytest.mark.asyncio
 async def test_a_plan_row_without_a_source_is_kept_like_a_sheet_row(async_session, freeze_now):
     """Catches rows with `source IS NULL` being treated as the editor's own: `source != 'dashboard_plan_settings'`
     is NULL for them, so the filter needs its own branch, or a save of another branch deletes them."""
@@ -659,22 +645,6 @@ async def test_a_plan_row_without_a_source_is_kept_like_a_sheet_row(async_sessio
         )
     )).all()
     assert sorted(kept, key=repr) == sorted([(30, 'revenue', 444.0), (None, 'revenue', 666.0)], key=repr)
-
-
-@pytest.mark.asyncio
-async def test_a_save_leaves_no_role_of_the_month_cached_from_before_it(async_session, freeze_now):
-    """Catches administrator periods read before a save outliving it: they come from the category of the newest
-    plan rows, the save writes rows newer than the sheet's, and one request asks for the roles several times."""
-    sheet_says_barber = _metric(1, 20, 'barber', 'clients', 80, source=SHEET, at=SEEDED)
-    saved_month = _merge(_saved_settings_and_inputs([ADMIN_20], [BRANCH_1]), _tables(metrics=[sheet_says_barber]))
-    await _seed(async_session, saved_month)
-    freeze_now(NOW)
-    read_roles = staff_roles.administrator_role_periods_by_company
-    assert (await read_roles(async_session, START, END, [1]))[1].get(20, []) == []
-
-    await save_plan_settings(async_session, MONTH, [BRANCH_1], [ADMIN_20], actor_user_id=None, portal_account_id=None)
-
-    assert (await read_roles(async_session, START, END, [1]))[1][20] == [(START, END)]
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,6 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 
-import dashboard_filters
 import dashboard_reports
 import dashboard_service
 from dashboard_service import fetch_plan_fact
@@ -26,10 +25,10 @@ from models import (
 @pytest.mark.asyncio
 async def test_factual_cutoff_is_shared_by_overview_plan_fact_daily_and_years(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -238,25 +237,13 @@ async def test_dashboard_bundle_cuts_every_metric_block_at_one_moment(async_sess
     assert {row['title']: row['revenue'] for row in data['extra_services']} == {'Haircut': 100.0}
 
 
-def test_factual_now_follows_the_clock_it_is_called_with(freeze_now):
-    """The dashboard's 'now' reads `clock.utcnow` at call time, so a test freezes it once for every module.
-
-    Bound by name at import, the clock would ignore the freeze and tests would quietly run on the real date.
-    """
-    freeze_now(datetime(2026, 3, 1, 9, 0))
-    assert dashboard_filters.factual_now() == datetime(2026, 3, 1, 9, 0)
-
-    freeze_now(lambda: datetime(2026, 3, 2, 10, 30))
-    assert dashboard_filters.factual_now() == datetime(2026, 3, 2, 10, 30)
-
-
 @pytest.mark.asyncio
 async def test_goods_report_uses_shared_factual_cutoff_for_units_and_revenue(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -336,10 +323,10 @@ async def test_goods_report_uses_shared_factual_cutoff_for_units_and_revenue(
 @pytest.mark.asyncio
 async def test_ready_report_slices_share_one_factual_cutoff(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -465,10 +452,10 @@ async def test_ready_report_slices_share_one_factual_cutoff(
 @pytest.mark.asyncio
 async def test_future_ended_client_reports_measure_recency_at_factual_cutoff(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     factual_at = datetime(2026, 8, 1, 12)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: factual_at)
+    freeze_now(factual_at)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),

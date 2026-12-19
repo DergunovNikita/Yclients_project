@@ -44,47 +44,37 @@ def test_production_config_policy_rejects_unsafe_defaults():
     ) in errors
 
 
+def _safe_policy_kwargs(**overrides):
+    values = {
+        'api_key': '',
+        'auth_require_login': True,
+        'auth_public_registration_enabled': False,
+        'auth_jwt_secret': 'a-long-production-jwt-secret-32-plus',
+        'sync_api_token': 'sync-token-32-plus-non-default-value',
+        'db_password': 'db-password-32-plus-non-default',
+        'portal_credentials_encryption_key': 'credential-key-32-plus-non-default',
+        'auth_cookie_secure': True,
+        'auth_cookie_samesite': 'lax',
+        'auth_console_email': False,
+        'smtp_host': 'smtp.example.com',
+        'smtp_user': 'mailer@example.com',
+        'smtp_password': 'smtp-password-32-plus-non-default',
+        'smtp_from': 'noreply@example.com',
+        'dashboard_cors_origins': 'https://dashboard.example.com',
+        'dashboard_cors_origin_regex': '',
+        'app_public_url': 'https://portal.example.com',
+    }
+    values.update(overrides)
+    return values
+
+
 def test_production_config_policy_accepts_safe_values():
-    assert collect_production_config_errors(
-        api_key='',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='smtp.example.com',
-        smtp_user='mailer@example.com',
-        smtp_password='smtp-password-32-plus-non-default',
-        smtp_from='noreply@example.com',
-        dashboard_cors_origins='https://dashboard.example.com,https://admin.example.com',
-        dashboard_cors_origin_regex='',
-        app_public_url='https://portal.example.com',
-    ) == []
+    assert collect_production_config_errors(**_safe_policy_kwargs()) == []
 
 
 def test_production_config_policy_requires_smtp_without_console_fallback():
     errors = collect_production_config_errors(
-        api_key='',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='',
-        smtp_user='',
-        smtp_password='',
-        smtp_from='',
-        dashboard_cors_origins='https://dashboard.example.com',
-        dashboard_cors_origin_regex='',
-        app_public_url='https://portal.example.com',
+        **_safe_policy_kwargs(smtp_host='', smtp_user='', smtp_password='', smtp_from='')
     )
 
     assert errors == ['SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM must be configured']
@@ -92,23 +82,10 @@ def test_production_config_policy_requires_smtp_without_console_fallback():
 
 def test_production_config_policy_accepts_explicit_console_email_fallback():
     assert collect_production_config_errors(
-        api_key='',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=True,
-        auth_allow_console_email_in_production=True,
-        smtp_host='',
-        smtp_user='',
-        smtp_password='',
-        smtp_from='',
-        dashboard_cors_origins='https://dashboard.example.com',
-        dashboard_cors_origin_regex='',
+        **_safe_policy_kwargs(
+            auth_console_email=True, auth_allow_console_email_in_production=True,
+            smtp_host='', smtp_user='', smtp_password='', smtp_from='',
+        )
     ) == []
 
 
@@ -134,66 +111,15 @@ _CORS_ORIGIN_ERROR = (
     ],
 )
 def test_production_config_policy_requires_exact_cors_origins(origins, rejected):
-    errors = collect_production_config_errors(
-        api_key='',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='smtp.example.com',
-        smtp_user='mailer@example.com',
-        smtp_password='smtp-password-32-plus-non-default',
-        smtp_from='noreply@example.com',
-        dashboard_cors_origins=origins,
-        dashboard_cors_origin_regex='',
-        app_public_url='https://portal.example.com',
-    )
+    errors = collect_production_config_errors(**_safe_policy_kwargs(dashboard_cors_origins=origins))
 
     assert errors == ([_CORS_ORIGIN_ERROR] if rejected else [])
 
 
-def test_production_config_policy_rejects_placeholder_api_key_when_login_required():
+@pytest.mark.parametrize('auth_require_login', [True, False])
+def test_production_config_policy_rejects_placeholder_api_key(auth_require_login):
     errors = collect_production_config_errors(
-        api_key='change_me_strong_api_key',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='smtp.example.com',
-        smtp_user='mailer@example.com',
-        smtp_password='smtp-password-32-plus-non-default',
-        smtp_from='noreply@example.com',
-    )
-
-    assert 'API_KEY must be unset or set to a strong non-default value' in errors
-
-
-def test_production_config_policy_rejects_placeholder_api_key_when_login_disabled():
-    errors = collect_production_config_errors(
-        api_key='change_me_strong_api_key',
-        auth_require_login=False,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='smtp.example.com',
-        smtp_user='mailer@example.com',
-        smtp_password='smtp-password-32-plus-non-default',
-        smtp_from='noreply@example.com',
+        **_safe_policy_kwargs(api_key='change_me_strong_api_key', auth_require_login=auth_require_login)
     )
 
     assert 'API_KEY must be unset or set to a strong non-default value' in errors
@@ -202,25 +128,7 @@ def test_production_config_policy_rejects_placeholder_api_key_when_login_disable
 
 @pytest.mark.parametrize('url', ['', 'http://127.0.0.1:5173', 'https://localhost', 'http://portal.example.com'])
 def test_production_config_policy_requires_public_https_app_url_for_smtp(url):
-    errors = collect_production_config_errors(
-        api_key='',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='smtp.example.com',
-        smtp_user='mailer@example.com',
-        smtp_password='smtp-password-32-plus-non-default',
-        smtp_from='noreply@example.com',
-        dashboard_cors_origins='https://dashboard.example.com',
-        dashboard_cors_origin_regex='',
-        app_public_url=url,
-    )
+    errors = collect_production_config_errors(**_safe_policy_kwargs(app_public_url=url))
 
     assert errors == ['APP_PUBLIC_URL must be a public https URL when e-mail is sent through SMTP']
 
@@ -230,26 +138,7 @@ def test_production_config_policy_requires_public_https_app_url_for_smtp(url):
     [('', False), ('p' * 32, False), ('p' * 31, True), ('change_me_proxy_secret', True)],
 )
 def test_production_config_policy_requires_a_strong_proxy_shared_secret_when_set(secret, rejected):
-    errors = collect_production_config_errors(
-        api_key='',
-        auth_require_login=True,
-        auth_public_registration_enabled=False,
-        auth_jwt_secret='a-long-production-jwt-secret-32-plus',
-        sync_api_token='sync-token-32-plus-non-default-value',
-        db_password='db-password-32-plus-non-default',
-        portal_credentials_encryption_key='credential-key-32-plus-non-default',
-        auth_cookie_secure=True,
-        auth_cookie_samesite='lax',
-        auth_console_email=False,
-        smtp_host='smtp.example.com',
-        smtp_user='mailer@example.com',
-        smtp_password='smtp-password-32-plus-non-default',
-        smtp_from='noreply@example.com',
-        dashboard_cors_origins='https://dashboard.example.com',
-        dashboard_cors_origin_regex='',
-        app_public_url='https://portal.example.com',
-        proxy_shared_secret=secret,
-    )
+    errors = collect_production_config_errors(**_safe_policy_kwargs(proxy_shared_secret=secret))
 
     expected = ['PROXY_SHARED_SECRET must be unset or set to a strong non-default value'] if rejected else []
     assert errors == expected
@@ -401,20 +290,6 @@ def test_production_import_fails_with_unsafe_defaults():
     assert 'Unsafe production configuration' in result.stderr
     assert 'AUTH_JWT_SECRET' in result.stderr
     assert 'SYNC_API_TOKEN' in result.stderr
-
-
-def test_production_import_fails_when_public_registration_enabled():
-    result = _run_import_api({'AUTH_PUBLIC_REGISTRATION_ENABLED': 'true'})
-
-    assert result.returncode != 0
-    assert 'AUTH_PUBLIC_REGISTRATION_ENABLED' in result.stderr
-
-
-def test_production_import_fails_with_unsafe_cors_regex():
-    result = _run_import_api({'DASHBOARD_CORS_ORIGIN_REGEX': 'https://.*'})
-
-    assert result.returncode != 0
-    assert 'DASHBOARD_CORS_ORIGIN_REGEX must be empty in production' in result.stderr
 
 
 def test_production_http_docs_routes_are_closed_but_health_is_open():

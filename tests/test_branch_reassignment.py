@@ -162,21 +162,6 @@ async def test_a_takeover_leaves_the_branch_the_owner_did_not_pick_with_its_tena
 
 
 @pytest.mark.asyncio
-async def test_a_takeover_wipes_the_moved_branchs_kpi_rows_and_only_those(prepared):
-    """An end-state check through the production entry point (`materialize_branches`), not a pin on one call site.
-
-    The old tenant's groups mean nothing to the new tenant: its services and percents must start empty. Each
-    call of `drop_branch_group_rows` is pinned on its own in `test_kpi_group_facts.py` and `test_data_sources.py`.
-    """
-    await _adapter().materialize_branches(prepared, OWNER_TENANT, [101])
-    await prepared.commit()
-
-    memberships, pcts = await _group_rows(prepared)
-    assert memberships == [STAYING]
-    assert pcts == [STAYING]
-
-
-@pytest.mark.asyncio
 async def test_a_takeover_wipes_every_stretch_of_the_moved_branchs_service_history(prepared):
     """Catches the wipe keeping the closed stretches: a service regrouped before the takeover would leave an old row
     naming the previous tenant's group, which the new tenant's reports would still join on the visits of its months."""

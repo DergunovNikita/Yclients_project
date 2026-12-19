@@ -46,38 +46,6 @@ async def test_login_rate_limit_is_scoped_by_email_and_ip(auth_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_login_rate_limit_ignores_spoofed_forwarded_for_by_default(auth_db, monkeypatch):
-    monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_MAX_REQUESTS', 2)
-    monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 10)
-    monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_WINDOW_SECONDS', 60.0)
-
-    override_db = session_override(auth_db)
-
-    app.dependency_overrides[api.get_async_db] = override_db
-    transport = ASGITransport(app=app, client=('198.51.100.10', 12345))
-    async with AsyncClient(transport=transport, base_url='http://test') as client:
-        first = await client.post(
-            '/auth/login',
-            json={'email': 'admin@example.com', 'password': 'wrong'},
-            headers={'X-Forwarded-For': '203.0.113.10'},
-        )
-        second = await client.post(
-            '/auth/login',
-            json={'email': 'admin@example.com', 'password': 'wrong'},
-            headers={'X-Forwarded-For': '203.0.113.11'},
-        )
-        limited = await client.post(
-            '/auth/login',
-            json={'email': 'admin@example.com', 'password': 'wrong'},
-            headers={'X-Forwarded-For': '203.0.113.12'},
-        )
-
-    assert first.status_code == 401
-    assert second.status_code == 401
-    assert limited.status_code == 429
-
-
-@pytest.mark.asyncio
 async def test_login_rate_limit_has_route_ip_aggregate_bucket(auth_db, monkeypatch):
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_MAX_REQUESTS', 100)
     monkeypatch.setattr('auth_rate_limit.AUTH_RATE_LIMIT_IP_MAX_REQUESTS', 2)

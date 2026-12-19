@@ -3,6 +3,7 @@
 import json
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
@@ -71,17 +72,10 @@ async def test_platform_admin_lists_portal_accounts(auth_db, monkeypatch, client
         '/auth/portal-accounts',
         headers={'Authorization': f'Bearer {token}'},
     )
-    alias = await client.get('/auth/admin/portal-accounts', headers={'Authorization': f'Bearer {token}'})
 
-    assert alias.status_code == 404
     assert response.status_code == 200
-    assert response.json()['data'] == [
-        {
-            'id': 1,
-            'label': 'Default tenant',
-            'created_at': response.json()['data'][0]['created_at'],
-            'branch_count': 2,
-        }
+    assert [(row['id'], row['label'], row['branch_count']) for row in response.json()['data']] == [
+        (1, 'Default tenant', 2)
     ]
 
 
@@ -558,64 +552,6 @@ async def test_onboarding_credentials_rejects_branch_owned_by_other_tenant(auth_
 
 
 @pytest.mark.asyncio
-async def test_onboarding_claims_branch_from_admin_only_tenant(auth_db, monkeypatch, client):
-    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
-    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
-    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
-    auth_db.add(PortalAccount(id=2, label='Old platform tenant', created_at=utcnow()))
-    auth_db.add(PortalBranch(portal_account_id=2, company_id=3))
-    auth_db.add(PortalUser(
-        id=61,
-        portal_account_id=2,
-        email='old-platform@example.com',
-        password_hash=hash_password('Platform12345!'),
-        full_name='Old Platform Admin',
-        role='platform_admin',
-        is_active=True,
-        email_verified_at=utcnow(),
-        created_at=utcnow(),
-    ))
-    await auth_db.commit()
-    token = await issue_access_token(auth_db, 1, 'owner')
-
-    class FakeYClientsAPI:
-        def __init__(self, partner_token, login, password):
-            pass
-
-        def authenticate(self):
-            return True
-
-        def get_groups(self):
-            return [{'id': 1, 'title': 'G1', 'companies': [{'id': 3, 'title': 'Branch 3'}]}]
-
-    monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
-
-    credentials = await client.post(
-        '/onboarding/credentials',
-        headers={'Authorization': f'Bearer {token}'},
-        json={'partner_token': 'partner', 'login': 'login', 'password': 'password'},
-    )
-    assert credentials.status_code == 200
-    credential_id = credentials.json()['data']['credential_id']
-
-    branches = await client.post(
-        '/onboarding/branches',
-        headers={'Authorization': f'Bearer {token}'},
-        json={'credential_id': credential_id, 'company_ids': [3]},
-    )
-
-    assert branches.status_code == 200
-    branch = (
-        await auth_db.execute(select(PortalBranch).where(PortalBranch.company_id == 3))
-    ).scalar_one()
-    assert branch.portal_account_id == 1
-    link = (
-        await auth_db.execute(select(YClientsCredentialCompany).where(YClientsCredentialCompany.company_id == 3))
-    ).scalar_one()
-    assert link.credential_id == credential_id
-
-
-@pytest.mark.asyncio
 async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_credential(auth_db, monkeypatch, client):
     """Owner takes over branches from an admin-only tenant even if a platform
     admin previously uploaded YClients credentials for them: the stale
@@ -837,48 +773,52 @@ async def test_create_credential_does_not_save_one_when_the_group_listing_fails(
     assert await auth_db.scalar(select(func.count()).select_from(YClientsCredential)) == 0
 
 
-@pytest.mark.asyncio
-async def test_owner_manages_yclients_credentials(auth_db, monkeypatch, client):
+PARTNER_SECRET = 'partner-secret-value'
+LOGIN_SECRET = 'login-secret-value'
+PASSWORD_SECRET = 'password-secret-value'
+BAD_PARTNER_SECRET = 'bad-partner-secret-value'
+BAD_LOGIN_SECRET = 'bad-login-secret-value'
+BAD_PASSWORD_SECRET = 'bad-password-secret-value'
+VALIDATION_SECRET = 'validation-secret-value'
+ALL_SECRET_VALUES = (
+    PARTNER_SECRET,
+    LOGIN_SECRET,
+    PASSWORD_SECRET,
+    BAD_PARTNER_SECRET,
+    BAD_LOGIN_SECRET,
+    BAD_PASSWORD_SECRET,
+    VALIDATION_SECRET,
+)
+RAW_SECRET_KEYS = {
+    'partner_token',
+    'login',
+    'password',
+    'partner_token_encrypted',
+    'login_encrypted',
+    'password_encrypted',
+}
+
+
+def _assert_no_raw_secret_fields(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            assert key not in RAW_SECRET_KEYS
+            assert not key.endswith('_encrypted')
+            _assert_no_raw_secret_fields(item)
+    elif isinstance(value, list):
+        for item in value:
+            _assert_no_raw_secret_fields(item)
+    elif isinstance(value, str):
+        for secret in ALL_SECRET_VALUES:
+            assert secret not in value
+
+
+@pytest_asyncio.fixture
+async def owner_credential_flow(auth_db, monkeypatch, client):
+    """The owner tests, saves, edits and lists a credential; every response of the walk, keyed by step."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
-    token = await issue_access_token(auth_db, 1, 'owner')
-    partner_secret = 'partner-secret-value'
-    login_secret = 'login-secret-value'
-    password_secret = 'password-secret-value'
-    bad_partner_secret = 'bad-partner-secret-value'
-    bad_login_secret = 'bad-login-secret-value'
-    bad_password_secret = 'bad-password-secret-value'
-    validation_secret = 'validation-secret-value'
-    all_secret_values = (
-        partner_secret,
-        login_secret,
-        password_secret,
-        bad_partner_secret,
-        bad_login_secret,
-        bad_password_secret,
-        validation_secret,
-    )
-
-    def assert_no_raw_secret_fields(value):
-        forbidden_keys = {
-            'partner_token',
-            'login',
-            'password',
-            'partner_token_encrypted',
-            'login_encrypted',
-            'password_encrypted',
-        }
-        if isinstance(value, dict):
-            for key, item in value.items():
-                assert key not in forbidden_keys
-                assert not key.endswith('_encrypted')
-                assert_no_raw_secret_fields(item)
-        elif isinstance(value, list):
-            for item in value:
-                assert_no_raw_secret_fields(item)
-        elif isinstance(value, str):
-            for secret in all_secret_values:
-                assert secret not in value
+    headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 1, "owner")}'}
 
     class FakeYClientsAPI:
         def __init__(self, partner_token, login, password):
@@ -888,142 +828,92 @@ async def test_owner_manages_yclients_credentials(auth_db, monkeypatch, client):
 
         def authenticate(self):
             return (
-                self.partner_token == partner_secret
-                and self.login == login_secret
-                and self.password == password_secret
+                self.partner_token == PARTNER_SECRET
+                and self.login == LOGIN_SECRET
+                and self.password == PASSWORD_SECRET
             )
 
     monkeypatch.setattr('data_sources.YClientsAPI', FakeYClientsAPI)
-
-    payload_test = await client.post(
-        '/auth/admin/yclients-credentials/test',
-        headers={'Authorization': f'Bearer {token}'},
-        json={
-            'partner_token': partner_secret,
-            'login': login_secret,
-            'password': password_secret,
-        },
+    good = {'partner_token': PARTNER_SECRET, 'login': LOGIN_SECRET, 'password': PASSWORD_SECRET}
+    test_url = '/auth/admin/yclients-credentials/test'
+    steps = {}
+    steps['payload_test'] = await client.post(test_url, headers=headers, json=good)
+    steps['missing_payload_test'] = await client.post(test_url, headers=headers, json={})
+    steps['unsupported_source_test'] = await client.post(
+        test_url, headers=headers, json={'source_type': 'unsupported', **good}
     )
-    assert payload_test.status_code == 200
-    assert payload_test.json()['source_type'] == 'yclients'
-    assert_no_raw_secret_fields(payload_test.json())
-
-    missing_payload_test = await client.post(
-        '/auth/admin/yclients-credentials/test',
-        headers={'Authorization': f'Bearer {token}'},
-        json={},
+    steps['bad_payload_test'] = await client.post(
+        test_url,
+        headers=headers,
+        json={'partner_token': BAD_PARTNER_SECRET, 'login': BAD_LOGIN_SECRET, 'password': BAD_PASSWORD_SECRET},
     )
-    assert missing_payload_test.status_code == 400
-    assert missing_payload_test.json()['detail'] == 'Invalid credential request'
-    for identifier in ('partner_token', 'login', 'password'):
-        assert identifier not in missing_payload_test.text
-
-    unsupported_source_test = await client.post(
-        '/auth/admin/yclients-credentials/test',
-        headers={'Authorization': f'Bearer {token}'},
-        json={
-            'source_type': 'unsupported',
-            'partner_token': partner_secret,
-            'login': login_secret,
-            'password': password_secret,
-        },
-    )
-    assert unsupported_source_test.status_code == 400
-    assert unsupported_source_test.json()['detail'] == 'Unsupported credential source type'
-    for secret in all_secret_values:
-        assert secret not in unsupported_source_test.text
-
-    bad_payload_test = await client.post(
-        '/auth/admin/yclients-credentials/test',
-        headers={'Authorization': f'Bearer {token}'},
-        json={
-            'partner_token': bad_partner_secret,
-            'login': bad_login_secret,
-            'password': bad_password_secret,
-        },
-    )
-    assert bad_payload_test.status_code == 400
-    assert_no_raw_secret_fields(bad_payload_test.json())
-
-    invalid_create = await client.post(
+    steps['invalid_create'] = await client.post(
         '/auth/admin/yclients-credentials',
-        headers={'Authorization': f'Bearer {token}'},
+        headers=headers,
         json={
             'title': 'Invalid credential',
-            'partner_token': validation_secret * 300,
-            'login': validation_secret,
-            'password': validation_secret,
+            'partner_token': VALIDATION_SECRET * 300,
+            'login': VALIDATION_SECRET,
+            'password': VALIDATION_SECRET,
             'company_ids': [1],
         },
     )
-    assert invalid_create.status_code == 422
-    assert invalid_create.json()['detail'] == 'Invalid credential request'
-    for identifier in ('partner_token', 'login', 'password'):
-        assert identifier not in invalid_create.text
-
-    created = await client.post(
+    steps['created'] = await client.post(
         '/auth/admin/yclients-credentials',
-        headers={'Authorization': f'Bearer {token}'},
-        json={
-            'title': 'Main credential',
-            'partner_token': partner_secret,
-            'login': login_secret,
-            'password': password_secret,
-            'company_ids': [1],
-        },
+        headers=headers,
+        json={'title': 'Main credential', **good, 'company_ids': [1]},
     )
-    assert created.status_code == 200
-    data = created.json()['data']
+    credential_url = f"/auth/admin/yclients-credentials/{steps['created'].json()['data']['id']}"
+    steps['checked'] = await client.post(f'{credential_url}/test', headers=headers)
+    steps['updated'] = await client.patch(
+        credential_url, headers=headers, json={'title': 'Updated credential', 'company_ids': [2], 'is_active': True}
+    )
+    steps['checked_after_update'] = await client.post(f'{credential_url}/test', headers=headers)
+    steps['listed'] = await client.get('/auth/admin/yclients-credentials', headers=headers)
+    return steps
+
+
+@pytest.mark.asyncio
+async def test_owner_manages_yclients_credentials_without_any_secret_in_a_response(owner_credential_flow):
+    steps = owner_credential_flow
+
+    assert steps['payload_test'].status_code == 200
+    assert steps['payload_test'].json()['source_type'] == 'yclients'
+    assert steps['bad_payload_test'].status_code == 400
+    assert steps['missing_payload_test'].status_code == 400
+    assert steps['missing_payload_test'].json()['detail'] == 'Invalid credential request'
+    assert steps['unsupported_source_test'].status_code == 400
+    assert steps['unsupported_source_test'].json()['detail'] == 'Unsupported credential source type'
+    assert steps['invalid_create'].status_code == 422
+    assert steps['invalid_create'].json()['detail'] == 'Invalid credential request'
+    for refused in ('missing_payload_test', 'invalid_create'):
+        for identifier in ('partner_token', 'login', 'password'):
+            assert identifier not in steps[refused].text
+
+    assert steps['created'].status_code == 200
+    data = steps['created'].json()['data']
     assert data['title'] == 'Main credential'
     assert data['company_ids'] == [1]
     assert data['has_partner_token'] is True
     assert data['has_login'] is True
     assert data['has_password'] is True
-    assert 'partner_token' not in data
-    assert 'login' not in data
-    assert 'password' not in data
-    assert_no_raw_secret_fields(created.json())
-    for secret in all_secret_values:
-        assert secret not in created.text
-        assert secret not in payload_test.text
-        assert secret not in bad_payload_test.text
-        assert secret not in missing_payload_test.text
-        assert secret not in unsupported_source_test.text
-        assert secret not in invalid_create.text
-
-    checked = await client.post(
-        f"/auth/admin/yclients-credentials/{data['id']}/test",
-        headers={'Authorization': f'Bearer {token}'},
-    )
-    assert checked.status_code == 200
-
-    updated = await client.patch(
-        f"/auth/admin/yclients-credentials/{data['id']}",
-        headers={'Authorization': f'Bearer {token}'},
-        json={'title': 'Updated credential', 'company_ids': [2], 'is_active': True},
-    )
-    assert updated.status_code == 200
-    updated_row = next(item for item in updated.json()['data'] if item['id'] == data['id'])
+    assert steps['checked'].status_code == 200
+    assert steps['updated'].status_code == 200
+    updated_row = next(item for item in steps['updated'].json()['data'] if item['id'] == data['id'])
     assert updated_row['title'] == 'Updated credential'
     assert updated_row['company_ids'] == [2]
+    assert steps['checked_after_update'].status_code == 200
+    assert steps['listed'].status_code == 200
+    assert steps['listed'].json()['data'][0]['company_ids'] == [2]
 
-    checked_after_update = await client.post(
-        f"/auth/admin/yclients-credentials/{data['id']}/test",
-        headers={'Authorization': f'Bearer {token}'},
-    )
-    assert checked_after_update.status_code == 200
+    for response in steps.values():
+        _assert_no_raw_secret_fields(response.json())
+        for secret in ALL_SECRET_VALUES:
+            assert secret not in response.text
 
-    listed = await client.get('/auth/admin/yclients-credentials', headers={'Authorization': f'Bearer {token}'})
-    assert listed.status_code == 200
-    assert listed.json()['data'][0]['company_ids'] == [2]
-    assert_no_raw_secret_fields(checked.json())
-    assert_no_raw_secret_fields(checked_after_update.json())
-    assert_no_raw_secret_fields(listed.json())
-    for secret in all_secret_values:
-        assert secret not in checked.text
-        assert secret not in checked_after_update.text
-        assert secret not in listed.text
 
+@pytest.mark.asyncio
+async def test_every_credential_action_is_audited_and_the_audit_holds_no_secret(auth_db, owner_credential_flow):
     audits = (
         await auth_db.execute(
             select(PortalAuditEvent)
@@ -1038,6 +928,7 @@ async def test_owner_manages_yclients_credentials(auth_db, monkeypatch, client):
         )
     ).scalars().all()
     actions = [audit.action for audit in audits]
+
     assert 'yclients_credentials.payload_tested' in actions
     assert 'yclients_credentials.created' in actions
     assert actions.count('yclients_credentials.tested') == 2
@@ -1045,28 +936,23 @@ async def test_owner_manages_yclients_credentials(auth_db, monkeypatch, client):
     # A successful list is a read of masked payloads: it writes no audit row (only a refused tenant selection does).
     assert 'yclients_credentials.listed' not in actions
     metadata_text = json.dumps([audit.metadata_json for audit in audits], sort_keys=True)
-    for secret in all_secret_values:
+    for secret in ALL_SECRET_VALUES:
         assert secret not in metadata_text
-    assert any(
-        audit.action == 'yclients_credentials.payload_tested'
-        and audit.metadata_json == {'source_type': 'yclients', 'success': True}
-        for audit in audits
-    )
-    assert any(
-        audit.action == 'yclients_credentials.payload_tested'
-        and audit.metadata_json == {'source_type': 'yclients', 'success': False, 'error_type': 'HTTPException'}
-        for audit in audits
-    )
-    assert any(
-        audit.action == 'yclients_credentials.payload_tested'
-        and audit.metadata_json == {'source_type': 'yclients', 'success': False, 'reason': 'invalid_payload'}
-        for audit in audits
-    )
-    assert any(
-        audit.action == 'yclients_credentials.payload_tested'
-        and audit.metadata_json == {'source_type': 'invalid', 'success': False, 'error_type': 'unsupported_source_type'}
-        for audit in audits
-    )
+
+
+@pytest.mark.asyncio
+async def test_failed_and_refused_credential_payload_tests_are_audited_by_reason(auth_db, owner_credential_flow):
+    audits = (
+        await auth_db.execute(
+            select(PortalAuditEvent).where(PortalAuditEvent.action == 'yclients_credentials.payload_tested')
+        )
+    ).scalars().all()
+    metadata = [audit.metadata_json for audit in audits]
+
+    assert {'source_type': 'yclients', 'success': True} in metadata
+    assert {'source_type': 'yclients', 'success': False, 'error_type': 'HTTPException'} in metadata
+    assert {'source_type': 'yclients', 'success': False, 'reason': 'invalid_payload'} in metadata
+    assert {'source_type': 'invalid', 'success': False, 'error_type': 'unsupported_source_type'} in metadata
 
 
 @pytest.mark.asyncio

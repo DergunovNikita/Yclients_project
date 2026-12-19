@@ -4,6 +4,7 @@ from calendar import monthrange
 from datetime import date, datetime, time
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select
 
 import dashboard_reports
@@ -27,6 +28,8 @@ from models import (
     SyncSourceState,
 )
 
+REPORT_NOW = datetime(2026, 8, 1, 12, 0)
+
 
 async def _top_up_coverage(db, start, end, company_id=1):
     """`(source_status, missing_components)` the Overview reports for the period."""
@@ -35,79 +38,9 @@ async def _top_up_coverage(db, start, end, company_id=1):
 
 
 @pytest.mark.asyncio
-async def test_reporting_start_keeps_overview_and_year_over_year_in_agreement(
-    async_session,
-    monkeypatch,
-):
-    """The report claims one formula with Обзор and План/факт, so the cutoff must reach both.
-
-    A cutoff applied only inside the year-over-year report would make the opening year
-    contradict the main dashboard by whatever the pre-opening records sum to.
-    """
-    report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
-    async_session.add_all([
-        Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
-        Staff(id=1, name='Master', position='Барбер', company_id=1),
-    ])
-    await async_session.flush()
-    async_session.add_all([
-        Appointment(id=1, company_id=1, staff_id=1, date=date(2025, 4, 30), attendance=1),
-        Appointment(id=2, company_id=1, staff_id=1, date=date(2025, 6, 10), attendance=1),
-    ])
-    await async_session.flush()
-    async_session.add_all(
-        [
-            FinancialTransaction(
-                id=1,
-                date=datetime(2025, 4, 30, 12),
-                amount=800.0,
-                record_id=1,
-                sold_item_type='service',
-                master_id=1,
-                company_id=1,
-            ),
-            FinancialTransaction(
-                id=2,
-                date=datetime(2025, 6, 10, 12),
-                amount=700.0,
-                record_id=2,
-                sold_item_type='service',
-                master_id=1,
-                company_id=1,
-            ),
-        ]
-    )
-    async_session.add_all(_yoy_source_states(1, date(2023, 1, 1), report_now.date()))
-    await async_session.commit()
-
-    summary = await dashboard_service.fetch_summary(
-        async_session,
-        date(2025, 1, 1),
-        date(2025, 12, 31),
-        company_id=1,
-    )
-    report = await dashboard_reports.fetch_report_data(
-        async_session,
-        'year_over_year',
-        date(2026, 1, 1),
-        date(2026, 1, 31),
-        allowed_company_ids=[1],
-    )
-    year_2025 = next(row for row in table_rows(report, 'years') if row['year'] == 2025)
-
-    assert summary['revenue']['total'] == 700.0
-    assert summary['revenue']['appointments'] == 1
-    assert year_2025['revenue'] == summary['revenue']['total']
-    assert year_2025['appointments'] == summary['revenue']['appointments']
-    assert year_2025['avg_check'] == summary['average_check']['total']
-
-
-@pytest.mark.asyncio
 async def test_reporting_start_keeps_topup_kpi_and_trend_chart_in_agreement(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """The revenue KPI and the trend chart under it come from different queries.
 
@@ -115,7 +48,7 @@ async def test_reporting_start_keeps_topup_kpi_and_trend_chart_in_agreement(
     headline number that contradicts the chart directly beneath it.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -175,7 +108,7 @@ async def test_reporting_start_keeps_topup_kpi_and_trend_chart_in_agreement(
 @pytest.mark.asyncio
 async def test_reporting_start_cuts_service_revenue_paid_across_the_boundary(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A service fact needs both its visit and its payment on or after the opening.
 
@@ -183,7 +116,7 @@ async def test_reporting_start_cuts_service_revenue_paid_across_the_boundary(
     the two anchors have to agree or the paths that sum service revenue diverge.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -268,7 +201,7 @@ async def test_reporting_start_cuts_service_revenue_paid_across_the_boundary(
 @pytest.mark.asyncio
 async def test_reporting_start_keeps_coverage_status_consistent_across_reports(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A branch synced only from its opening must not read as degraded coverage.
 
@@ -276,7 +209,7 @@ async def test_reporting_start_keeps_coverage_status_consistent_across_reports(
     respects the cutoff, the same year is trustworthy in one report and partial in the other.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -327,7 +260,7 @@ async def test_reporting_start_keeps_coverage_status_consistent_across_reports(
 @pytest.mark.asyncio
 async def test_reporting_start_keeps_pre_opening_direct_revenue_out_of_years_and_bounds(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """Goods and top-up revenue carry no visit, so they are cut on their payment date.
 
@@ -335,7 +268,7 @@ async def test_reporting_start_keeps_pre_opening_direct_revenue_out_of_years_and
     both invents whole pre-opening years and fills them with revenue.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Old branch', group_id=1),
@@ -431,7 +364,7 @@ async def test_reporting_start_keeps_pre_opening_direct_revenue_out_of_years_and
 @pytest.mark.asyncio
 async def test_reporting_start_certifies_the_opening_year_of_a_branch_synced_from_it(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A branch synced from exactly its opening must have its opening year certified.
 
@@ -439,7 +372,7 @@ async def test_reporting_start_certifies_the_opening_year_of_a_branch_synced_fro
     a pre-opening visit must not widen the appointment coverage the year demands.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -497,7 +430,7 @@ async def test_reporting_start_certifies_the_opening_year_of_a_branch_synced_fro
 @pytest.mark.asyncio
 async def test_reporting_start_clamps_coverage_for_a_branch_opened_mid_year(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A branch opening inside a reported year is only asked for coverage from its opening.
 
@@ -505,7 +438,7 @@ async def test_reporting_start_clamps_coverage_for_a_branch_opened_mid_year(
     the newer branch would look under-synced and blank the year for the whole tenant.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Old branch', group_id=1),
@@ -561,19 +494,10 @@ async def test_reporting_start_clamps_coverage_for_a_branch_opened_mid_year(
     assert year_2025['appointments'] == 2
 
 
-@pytest.mark.asyncio
-async def test_reporting_start_trims_breakdown_cards_client_blocks_and_staff_facts(
-    async_session,
-    monkeypatch,
-):
-    """Cards and blocks rendered beside the trimmed KPIs must be trimmed as well.
-
-    The record-count cards, the client blocks and the per-staff plan/fact revenue each
-    come from their own query, so any one of them missing the cutoff shows a number that
-    contradicts the panel next to it.
-    """
-    report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+@pytest_asyncio.fixture
+async def opened_mid_2025(async_session, freeze_now):
+    """One branch opening on 2025-05-01, with a visit, a top-up, a goods sale and a review on each side of it."""
+    freeze_now(REPORT_NOW)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -662,88 +586,81 @@ async def test_reporting_start_trims_breakdown_cards_client_blocks_and_staff_fac
         ]
     )
     await async_session.commit()
+    return async_session
 
-    # Upstream would happily return untrimmed counts; a period reaching behind the
-    # cutoff must not use them.
+
+@pytest.mark.asyncio
+async def test_reporting_start_trims_the_record_counts_even_when_upstream_stats_say_otherwise(
+    opened_mid_2025, monkeypatch,
+):
+    """Upstream record counts are untrimmed; a period reaching behind the opening must not use them."""
+
     async def untrimmed_record_stats(*args, **kwargs):
         return {'total': 2, 'cancelled': 0, 'completed': 2, 'incomplete': 0}
 
     monkeypatch.setattr(
         dashboard_service.yclients_analytics, 'fetch_record_stats', untrimmed_record_stats
     )
-    breakdown = await dashboard_service.fetch_appointments_breakdown(
-        async_session, date(2025, 1, 1), date(2025, 12, 31), company_id=1, factual_at=report_now,
+    whole_year = await dashboard_service.fetch_appointments_breakdown(
+        opened_mid_2025, date(2025, 1, 1), date(2025, 12, 31), company_id=1, factual_at=REPORT_NOW,
     )
-    assert breakdown['completed'] == 1
-    assert breakdown['total'] == 1
-    # Once a scope has a cutoff every period of that scope counts the same way, so a
-    # subset period can never report more records than the period containing it.
-    subset = await dashboard_service.fetch_appointments_breakdown(
-        async_session, date(2025, 6, 1), date(2025, 12, 31), company_id=1, factual_at=report_now,
+    after_opening = await dashboard_service.fetch_appointments_breakdown(
+        opened_mid_2025, date(2025, 6, 1), date(2025, 12, 31), company_id=1, factual_at=REPORT_NOW,
     )
-    assert subset['total'] <= breakdown['total']
-    assert subset['completed'] <= breakdown['completed']
 
+    assert (whole_year['total'], whole_year['completed']) == (1, 1)
+    assert (after_opening['total'], after_opening['completed']) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_reporting_start_trims_the_overview_topups_goods_and_client_blocks(opened_mid_2025):
     summary = await dashboard_service.fetch_summary(
-        async_session,
-        date(2025, 1, 1),
-        date(2025, 12, 31),
-        company_id=1,
+        opened_mid_2025, date(2025, 1, 1), date(2025, 12, 31), company_id=1,
     )
+
     assert summary['visit_metrics']['unique_clients'] == 1
     assert summary['revenue']['topup_revenue'] == 300.0
     assert summary['revenue']['goods_revenue'] == 200.0
-    # The client blocks are separate queries from the visit KPI above.
     assert summary['visit_metrics']['client_visit_frequency']['total_clients'] == 1
     # A client whose only visit predates the opening is not a new client of this branch.
     assert summary['visit_metrics']['new_clients'] == 1
 
+
+@pytest.mark.asyncio
+async def test_reporting_start_trims_bookings_nps_and_churn_reports(opened_mid_2025):
     operations = await dashboard_reports.fetch_report_data(
-        async_session,
-        'bookings_dynamics',
-        date(2025, 1, 1),
-        date(2025, 12, 31),
-        allowed_company_ids=[1],
+        opened_mid_2025, 'bookings_dynamics', date(2025, 1, 1), date(2025, 12, 31), allowed_company_ids=[1],
     )
+    nps = await dashboard_reports.fetch_report_data(
+        opened_mid_2025, 'nps_dashboard', date(2025, 1, 1), date(2025, 12, 31), allowed_company_ids=[1],
+    )
+    churn = await dashboard_reports.fetch_report_data(
+        opened_mid_2025, 'losses_by_staff', date(2025, 1, 1), date(2025, 12, 31), allowed_company_ids=[1],
+    )
+
     assert sum(row['records'] for row in table_rows(operations, 'staff_records')) == 1
     assert sum(row['records'] for row in table_rows(operations, 'periods')) == 1
+    assert next(card for card in nps['cards'] if card['label'] == 'Отзывов')['value'] == 1
+    # A client whose only visit predates the opening is not a client of this branch at all.
+    assert sum(row['clients'] for row in table_rows(churn, 'churn_by_staff')) == 1
 
-    # Plan/fact must not credit a barber with revenue the branch does not report:
-    # the 200 goods sale plus the 300 top-up, never the pre-opening 800 and 900.
-    plan_fact = await fetch_plan_fact(async_session, date(2025, 1, 1), date(2025, 12, 31), company_id=1)
+
+@pytest.mark.asyncio
+async def test_reporting_start_does_not_credit_a_barber_with_revenue_the_branch_does_not_report(opened_mid_2025):
+    plan_fact = await fetch_plan_fact(opened_mid_2025, date(2025, 1, 1), date(2025, 12, 31), company_id=1)
+
     staff_cells = {
         group['title']: {cell['code']: cell['fact'] for cell in group['metrics']} for group in plan_fact['groups']
     }
+    # The 200 goods sale plus the 300 top-up, never the pre-opening 800 and 900.
     assert staff_cells['Master']['revenue'] == 500.0
-    # The administrator is credited only with the visit the branch reports.
     assert staff_cells['Admin']['clients'] == 1.0
-
-    nps = await dashboard_reports.fetch_report_data(
-        async_session,
-        'nps_dashboard',
-        date(2025, 1, 1),
-        date(2025, 12, 31),
-        allowed_company_ids=[1],
-    )
-    reviews = next(card for card in nps['cards'] if card['label'] == 'Отзывов')
-    assert reviews['value'] == 1
-
-    # Churn counts lost clients from the same trimmed visit history, so a client whose
-    # only visit predates the opening is not a client of this branch at all.
-    churn = await dashboard_reports.fetch_report_data(
-        async_session,
-        'losses_by_staff',
-        date(2025, 1, 1),
-        date(2025, 12, 31),
-        allowed_company_ids=[1],
-    )
-    assert sum(row['clients'] for row in table_rows(churn, 'churn_by_staff')) == 1
 
 
 @pytest.mark.asyncio
 async def test_reporting_start_excludes_pre_opening_goods_and_opz(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """Goods sales and OPZ rebooking anchors respect the cutoff too.
 
@@ -751,7 +668,7 @@ async def test_reporting_start_excludes_pre_opening_goods_and_opz(
     visit would inflate opz_pct, whose denominator is the trimmed visit count.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -859,7 +776,7 @@ async def test_reporting_start_excludes_pre_opening_goods_and_opz(
 @pytest.mark.asyncio
 async def test_reporting_start_does_not_blank_years_a_branch_predates(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A later-opened branch must not drag earlier years of the whole tenant to partial.
 
@@ -867,7 +784,7 @@ async def test_reporting_start_does_not_blank_years_a_branch_predates(
     coverage from before it would blank a year it simply did not exist for.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Old branch', group_id=1),
@@ -926,7 +843,7 @@ async def test_reporting_start_does_not_blank_years_a_branch_predates(
 @pytest.mark.asyncio
 async def test_year_over_year_reporting_start_trims_pre_opening_history(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A branch carrying upstream records from before it opened starts at its opening.
 
@@ -934,7 +851,7 @@ async def test_year_over_year_reporting_start_trims_pre_opening_history(
     without the cutoff the report would open years before the branch existed.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_start_date=date(2025, 5, 1)),
@@ -996,6 +913,18 @@ async def test_year_over_year_reporting_start_trims_pre_opening_history(
     assert year_2025['appointments'] == 1
     assert year_2025['avg_check'] == 700.0
 
+    summary = await dashboard_service.fetch_summary(
+        async_session,
+        date(2025, 1, 1),
+        date(2025, 12, 31),
+        company_id=1,
+    )
+    assert summary['revenue']['total'] == 700.0
+    assert summary['revenue']['appointments'] == 1
+    assert year_2025['revenue'] == summary['revenue']['total']
+    assert year_2025['appointments'] == summary['revenue']['appointments']
+    assert year_2025['avg_check'] == summary['average_check']['total']
+
     months_2025 = {
         row['month']: row
         for row in table_rows(report, 'months')
@@ -1008,11 +937,11 @@ async def test_year_over_year_reporting_start_trims_pre_opening_history(
 @pytest.mark.asyncio
 async def test_year_over_year_reporting_start_cuts_each_branch_separately(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """In a multi-branch scope every branch is cut at its own opening, not the earliest one."""
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Old branch', group_id=1, reporting_start_date=date(2024, 1, 1)),
@@ -1084,10 +1013,10 @@ async def test_year_over_year_reporting_start_cuts_each_branch_separately(
 @pytest.mark.asyncio
 async def test_year_over_year_without_reporting_start_keeps_full_history(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -1128,7 +1057,7 @@ async def test_year_over_year_without_reporting_start_keeps_full_history(
 @pytest.mark.asyncio
 async def test_reporting_end_keeps_history_and_drops_facts_after_the_handover(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A branch that left the tenant keeps its history and stops contributing new facts.
 
@@ -1137,7 +1066,7 @@ async def test_reporting_end_keeps_history_and_drops_facts_after_the_handover(
     differently on two screens.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(
@@ -1212,7 +1141,7 @@ async def test_reporting_end_keeps_history_and_drops_facts_after_the_handover(
 @pytest.mark.asyncio
 async def test_reporting_end_cuts_service_revenue_paid_across_the_boundary(
     async_session,
-    monkeypatch,
+    freeze_now,
 ):
     """A service fact needs both its visit and its payment on or before the last day.
 
@@ -1221,7 +1150,7 @@ async def test_reporting_end_cuts_service_revenue_paid_across_the_boundary(
     keep a visit that the handover already dropped, or the reverse.
     """
     report_now = datetime(2026, 8, 1, 12, 0)
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: report_now)
+    freeze_now(report_now)
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1, reporting_end_date=date(2025, 8, 31)),

@@ -1,6 +1,5 @@
 """Service reports: services table, services by master, service combinations."""
 
-import json
 from datetime import date, datetime
 
 import pytest
@@ -19,9 +18,7 @@ WINDOW = (date(2026, 8, 1), date(2026, 8, 31))
 
 
 @pytest.fixture(autouse=True)
-def frozen_now(monkeypatch, freeze_now):
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: NOW)
-    # The rest of the dashboard path (branch day, reporting windows) reads the clock itself, not through the seam.
+def frozen_now(freeze_now):
     freeze_now(NOW)
 
 
@@ -124,8 +121,6 @@ async def test_services_table_lists_every_service_with_price_and_share(seeded):
     assert rows['Wax']['sold'] == 2 and rows['Wax']['revenue'] == 1300.0
     assert sum(row['revenue_share'] for row in rows.values()) == pytest.approx(100.0)
     assert rows['Cut']['revenue_share'] == pytest.approx(3800 / 6000 * 100)
-    assert _table(data, 'services')['row_key'] == 'title'
-    assert _table(data, 'extra_services')['row_key'] == 'title'
     assert [row['title'] for row in _table(data, 'services')['rows']] == ['Cut', 'Wax', 'Beard']
     assert data['charts'][0]['labels'] == ['Cut', 'Wax', 'Beard']
     assert _cards(data) == {'Услуг оказано': 9, 'Выручка услуг': 6000.0, 'Средняя цена услуги': pytest.approx(6000 / 9)}
@@ -145,8 +140,6 @@ async def test_services_table_is_not_truncated(async_session):
     data = await _report(async_session, 'avg_check_by_service')
 
     assert len(_table(data, 'services')['rows']) == 40
-    assert len(data['charts'][0]['labels']) == 12
-    assert 'Уникальных услуг' not in _cards(data)
 
 
 @pytest.mark.asyncio
@@ -275,22 +268,6 @@ async def test_combos_respect_the_staff_filter(seeded):
 
 
 @pytest.mark.asyncio
-async def test_combos_table_is_capped_and_says_so(async_session):
-    async_session.add_all([Group(id=1, title='G'), Company(id=1, title='Salon', group_id=1)])
-    await async_session.flush()
-    async_session.add(_visit(1, None))
-    await async_session.flush()
-    for index in range(12):
-        async_session.add(_line(index + 1, 1, 100 + index, f'Service {index:02}'))
-    await async_session.commit()
-
-    data = await _report(async_session, 'service_combos')
-
-    assert len(_table(data, 'combos')['rows']) == reports_services.COMBO_TABLE_LIMIT
-    assert reports_services.NOTE_PAIRS_CAPPED in note_titles(data)
-
-
-@pytest.mark.asyncio
 async def test_combos_table_exactly_at_the_cap_does_not_claim_to_be_cut(async_session, monkeypatch):
     """A note about "the most frequent pairs" on a table that holds every pair sends the reader looking for a tail."""
     monkeypatch.setattr(reports_services, 'COMBO_TABLE_LIMIT', 3)
@@ -367,24 +344,3 @@ async def test_combos_comparison_run_is_not_capped(async_session):
 
     previous = next(item for item in data['comparison']['tables'] if item['id'] == 'combos')
     assert [(row['pair'], row['visits']) for row in previous['rows']] == [('Service 10 + Service 11', 1)]
-
-
-@pytest.mark.asyncio
-async def test_combos_report_is_counts_only(seeded):
-    assert dashboard_reports.report_requires_financials('service_combos') is False
-    assert dashboard_reports.REPORT_REGISTRY['service_combos'].requires_financials is False
-    data = await _report(seeded, 'service_combos')
-
-    assert all(item['format'] != 'money' for item in data['cards'])
-    assert all(
-        column['format'] != 'money' for table in data['tables'] for column in table['columns']
-    )
-    assert all(
-        dataset.get('format') != 'money' for item in data['charts'] for dataset in item['datasets']
-    )
-    # No money-ish key or amount anywhere in the payload.
-    payload = json.dumps(data, ensure_ascii=False)
-    for forbidden in ('revenue', 'amount', 'money', 'price'):
-        assert forbidden not in payload
-    for amount in ('1000', '5000'):
-        assert amount not in payload

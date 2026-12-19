@@ -67,8 +67,11 @@ test('an answer for a tenant that is no longer selected is recognised as stale',
 
 test('roles sort by rank, admin and barber together, a staff row without an account last', async () => {
   const { roleRank } = await import('../src/adminPage.js');
-  const order = ['platform_admin', 'owner', 'branch_admin', 'manager', 'admin'].map(roleRank);
-  assert.deepEqual(order, [0, 1, 2, 3, 4]);
+  const shuffled = ['staff', 'admin', 'owner', 'manager', 'platform_admin', 'branch_admin'];
+  assert.deepEqual(
+    [...shuffled].sort((a, b) => roleRank(a) - roleRank(b)),
+    ['platform_admin', 'owner', 'branch_admin', 'manager', 'admin', 'staff'],
+  );
   assert.equal(roleRank('barber'), roleRank('admin'));
   assert.ok(roleRank('staff') > roleRank('barber'));
 });

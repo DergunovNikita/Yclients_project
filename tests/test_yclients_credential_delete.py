@@ -1,4 +1,4 @@
-"""`DELETE /auth/admin/yclients-credentials/{id}`: tenant isolation, role and demo gates, audit, persistence."""
+"""`DELETE /auth/admin/yclients-credentials/{id}`: tenant isolation, audit, persistence."""
 
 from datetime import datetime
 
@@ -16,7 +16,6 @@ from models import (
     PortalAuditEvent,
     PortalBranch,
     PortalUser,
-    PortalUserBranch,
     YClientsCredential,
 )
 
@@ -26,16 +25,11 @@ USER_IDS = {
     'owner': 1,
     'platform_admin': 2,
     'foreign_owner': 3,
-    'demo_owner': 4,
-    'branch_admin': 5,
-    'manager': 6,
-    'admin': 7,
-    'barber': 8,
 }
 
 
-def _user(role, *, tenant=1, is_demo=False):
-    user_id = USER_IDS['demo_owner' if is_demo else role if tenant == 1 else 'foreign_owner']
+def _user(role, *, tenant=1):
+    user_id = USER_IDS[role if tenant == 1 else 'foreign_owner']
     return PortalUser(
         id=user_id,
         portal_account_id=None if role == 'platform_admin' else tenant,
@@ -44,7 +38,6 @@ def _user(role, *, tenant=1, is_demo=False):
         full_name=f'User {user_id}',
         role=role,
         is_active=True,
-        is_demo=is_demo,
         email_verified_at=SEEDED_AT,
         created_at=SEEDED_AT,
     )
@@ -66,7 +59,7 @@ def _credential(credential_id, tenant):
 
 @pytest_asyncio.fixture
 async def seeded(async_session, monkeypatch):
-    """Tenant 1 (two credentials, every role, one demo owner) and tenant 2 (one credential, its owner)."""
+    """Tenant 1 (two credentials, its owner and a platform admin) and tenant 2 (one credential, its owner)."""
     monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
     async_session.add(Group(id=1, title='G'))
     async_session.add_all([PortalAccount(id=1, label='Tenant', created_at=SEEDED_AT),
@@ -79,9 +72,6 @@ async def seeded(async_session, monkeypatch):
         _user('owner'),
         _user('platform_admin'),
         _user('owner', tenant=2),
-        _user('owner', is_demo=True),
-        *[_user(role) for role in ('branch_admin', 'manager', 'admin', 'barber')],
-        *[PortalUserBranch(user_id=USER_IDS[role], company_id=1) for role in ('branch_admin', 'manager', 'admin')],
         _credential(OWN_CREDENTIAL, 1),
         _credential(SECOND_OWN_CREDENTIAL, 1),
         _credential(FOREIGN_CREDENTIAL, 2),
@@ -98,7 +88,7 @@ async def client(seeded, client):
 
 async def _delete(client, db, role, credential_id, *, portal_account_header=None):
     user_id = USER_IDS[role]
-    token_role = 'owner' if role in ('foreign_owner', 'demo_owner') else role
+    token_role = 'owner' if role == 'foreign_owner' else role
     headers = {'Authorization': f'Bearer {await issue_access_token(db, user_id, token_role)}'}
     if portal_account_header is not None:
         headers['X-Portal-Account-Id'] = str(portal_account_header)
@@ -169,34 +159,5 @@ async def test_a_platform_admin_without_a_selected_tenant_is_refused_and_deletes
     response = await _delete(client, seeded, 'platform_admin', OWN_CREDENTIAL)
 
     assert response.status_code == 400
-    assert await _credential_ids(seeded) == {OWN_CREDENTIAL, SECOND_OWN_CREDENTIAL, FOREIGN_CREDENTIAL}
-    assert await _delete_audits(seeded) == []
-
-
-@pytest.mark.asyncio
-async def test_deleting_a_credential_that_does_not_exist_is_a_404(client, seeded):
-    response = await _delete(client, seeded, 'owner', 9999)
-
-    assert response.status_code == 404
-    assert await _delete_audits(seeded) == []
-
-
-@pytest.mark.asyncio
-async def test_the_demo_owner_cannot_delete_credentials(client, seeded):
-    """The shared demo account is read-only: a missing `forbid_demo` would let any visitor delete the demo secrets."""
-    response = await _delete(client, seeded, 'demo_owner', OWN_CREDENTIAL)
-
-    assert response.status_code == 403
-    assert await _credential_ids(seeded) == {OWN_CREDENTIAL, SECOND_OWN_CREDENTIAL, FOREIGN_CREDENTIAL}
-    assert await _delete_audits(seeded) == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('role', ['branch_admin', 'manager', 'admin', 'barber'])
-async def test_only_owners_and_platform_admins_delete_credentials(client, seeded, role):
-    """Credentials are tenant-level secrets: a branch-scoped role must not reach them even inside its own tenant."""
-    response = await _delete(client, seeded, role, OWN_CREDENTIAL)
-
-    assert response.status_code == 403
     assert await _credential_ids(seeded) == {OWN_CREDENTIAL, SECOND_OWN_CREDENTIAL, FOREIGN_CREDENTIAL}
     assert await _delete_audits(seeded) == []

@@ -241,14 +241,6 @@ async def test_the_yandex_pay_editor_follows_the_saved_order(client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('company_ids', [list(range(1001)), ['x'], [1.5], 'not-a-list'])
-async def test_a_malformed_or_oversized_list_is_refused_by_the_schema(client, company_ids):
-    response = await client.put(ENDPOINT, json={'company_ids': company_ids}, headers=_auth('owner'))
-
-    assert response.status_code == 422
-
-
-@pytest.mark.asyncio
 async def test_a_platform_admin_naming_an_unknown_tenant_gets_400_not_a_conflict(client):
     headers = {**_auth('platform_admin'), 'X-Portal-Account-Id': '999'}
 

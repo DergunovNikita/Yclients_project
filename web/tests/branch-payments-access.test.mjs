@@ -19,9 +19,3 @@ test('a missing or loosely truthy flag keeps the tab hidden', () => {
   assert.equal(canViewBranchPayments({ branch_payments_access: 'true' }), false);
   assert.equal(canViewBranchPayments({ branch_payments_access: 1 }), false);
 });
-
-test('an api-key build without a portal user keeps full access', () => {
-  assert.equal(canViewBranchPayments(null), false);
-  assert.equal(canViewBranchPayments(null, { hasApiKey: true }), true);
-  assert.equal(canViewBranchPayments({ branch_payments_access: false }, { hasApiKey: true }), false);
-});

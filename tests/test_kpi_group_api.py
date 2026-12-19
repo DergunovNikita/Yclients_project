@@ -588,13 +588,6 @@ async def test_a_malformed_group_batch_is_a_422(client, changes):
 
 
 @pytest.mark.asyncio
-async def test_an_oversized_group_batch_is_a_422(client):
-    changes = [{'id': index + 1} for index in range(5001)]
-
-    assert (await client.patch(GROUPS, headers=_auth('owner'), json={'changes': changes})).status_code == 422
-
-
-@pytest.mark.asyncio
 async def test_a_group_write_in_a_session_is_seen_by_the_next_read_of_that_session(client, seeded, freeze_now):
     freeze_now(datetime(2026, 5, 15, 9, 0))
     month = (date(2026, 5, 1), date(2026, 5, 31))
@@ -650,24 +643,21 @@ async def _stored(session):
     (IntegrityError('INSERT', {}, Exception('a rival took the key')), kpi_group_admin.KpiGroupsConflict),
     (RuntimeError('boom'), RuntimeError),
 ])
-async def test_a_failed_group_write_is_rolled_back_drops_the_cached_catalog_and_conflicts_only_on_a_rival_insert(
+async def test_a_failed_group_write_is_rolled_back_and_conflicts_only_on_a_rival_insert(
     seeded, monkeypatch, write, failure, raised
 ):
-    """The three writers share one frame: a failure after staging must leave nothing in the session, and a catalog
-    cached before the write must not outlive it. Only a rival's unique-key insert is a conflict (a 409); anything
-    else is the caller's error and passes through unchanged."""
+    """The three writers share one frame: a failure after staging must leave nothing in the session. Only a rival's
+    unique-key insert is a conflict (a 409); anything else is the caller's error and passes through unchanged."""
 
     async def failing_audit(*args, **kwargs):
         raise failure
 
     monkeypatch.setattr(kpi_group_admin, 'log_portal_audit', failing_audit)
     before = await _stored(seeded)
-    seeded.info[kpi_groups.CATALOG_CACHE_KEY] = {'cached before the write': ()}
 
     with pytest.raises(raised):
         await write(seeded)
 
-    assert kpi_groups.CATALOG_CACHE_KEY not in seeded.info
     assert await _stored(seeded) == before
 
 

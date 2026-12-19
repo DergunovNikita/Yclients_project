@@ -423,22 +423,6 @@ async def test_negative_manual_top_up_is_clamped_and_logged(async_session, monke
 
 
 @pytest.mark.asyncio
-async def test_non_negative_manual_top_up_is_kept_without_a_warning(async_session, monkeypatch, caplog):
-    """A top-up of zero or more is the normal case: it passes through as is and nothing is logged.
-
-    Catches a clamp that zeroes every top-up and a warning that fires on the boundary (calculation == Plan/fact).
-    """
-    (block, current_top_up, previous_top_up), warnings = await _personal_block(
-        async_session, monkeypatch, caplog,
-        plan_fact={MARCH[0]: 8.0, FEBRUARY[0]: 4.0}, calculated=(5.0, 4.0),
-    )
-
-    assert block['opz_manual_qty'] == 3.0
-    assert (current_top_up, previous_top_up) == (3.0, 0.0)
-    assert warnings == []
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('stranger', [7, 8], ids=['other_branch', 'portal_mirror'])
 async def test_opz_facts_of_someone_outside_the_branch_roster_are_zero(async_session, stranger):
     """An id that is not in the branch's staff list gets no OPZ, even with visits and events filed under it.

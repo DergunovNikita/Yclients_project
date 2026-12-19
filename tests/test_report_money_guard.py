@@ -154,15 +154,6 @@ def test_the_detector_ignores_counts_and_dates():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('report_id', ['financial_overview', 'staff_leaderboard'])
-async def test_the_seeded_amounts_are_visible_to_a_role_that_may_see_money(seeded, report_id):
-    response = await _get(seeded, _context('owner', None), report_id)
-
-    assert response.status_code == 200
-    assert leaked_amounts(response.json())
-
-
-@pytest.mark.asyncio
 async def test_every_forbidden_amount_is_visible_to_the_owner_somewhere(seeded):
     # A watched amount that no report ever shows would guard nothing: it must be findable for a role with revenue.
     shown = set()

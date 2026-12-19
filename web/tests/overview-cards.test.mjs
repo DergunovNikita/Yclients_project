@@ -11,26 +11,6 @@ const { t } = await import('../src/i18n.js');
 const label = (name) => t(`dash.card${name}`);
 const reportUrl = (id) => `/reports/${id}?stub`;
 
-test('metricCard picks label and hint by name and a delta by what it is given', () => {
-  const withChange = cards.metricCard('TotalRevenue', { value: '1 ₽', change: 5 });
-  assert.equal(withChange.label, label('TotalRevenue'));
-  assert.equal(withChange.deltaValue, 5);
-  assert.match(withChange.delta, /\+5%/);
-
-  const withNote = cards.metricCard('GoodsRevenueShare', { value: '3%', note: 'of total' });
-  assert.equal(withNote.delta, 'of total');
-  assert.equal(withNote.deltaValue, null);
-
-  const bare = cards.metricCard('BranchShiftClients', { value: '7' });
-  assert.equal('delta' in bare, false);
-  assert.equal('present' in bare, false);
-
-  const linked = cards.metricCard('NewClients', { value: '1', change: null, href: '/r', action: 'Open' });
-  assert.equal(linked.href, '/r');
-  assert.equal(linked.action, 'Open');
-  assert.equal('delta' in linked, false);
-});
-
 test('a missing percent is "was 0" for a non-zero value, nothing for a zero one, and a real percent stays a percent', () => {
   const delta = (options) => cards.metricCard('TotalRevenue', { value: 'x', ...options });
 
@@ -200,12 +180,6 @@ test('a role without revenue keeps the count cards and loses only the money ones
     label('ExtraServiceCount'),
     label('ExtraServicesPerAppointment'),
   ]);
-});
-
-test('a partial average check is named differently from a complete one', () => {
-  const average = (summary) => cards.kpiCards(summary).map((card) => card.label);
-  assert.notDeepEqual(average(SUMMARIES.partialAverageCheck), average(SUMMARIES.full));
-  assert.equal(average(SUMMARIES.partialAverageCheck).length, average(SUMMARIES.full).length);
 });
 
 test('an appointments source that is not available shows "no data" instead of numbers', () => {

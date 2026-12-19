@@ -37,42 +37,6 @@ from conftest import session_override
 
 
 @pytest.mark.asyncio
-async def test_dashboard_staff_leaderboard_report_returns_top_tables(async_session, client):
-    async_session.add(Group(id=1, title='G1'))
-    async_session.add(Company(id=1, title='Salon', group_id=1))
-    await async_session.commit()
-
-    r = await client.get(
-        '/dashboard/reports/data',
-        params={'report_id': 'staff_leaderboard', 'start_date': '2025-01-01', 'end_date': '2025-01-31'},
-    )
-
-    assert r.status_code == 200
-    data = r.json()['data']
-    assert data['source_status'] == 'ready'
-    table_ids = {table['id'] for table in data['tables']}
-    assert {
-        'extra_services',
-        'cosmo_barber',
-        'opz_admin',
-        'reviews_admin',
-        'revenue_barber',
-        'avg_check_plan_branch',
-        'avg_check_plan_staff',
-    } <= table_ids
-    # Administrators have no revenue metric: no revenue board for them.
-    assert 'revenue_admin' not in table_ids
-    tables = {table['id']: table for table in data['tables']}
-    extra_services = tables['extra_services']
-    cosmo_barber = tables['cosmo_barber']
-    opz_admin = tables['opz_admin']
-    assert set(extra_services['ranking']['rows_by_metric']) == {'qty', 'sum', 'pct', 'avg'}
-    assert set(cosmo_barber['ranking']['rows_by_metric']) == {'qty', 'sum', 'pct', 'avg'}
-    assert {'sum', 'avg'} <= {column['key'] for column in cosmo_barber['columns']}
-    assert set(opz_admin['ranking']['rows_by_metric']) == {'qty', 'pct'}
-
-
-@pytest.mark.asyncio
 async def test_dashboard_staff_leaderboard_report_returns_retryable_503_on_total_failure(async_session, monkeypatch):
     async_session.add(Group(id=1, title='G1'))
     async_session.add(Company(id=1, title='Salon', group_id=1))
@@ -245,57 +209,20 @@ async def test_staff_leaderboard_applies_component_money_permissions_without_raw
     assert 'raw' not in data
 
 
-def test_staff_leaderboards_sort_stably_and_require_positive_average_check_plan():
-    def group(staff_id, title, *, avg_plan, avg_fact, revenue=200.0, cosmo=50.0):
-        metrics = [
-            {'code': 'avg_check_total', 'plan': avg_plan, 'fact': avg_fact},
-            {'code': 'revenue', 'plan': None, 'fact': revenue},
-            {'code': 'cosmo_sum', 'plan': None, 'fact': cosmo},
-            {'code': 'cosmo_qty', 'plan': None, 'fact': 1.0},
-        ]
-        return {
-            'staff_id': staff_id,
-            'title': title,
-            'company_id': 1,
-            'company_title': 'Salon',
-            'category': 'barber',
-            'metrics': metrics,
-        }
-
-    staff_groups = [
-        group(2, 'Zed', avg_plan=100.0, avg_fact=150.0),
-        group(1, 'Alpha', avg_plan=100.0, avg_fact=150.0),
-        group(3, 'Zero plan', avg_plan=0.0, avg_fact=500.0),
-        group(4, 'No plan', avg_plan=None, avg_fact=500.0),
-    ]
-    branch_groups = [
-        {
-            'company_id': 1,
-            'title': 'Salon',
-            'metrics': [{'code': 'avg_check_total', 'plan': 100.0, 'fact': 80.0}],
-        }
-    ]
-
-    boards = staff_leaderboards_payload(staff_groups, branch_groups=branch_groups)
-
-    assert [(row['staff'], row['pct']) for row in boards['avg_check_plan_staff']] == [
-        ('Alpha', 150.0),
-        ('Zed', 150.0),
-    ]
-    assert boards['avg_check_plan_branch'][0]['pct'] == 80.0
-    assert boards['cosmo_barber_rankings']['pct'][0]['pct'] == 25.0
+def _board_group(staff_id, title, *, company_id=1, company_title='Salon', category='barber', **facts):
+    return {
+        'staff_id': staff_id,
+        'title': title,
+        'company_id': company_id,
+        'company_title': company_title,
+        'category': category,
+        'metrics': [{'code': code, 'plan': None, 'fact': value} for code, value in facts.items()],
+    }
 
 
 def test_staff_leaderboard_metric_variants_sort_by_the_selected_measure():
     def group(staff_id, title, facts, *, category='barber'):
-        return {
-            'staff_id': staff_id,
-            'title': title,
-            'company_id': 1,
-            'company_title': 'Salon',
-            'category': category,
-            'metrics': [{'code': code, 'plan': None, 'fact': value} for code, value in facts.items()],
-        }
+        return _board_group(staff_id, title, category=category, **facts)
 
     groups = [
         group(1, 'Quantity leader', {
@@ -352,61 +279,55 @@ def test_staff_leaderboard_metric_variants_sort_by_the_selected_measure():
     assert boards['opz_barber_rankings']['pct'][0]['staff'] == 'Percent leader'
 
 
-def test_staff_leaderboards_payload_keeps_its_key_order_and_tie_breaks():
-    """The ratings payload is a contract with the SPA and the money redaction, and it breaks without an error.
+def _board_staff_order(rows):
+    return [(row['staff'], row['company_title'], row['company_id'], row['staff_id']) for row in rows]
 
-    The key order, the rows of a tie, the missing `pct` / `sum` keys and the nulls of unavailable extra-service
-    revenue are what a refactor of the board builders changes silently.
-    """
-    def group(staff_id, title, *, company_id=1, company_title='Salon', category='barber', **facts):
-        return {
-            'staff_id': staff_id,
-            'title': title,
-            'company_id': company_id,
-            'company_title': company_title,
-            'category': category,
-            'metrics': [{'code': code, 'plan': None, 'fact': value} for code, value in facts.items()],
-        }
 
-    def order(rows):
-        return [(row['staff'], row['company_title'], row['company_id'], row['staff_id']) for row in rows]
-
+def _tied_barbers():
     # Five barbers tie on revenue; the sixth earns less, comes first in the input and is cut by the limit of five rows.
     # Each tie differs by one key only: the name beats the branch title, the title beats the branch id, and branch id
     # and staff id compare as numbers (9 before 10). The input order is the reverse of the expected one.
-    tied = [
-        group(1, 'Aaron', company_id=1, company_title='Alpha', revenue=100.0, extra_services_qty=2.0),
-        group(10, 'Boris', company_id=9, company_title='Alpha', revenue=500.0, extra_services_qty=2.0),
-        group(5, 'Boris', company_id=10, company_title='Alpha', revenue=500.0, extra_services_qty=2.0),
-        group(6, 'Boris', company_id=9, company_title='Alpha', revenue=500.0, extra_services_qty=2.0),
-        group(2, 'Anna', company_id=2, company_title='Zeta', revenue=500.0, extra_services_qty=2.0),
-        group(3, 'Anna', company_id=7, company_title='Beta', revenue=500.0, extra_services_qty=2.0),
+    return [
+        _board_group(1, 'Aaron', company_id=1, company_title='Alpha', revenue=100.0, extra_services_qty=2.0),
+        _board_group(10, 'Boris', company_id=9, company_title='Alpha', revenue=500.0, extra_services_qty=2.0),
+        _board_group(5, 'Boris', company_id=10, company_title='Alpha', revenue=500.0, extra_services_qty=2.0),
+        _board_group(6, 'Boris', company_id=9, company_title='Alpha', revenue=500.0, extra_services_qty=2.0),
+        _board_group(2, 'Anna', company_id=2, company_title='Zeta', revenue=500.0, extra_services_qty=2.0),
+        _board_group(3, 'Anna', company_id=7, company_title='Beta', revenue=500.0, extra_services_qty=2.0),
     ]
-    admins = [
-        group(20, 'Admin A', category='administrator', extra_services_qty=3.0, extra_services_pct=30.0,
-              cosmo_qty=1.0, cosmo_sum=100.0, opz_qty=2.0, opz_pct=20.0, reviews_qty=4.0),
-        group(21, 'Admin B', category='administrator', extra_services_qty=1.0, extra_services_pct=10.0,
-              cosmo_qty=3.0, cosmo_sum=300.0, opz_qty=1.0, opz_pct=10.0, reviews_qty=2.0),
+
+
+def _board_admins():
+    return [
+        _board_group(20, 'Admin A', category='administrator', extra_services_qty=3.0, extra_services_pct=30.0,
+                     cosmo_qty=1.0, cosmo_sum=100.0, opz_qty=2.0, opz_pct=20.0, reviews_qty=4.0),
+        _board_group(21, 'Admin B', category='administrator', extra_services_qty=1.0, extra_services_pct=10.0,
+                     cosmo_qty=3.0, cosmo_sum=300.0, opz_qty=1.0, opz_pct=10.0, reviews_qty=2.0),
     ]
-    # Never on a board: a branch row (no staff id) and a person of neither category.
-    outsiders = [
-        group(None, 'Branch row', revenue=9999.0, extra_services_qty=9.0),
-        group(30, 'Nobody', category='unknown', revenue=9999.0, extra_services_qty=9.0, reviews_qty=9.0),
+
+
+def _board_outsiders():
+    """Never on a board: a branch row (no staff id) and a person of neither category."""
+    return [
+        _board_group(None, 'Branch row', revenue=9999.0, extra_services_qty=9.0),
+        _board_group(30, 'Nobody', category='unknown', revenue=9999.0, extra_services_qty=9.0, reviews_qty=9.0),
     ]
+
+
+def test_staff_leaderboards_break_ties_by_name_branch_and_numeric_ids():
+    """Rows that tie on the metric are ordered by name, branch title, then branch id and staff id as numbers."""
     branch_groups = [{
         'company_id': 1,
         'title': 'Salon',
         'metrics': [{'code': 'avg_check_total', 'plan': 100.0, 'fact': 80.0}],
     }]
 
-    payload = staff_leaderboards_payload(outsiders + tied + admins, branch_groups=branch_groups)
+    payload = staff_leaderboards_payload(
+        _board_outsiders() + _tied_barbers() + _board_admins(), branch_groups=branch_groups,
+    )
 
-    assert list(payload) == [
-        'extra_services_barber_rankings', 'extra_services_admin', 'extra_services_admin_rankings',
-        'cosmo_barber_rankings', 'cosmo_admin_rankings', 'opz_barber_rankings', 'opz_admin', 'opz_admin_rankings',
-        'reviews_admin', 'revenue_barber', 'avg_check_barber', 'avg_check_plan_branch', 'avg_check_plan_staff',
-    ]
-    assert order(payload['revenue_barber']) == [
+    assert payload['avg_check_plan_branch'][0]['pct'] == 80.0
+    assert _board_staff_order(payload['revenue_barber']) == [
         ('Anna', 'Beta', 7, 3),
         ('Anna', 'Zeta', 2, 2),
         ('Boris', 'Alpha', 9, 6),
@@ -414,16 +335,6 @@ def test_staff_leaderboards_payload_keeps_its_key_order_and_tie_breaks():
         ('Boris', 'Alpha', 10, 5),
     ]
     assert [row['value'] for row in payload['revenue_barber']] == [500.0] * 5
-    # Administrators have no revenue: no personal-revenue share, and no extra-service money at all.
-    assert list(payload['cosmo_barber_rankings']) == ['qty', 'sum', 'pct', 'avg']
-    assert list(payload['cosmo_admin_rankings']) == ['qty', 'sum', 'avg']
-    assert list(payload['extra_services_barber_rankings']) == ['qty', 'sum', 'pct', 'avg']
-    assert list(payload['extra_services_admin_rankings']) == ['qty', 'pct']
-    assert payload['extra_services_admin'] == payload['extra_services_admin_rankings']['qty']
-    assert payload['opz_admin'] == payload['opz_admin_rankings']['qty']
-    assert [row['staff'] for row in payload['reviews_admin']] == ['Admin A', 'Admin B']
-    for row in payload['extra_services_admin_rankings']['qty']:
-        assert not {'sum', 'avg', 'share_pct'} & set(row)
     ranked = {
         row['staff']
         for board in payload.values()
@@ -432,27 +343,45 @@ def test_staff_leaderboards_payload_keeps_its_key_order_and_tie_breaks():
     }
     assert ranked.isdisjoint({'Nobody', 'Branch row'})
 
-    # Extra-service revenue that could not be read: the amounts are null, not zero, and the payload says why.
-    unavailable = staff_leaderboards_payload(outsiders + tied + admins, extra_revenue_available=False)
+
+def test_administrator_boards_carry_no_revenue_share_and_no_extra_service_money():
+    payload = staff_leaderboards_payload(_board_outsiders() + _tied_barbers() + _board_admins())
+
+    assert set(payload['cosmo_barber_rankings']) == {'qty', 'sum', 'pct', 'avg'}
+    assert set(payload['cosmo_admin_rankings']) == {'qty', 'sum', 'avg'}
+    assert set(payload['extra_services_barber_rankings']) == {'qty', 'sum', 'pct', 'avg'}
+    assert set(payload['extra_services_admin_rankings']) == {'qty', 'pct'}
+    assert payload['extra_services_admin'] == payload['extra_services_admin_rankings']['qty']
+    assert payload['opz_admin'] == payload['opz_admin_rankings']['qty']
+    assert [row['staff'] for row in payload['reviews_admin']] == ['Admin A', 'Admin B']
+    for row in payload['extra_services_admin_rankings']['qty']:
+        assert not {'sum', 'avg', 'share_pct'} & set(row)
+
+
+def test_unreadable_extra_service_revenue_gives_null_amounts_not_zeros():
+    everyone = _board_outsiders() + _tied_barbers() + _board_admins()
+
+    unavailable = staff_leaderboards_payload(everyone, extra_revenue_available=False)
 
     assert unavailable['_partial_reasons'] == ['extra_service_revenue']
-    assert list(unavailable)[-1] == '_partial_reasons'
-    assert '_partial_reasons' not in payload
+    assert '_partial_reasons' not in staff_leaderboards_payload(everyone)
     barber_extras = unavailable['extra_services_barber_rankings']
     assert barber_extras['qty']
     assert all(row['sum'] is None and row['avg'] is None and row['share_pct'] == 16.67 for row in barber_extras['qty'])
     assert barber_extras['sum'] == [] and barber_extras['avg'] == []
 
-    # The money columns: amount, amount per piece, and the share of the group total (rounded like the display).
+
+def test_money_columns_are_amount_per_piece_and_the_share_of_the_group_total():
     money = staff_leaderboards_payload(
         [
-            group(1, 'Leader', extra_services_qty=6.0, extra_services_pct=33.333, cosmo_qty=3.0, cosmo_sum=300.0,
-                  revenue=1000.004),
-            group(2, 'Middle', extra_services_qty=2.0, cosmo_qty=1.0, cosmo_sum=100.0, revenue=400.0),
-            group(3, 'Last', extra_services_qty=1.0, cosmo_qty=1.0, cosmo_sum=0.0, revenue=0.0),
+            _board_group(1, 'Leader', extra_services_qty=6.0, extra_services_pct=33.333, cosmo_qty=3.0,
+                         cosmo_sum=300.0, revenue=1000.004),
+            _board_group(2, 'Middle', extra_services_qty=2.0, cosmo_qty=1.0, cosmo_sum=100.0, revenue=400.0),
+            _board_group(3, 'Last', extra_services_qty=1.0, cosmo_qty=1.0, cosmo_sum=0.0, revenue=0.0),
         ],
         extra_revenue_by_staff={1: 600.5, 2: 100.0},
     )
+
     extras = {row['staff']: row for row in money['extra_services_barber_rankings']['qty']}
     assert (extras['Leader']['sum'], extras['Leader']['avg'], extras['Leader']['share_pct']) == (600.5, 100.08, 66.67)
     assert extras['Leader']['pct'] == 33.33
@@ -465,26 +394,27 @@ def test_staff_leaderboards_payload_keeps_its_key_order_and_tie_breaks():
     # No revenue at all: the share of it is «no data», not 0 %.
     assert (cosmo['Last']['avg'], cosmo['Last']['pct'], cosmo['Last']['share_pct']) == (0.0, None, 0.0)
 
-    # Quantities and visits are whole numbers, half up; an average check is shown as it is.
+
+def test_board_quantities_round_half_up_and_percents_and_money_keep_their_decimals():
     half = staff_leaderboards_payload([
-        group(1, 'Half', extra_services_qty=2.5, cosmo_qty=2.5, cosmo_sum=10.0, opz_qty=2.5, clients=2.5,
-              avg_check_total=150.5),
+        _board_group(1, 'Half', extra_services_qty=2.5, cosmo_qty=2.5, cosmo_sum=10.0, opz_qty=2.5, clients=2.5,
+                     avg_check_total=150.5),
     ])
     assert half['extra_services_barber_rankings']['qty'][0]['qty'] == 3.0
     assert half['cosmo_barber_rankings']['qty'][0]['qty'] == 3.0
     assert half['opz_barber_rankings']['qty'][0]['qty'] == 3.0
     assert [(row['value'], row['visits']) for row in half['avg_check_barber']] == [(150.5, 3.0)]
 
-    # Percents keep two decimals and money keeps its kopecks: rounding either to a whole number is a visible lie.
     fine = staff_leaderboards_payload([
-        group(1, 'Fine', revenue=1000.456, opz_qty=1.0, opz_pct=33.333),
-        group(20, 'Fine admin', category='administrator', opz_qty=1.0, opz_pct=33.333),
+        _board_group(1, 'Fine', revenue=1000.456, opz_qty=1.0, opz_pct=33.333),
+        _board_group(20, 'Fine admin', category='administrator', opz_qty=1.0, opz_pct=33.333),
     ])
     assert fine['revenue_barber'][0]['value'] == 1000.46
     assert fine['opz_barber_rankings']['pct'][0]['pct'] == 33.33
     assert fine['opz_admin_rankings']['pct'][0]['pct'] == 33.33
 
-    # Average-check boards: no visits, no place on the board; the plan board ranks by completion, not by the fact.
+
+def test_average_check_boards_skip_staff_without_visits_and_the_plan_board_ranks_by_completion():
     def check_group(staff_id, title, *, plan, fact, clients):
         return {
             'staff_id': staff_id, 'title': title, 'company_id': 1, 'company_title': 'Salon', 'category': 'barber',
@@ -498,10 +428,16 @@ def test_staff_leaderboards_payload_keeps_its_key_order_and_tie_breaks():
         check_group(1, 'Steady', plan=100.0, fact=150.0, clients=10.0),
         check_group(2, 'Big tickets', plan=1000.0, fact=600.0, clients=5.0),
         check_group(3, 'No visits', plan=None, fact=999.0, clients=0.0),
+        check_group(4, 'Zero plan', plan=0.0, fact=100.0, clients=3.0),
+        check_group(5, 'Zed', plan=100.0, fact=130.0, clients=2.0),
+        check_group(6, 'Alpha', plan=100.0, fact=130.0, clients=2.0),
     ])
-    assert [row['staff'] for row in checks['avg_check_barber']] == ['Big tickets', 'Steady']
+
+    assert [row['staff'] for row in checks['avg_check_barber']] == [
+        'Big tickets', 'Steady', 'Alpha', 'Zed', 'Zero plan',
+    ]
     assert [(row['staff'], row['pct']) for row in checks['avg_check_plan_staff']] == [
-        ('Steady', 150.0), ('Big tickets', 60.0),
+        ('Steady', 150.0), ('Alpha', 130.0), ('Zed', 130.0), ('Big tickets', 60.0),
     ]
 
 
@@ -1215,7 +1151,8 @@ async def test_dashboard_plan_fact_lists_staff_plans_for_each_branch(async_sessi
     data = r.json()['data']
     assert data['view_scope'] == 'branch'
     assert 'branch_sections' not in data
-    assert [group['title'] for group in data['groups']] == ['Сеть', 'Salon 1', 'Salon 2']
+    assert [group['scope'] for group in data['groups']] == ['network', 'branch', 'branch']
+    assert [group['title'] for group in data['groups'][1:]] == ['Salon 1', 'Salon 2']
 
     assert r_company1.status_code == 200
     company1_groups = r_company1.json()['data']['groups']
@@ -1669,26 +1606,6 @@ async def test_plan_fact_lists_staff_with_facts_when_staff_plans_are_missing(asy
     barber_cells = {cell['code']: cell for cell in groups[1]['metrics']}
     assert barber_cells['revenue']['plan'] is None
     assert barber_cells['clients']['fact'] == 1.0
-
-
-@pytest.mark.asyncio
-async def test_plan_fact_builds_staff_leaderboards_only_when_asked(async_session):
-    async_session.add_all([
-        Group(id=1, title='G1'),
-        Company(id=1, title='Salon', group_id=1),
-        Staff(id=1, name='Barber', position='Барбер', company_id=1),
-    ])
-    await async_session.commit()
-    window = (date(2025, 1, 1), date(2025, 1, 31))
-
-    for company_id in (None, 1):
-        plain = await fetch_plan_fact(async_session, *window, company_id=company_id)
-        asked = await fetch_plan_fact(
-            async_session, *window, company_id=company_id, for_ratings=True
-        )
-        assert 'staff_leaderboards' not in plain
-        assert 'goods_kpi_execution' in plain
-        assert asked['staff_leaderboards']
 
 
 def test_staff_leaderboard_average_check_is_empty_without_quantity_or_revenue():

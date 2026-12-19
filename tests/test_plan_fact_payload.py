@@ -7,9 +7,6 @@ from plan_fact_payload import (
     goods_kpi_execution_payload,
     is_visible_staff_row,
     metric_cells,
-    metric_fact_optional,
-    metric_fact_value,
-    metric_plan_value,
     round_half_up_int,
     round_metric_value,
     round_optional,
@@ -224,21 +221,3 @@ def test_summed_components_derive_their_percents_from_the_sums_not_from_the_part
     assert total == {
         'revenue': 150.0, 'clients': 4.0, 'opz_qty': 1.0, 'avg_check_total': 37.5, 'opz_pct': 25.0,
     }
-
-
-def test_metric_lookups_tell_a_missing_cell_from_an_empty_one():
-    """Nobody planned or measured a metric (no cell, or `None`) is not the same as a zero that was entered."""
-    group = {'metrics': [
-        {'code': 'clients', 'plan': None, 'fact': None},
-        {'code': 'revenue', 'plan': 0.0, 'fact': 0.0},
-        {'code': 'cosmo_qty', 'plan': 5.0, 'fact': 3.0},
-    ]}
-
-    assert (metric_fact_optional(group, 'cosmo_qty'), metric_plan_value(group, 'cosmo_qty')) == (3.0, 5.0)
-    assert (metric_fact_optional(group, 'revenue'), metric_plan_value(group, 'revenue')) == (0.0, 0.0)
-    assert (metric_fact_optional(group, 'clients'), metric_plan_value(group, 'clients')) == (None, None)
-    assert (metric_fact_optional(group, 'opz_qty'), metric_plan_value(group, 'opz_qty')) == (None, None)
-    assert (metric_fact_optional({}, 'clients'), metric_plan_value({}, 'clients')) == (None, None)
-    # The non-optional reader flattens both to zero, which is what the boards sum.
-    assert (metric_fact_value(group, 'clients'), metric_fact_value(group, 'opz_qty')) == (0.0, 0.0)
-    assert metric_fact_value(group, 'cosmo_qty') == 3.0

@@ -203,7 +203,7 @@ test('403 on save (read-only demo) shows the forbidden message and does not relo
   assert.deepEqual(p.titles(), ['Beta', 'Alpha', 'Gamma']);
 });
 
-test('any other save error shows the server message verbatim, does not reload and keeps the unsaved order', async () => {
+test('any other save error shows the server message verbatim, does not reload and keeps the unsaved order and gives the button back', async () => {
   const p = setup();
   await p.load();
   p.move(0, 1);
@@ -215,6 +215,7 @@ test('any other save error shows the server message verbatim, does not reload an
   assert.equal(p.els.branchOrderError.textContent, 'boom');
   assert.equal(p.els.branchOrderSuccess.hidden, true);
   assert.equal(p.editor.dirty, true);
+  assert.equal(p.els.branchOrderSave.disabled, false);
 });
 
 test('a save clears the previous error and the previous success before it starts', async () => {
@@ -261,16 +262,6 @@ test('the clicked button is locked while the request is in flight and the reload
   await settle();
   assert.equal(q.els.branchOrderSave.disabled, true);
   assert.equal(q.els.branchOrderReset.disabled, false);
-});
-
-test('a failed save gives the button back so the owner can retry', async () => {
-  const p = setup();
-  await p.load();
-  p.move(0, 1);
-  p.script(fail('boom', 500));
-  p.click(p.els.branchOrderSave);
-  await settle();
-  assert.equal(p.els.branchOrderSave.disabled, false);
 });
 
 test('a platform admin without a tenant gets the pick-a-tenant hint instead of an error, and the editor is empty and clean', async () => {

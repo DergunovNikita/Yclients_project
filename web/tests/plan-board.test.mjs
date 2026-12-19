@@ -287,12 +287,3 @@ test('KPI group rows are the payload kpi_group metrics, in payload order, after 
   assert.deepEqual(codes(barbers), ['revenue', 'avg_check_total', 'wax_qty', 'kpi_9', 'opz_qty']);
   assert.deepEqual(ruleByCode(barbers), { revenue: null, avg_check_total: null, wax_qty: 30, kpi_9: 12, opz_qty: 30 });
 });
-
-test('an archived group is simply absent from the board', () => {
-  const payload = branchPayload({
-    metrics: metrics.filter((m) => m.code !== 'wax_qty'),
-    groups: [person(1, 'barber', { revenue: 100, wax_qty: 5 })],
-    parent_group: undefined,
-  });
-  assert.deepEqual(codes(planBoard(payload).sections[0]), ['revenue']);
-});

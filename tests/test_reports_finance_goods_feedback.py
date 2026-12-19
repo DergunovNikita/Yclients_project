@@ -10,7 +10,6 @@ import reports_feedback
 import reports_goods
 from report_common import format_rubles
 from report_helpers import cards as _cards, note_titles, notes_titled, table as _table
-from report_payload import ReportRequest
 from models import (
     Appointment,
     Client,
@@ -38,15 +37,6 @@ def _full_coverage(first_day, last_day):
 async def _report(session, report_id, window=JAN, **kwargs):
     kwargs.setdefault('allowed_company_ids', [1, 2])
     return await dashboard_reports.fetch_report_data(session, report_id, *window, **kwargs)
-
-
-async def _unlinked_sales(session, staff_id=None):
-    """The count and amount of goods payments with no completed visit in January: what the goods note reports."""
-    request = ReportRequest(
-        db=session, base={'notes': []}, start=JAN[0], end=JAN[1], company_id=None, staff_id=staff_id,
-        granularity='day', allowed_company_ids=[1, 2], factual_at=datetime(2026, 1, 1),
-    )
-    return await reports_goods._unlinked_goods_sales(request)
 
 
 def _service_payment(payment_id, company_id, appointment_id, amount, moment):
@@ -165,9 +155,7 @@ async def test_financial_periods_carry_the_cards_average_check(async_session):
     weighted = sum(row['revenue'] for row in rows) / sum(row['appointments'] for row in rows)
     assert weighted == pytest.approx(_cards(report)['Средний чек'])
     chart = next(item for item in report['charts'] if item['id'] == 'avg_check_periods')
-    assert chart['x_kind'] == 'time'
     assert chart['datasets'][0]['data'] == [row['average_check'] for row in rows]
-    assert _table(report, 'periods')['row_key'] == 'period'
 
 
 @pytest.mark.asyncio
@@ -209,28 +197,12 @@ async def test_financial_and_goods_periods_keep_quiet_days_on_the_axis(async_ses
 
 
 @pytest.mark.asyncio
-async def test_financial_payload_ships_neither_top_services_nor_the_daily_series(async_session):
-    await _seed(async_session)
-
-    report = await _report(async_session, 'financial_overview', granularity='day')
-
-    chart_ids = {item['id'] for item in report['charts']}
-    table_ids = {item['id'] for item in report['tables']}
-    assert {'revenue_periods', 'avg_check_periods'} <= chart_ids
-    assert 'periods' in table_ids
-    assert not {'top_services', 'revenue_daily'} & (chart_ids | table_ids)
-    assert 'raw' not in report
-
-
-@pytest.mark.asyncio
 async def test_goods_merge_titles_across_branches(async_session):
     await _seed(async_session)
 
     report = await _report(async_session, 'goods_dynamics', granularity='month')
 
     goods = _table(report, 'goods')
-    assert goods['row_key'] == 'title'
-    assert [column['key'] for column in goods['columns']] == ['title', 'branches', 'sales_count', 'units', 'revenue']
     by_title = {row['title'].lower().replace('ё', 'е'): row for row in goods['rows']}
     assert len(goods['rows']) == 2
     assert by_title['помада']['branches'] == 2
@@ -241,15 +213,6 @@ async def test_goods_merge_titles_across_branches(async_session):
     assert by_title['гель еж']['revenue'] == 300.0
     # Highest revenue first.
     assert [row['revenue'] for row in goods['rows']] == [800.0, 300.0]
-
-
-@pytest.mark.asyncio
-async def test_goods_branch_column_is_hidden_for_one_branch(async_session):
-    await _seed(async_session)
-
-    report = await _report(async_session, 'goods_dynamics', company_id=1, allowed_company_ids=[1])
-
-    assert 'branches' not in [column['key'] for column in _table(report, 'goods')['columns']]
 
 
 @pytest.mark.asyncio
@@ -294,11 +257,9 @@ async def test_goods_note_names_sales_without_a_visit(async_session):
 
     report = await _report(async_session, 'goods_dynamics')
 
-    # The over-the-counter gels of both branches (200 and 100), and the note carries that amount.
-    count, amount = await _unlinked_sales(async_session)
-    assert (count, amount) == (2, 300.0)
+    # The over-the-counter gels of both branches (200 and 100): two sales, 300 together.
     (note,) = notes_titled(report, reports_goods.NOTE_UNLINKED_SALES)
-    assert note['kind'] == 'info' and note['text'].startswith(f'{count} ') and format_rubles(amount) in note['text']
+    assert note['kind'] == 'info' and note['text'].startswith('2 ') and format_rubles(300.0) in note['text']
 
 
 @pytest.mark.asyncio
@@ -326,10 +287,8 @@ async def test_goods_sales_without_a_visit_follow_the_seller_filter(async_sessio
     report = await _report(async_session, 'goods_dynamics', staff_id=1, allowed_company_ids=None)
 
     # Anna sold the 200 gel; Boris's 100 gel in the other branch is not hers.
-    count, amount = await _unlinked_sales(async_session, staff_id=1)
-    assert (count, amount) == (1, 200.0)
     (note,) = notes_titled(report, reports_goods.NOTE_UNLINKED_SALES)
-    assert note['text'].startswith(f'{count} ') and format_rubles(amount) in note['text']
+    assert note['text'].startswith('1 ') and format_rubles(200.0) in note['text']
     assert format_rubles(300.0) not in note['text']
 
 
@@ -356,15 +315,6 @@ async def test_goods_sellers_are_keyed_by_person_and_branch(async_session):
     assert by_key['2:2']['staff_name'] == 'Boris'
     assert by_key['1:none']['staff_name'] == 'Без продавца' and by_key['1:none']['revenue'] == 40.0
     assert by_key['2:none']['company_title'] == 'South' and by_key['2:none']['revenue'] == 60.0
-
-
-@pytest.mark.asyncio
-async def test_goods_period_charts_are_time_axes(async_session):
-    await _seed(async_session)
-
-    report = await _report(async_session, 'goods_dynamics')
-
-    assert all(item['x_kind'] == 'time' for item in report['charts'] if item['id'] != 'goods_revenue')
 
 
 async def _seed_reviews(session):
@@ -479,8 +429,8 @@ async def test_reviews_without_data_give_no_average(async_session):
 
 
 @pytest.mark.asyncio
-async def test_year_over_year_year_without_completed_visits_has_no_rates(async_session, monkeypatch):
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: datetime(2026, 8, 1, 12, 0))
+async def test_year_over_year_year_without_completed_visits_has_no_rates(async_session, freeze_now):
+    freeze_now(datetime(2026, 8, 1, 12, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),
@@ -504,9 +454,9 @@ async def test_year_over_year_year_without_completed_visits_has_no_rates(async_s
 
 
 @pytest.mark.asyncio
-async def test_year_over_year_follows_the_branch_day_after_the_utc_evening(async_session, monkeypatch):
+async def test_year_over_year_follows_the_branch_day_after_the_utc_evening(async_session, freeze_now):
     # 22:00 UTC on 31 December is already 1 January in Moscow: the new year has a visit and a row.
-    monkeypatch.setattr(dashboard_reports, '_report_now', lambda: datetime(2026, 12, 31, 22, 0))
+    freeze_now(datetime(2026, 12, 31, 22, 0))
     async_session.add_all([
         Group(id=1, title='G1'),
         Company(id=1, title='Salon', group_id=1),

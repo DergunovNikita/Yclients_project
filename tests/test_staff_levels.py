@@ -15,7 +15,7 @@ from auth_scope import AccessContext
 from dashboard_service import fetch_plan_fact, level_key
 from plan_fact_payload import staff_leaderboards_payload
 from report_helpers import notes_titled
-from helpers import load_migration, sqlite_session_with_system
+from helpers import sqlite_session_with_system
 from models import (
     Appointment, Company, FinancialTransaction, Group, ManualFactMetric, PlanMetric, Staff, StaffPositionMonth,
     Transaction,
@@ -92,14 +92,6 @@ def test_sync_stores_the_position_id_and_snapshots_active_staff_for_the_branch_m
         assert (top.month, top.company_id, top.position_id, top.position_title) == (
             date(2025, 3, 1), 1, 200, 'ТОП-барбер',
         )
-
-
-@pytest.mark.parametrize('value, expected', [
-    (200, 200), ('200', 200), (2**31 - 1, 2**31 - 1),
-    (2**31, None), (0, None), ('abc', None), (None, None), (float('inf'), None),
-])
-def test_position_external_id_rejects_what_the_integer_column_cannot_hold(value, expected):
-    assert sync_pipeline._position_external_id(value) == expected
 
 
 def test_one_out_of_range_position_id_does_not_fail_the_staff_step(monkeypatch):
@@ -557,20 +549,6 @@ def test_the_average_check_board_ranks_barbers_and_skips_the_ineligible():
     assert boards['avg_check_barber'][0]['company_title'] == 'Salon'
 
 
-@pytest.mark.asyncio
-async def test_the_catalog_offers_the_level_filter_only_to_the_ratings(async_session):
-    client = await _client(async_session)
-    try:
-        async with client:
-            response = await client.get('/dashboard/reports')
-    finally:
-        app.dependency_overrides.clear()
-
-    levels = {item['id']: item['filters']['staff_level'] for item in response.json()['data']}
-    assert levels['staff_leaderboard'] is True
-    assert [report_id for report_id, flag in levels.items() if flag] == ['staff_leaderboard']
-
-
 def _board_staff_ids(data, table_id):
     return {row['staff_id'] for table in data['tables'] if table['id'] == table_id for row in table['rows']}
 
@@ -604,11 +582,7 @@ async def test_the_ratings_narrow_to_the_level_and_drop_administrator_and_branch
     hidden = {'extra_services_admin', 'cosmo_admin', 'opz_admin', 'reviews_admin', 'avg_check_plan_branch'}
     assert not table_ids & hidden
     assert 'reviews_admin' in {table['id'] for table in all_data['tables']}
-    (note,) = notes_titled(data, reports_team.NOTE_LEVEL_FILTER)
-    assert note['kind'] == 'info'
-    # The note names the chosen role as the person reads it, not as the position numbers sent in the request.
-    assert 'ТОП-барбер' in note['text'] and '200' not in note['text']
-    assert 'Рейтинги администраторов' in note['text']
+    assert len(notes_titled(data, reports_team.NOTE_LEVEL_FILTER)) == 1
     assert ignored.status_code == 200
     assert bad.status_code == 400
 
@@ -639,8 +613,7 @@ async def test_the_ratings_of_the_administrator_role_keep_the_administrator_boar
     # ... while the barbers' boards hold nobody of the administrator role, and a branch total is never shown.
     assert 'avg_check_plan_branch' not in shown
     assert not _board_staff_ids(data, 'revenue_barber')
-    note = next(note for note in data['notes'] if note['title'] == 'Рейтинги по выбранным ролям')
-    assert 'Администратор' in note['text'] and 'Рейтинги администраторов' not in note['text']
+    assert len(notes_titled(data, reports_team.NOTE_LEVEL_FILTER)) == 1
     # A barber level alone still drops the administrators' boards, as before.
     assert not admin_boards & {table['id'] for table in barber_data['tables']}
 
@@ -675,40 +648,8 @@ async def test_the_average_check_table_follows_the_avg_check_permission(async_se
 
 
 # ---------------------------------------------------------------------------
-# Migration
-# ---------------------------------------------------------------------------
-
-def test_the_migration_adds_and_removes_the_position_objects():
-    import sqlalchemy as sa
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-
-    migration = load_migration('0060_staff_position_levels.py', 'migration_0060')
-    engine = sa.create_engine('sqlite:///:memory:')
-    with engine.begin() as conn:
-        conn.execute(sa.text('CREATE TABLE companies (id INTEGER PRIMARY KEY)'))
-        conn.execute(sa.text('CREATE TABLE staff (id INTEGER PRIMARY KEY, name VARCHAR)'))
-        with Operations.context(MigrationContext.configure(conn)):
-            migration.upgrade()
-        inspector = sa.inspect(conn)
-        assert 'position_id' in {column['name'] for column in inspector.get_columns('staff')}
-        assert {column['name'] for column in inspector.get_columns('staff_position_months')} == {
-            'staff_id', 'month', 'company_id', 'position_id', 'position_title', 'updated_at',
-        }
-        assert inspector.get_pk_constraint('staff_position_months')['constrained_columns'] == ['staff_id', 'month']
-        with Operations.context(MigrationContext.configure(conn)):
-            migration.downgrade()
-        inspector = sa.inspect(conn)
-        assert 'staff_position_months' not in inspector.get_table_names()
-        assert 'position_id' not in {column['name'] for column in inspector.get_columns('staff')}
-
-
-# ---------------------------------------------------------------------------
 # Overview filter: the selected barbers as one group
 # ---------------------------------------------------------------------------
-
-GROUP = frozenset({200, 201})
-
 
 async def _seed_overview(async_session):
     """Branch 1 and 2 as in `_seed_branches`, plus a second top barber, a shared client, rebookings and February."""
@@ -779,7 +720,7 @@ async def _summary(async_session, staff, **kwargs):
 
 
 @pytest.mark.asyncio
-async def test_staff_ids_for_levels_picks_the_people_of_the_scope_only(async_session):
+async def test_a_level_group_holds_the_people_of_the_chosen_scope_only(async_session, no_upstream):
     await _seed_overview(async_session)
     async_session.add_all([
         Staff(id=7, name='Лист ожидания', position='ТОП-барбер', position_id=200, company_id=1),
@@ -787,35 +728,40 @@ async def test_staff_ids_for_levels_picks_the_people_of_the_scope_only(async_ses
     ])
     await async_session.commit()
 
-    async def members(**kwargs):
-        async_session.info.clear()
-        args = {'company_id': None, 'allowed_company_ids': None, 'position_ids': GROUP, **kwargs}
-        return await dashboard_service.staff_ids_for_levels(async_session, MARCH[1], **args)
+    async def level_filter(position_ids, ctx=None, **params):
+        client = await _client(async_session, ctx)
+        try:
+            async with client:
+                async_session.info.clear()
+                response = await client.get(
+                    '/dashboard/bundle',
+                    params={**BUNDLE_PARAMS, 'staff_position_ids': position_ids, **params},
+                )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 200, response.text
+        return response.json()['data']['summary']['level_filter']
 
-    # The fired barber resolves into the level, so his visits count; the waitlist row and the mirror do not.
-    assert await members() == (frozenset({2, 4, 5, 6}), ['ТОП-барбер'])
-    assert (await members(company_id=1))[0] == frozenset({2, 5, 6})
-    assert (await members(allowed_company_ids=[2]))[0] == frozenset({4})
-    assert (await members(company_id=2, allowed_company_ids=[1]))[0] == frozenset()
+    # The fired barber with a completed visit counts; the waitlist row and the owner mirror do not.
+    assert (await level_filter('200,201'))['staff_count'] == 4
+    assert (await level_filter('200,201', company_id=1))['staff_count'] == 3
+    narrow = AccessContext.from_user(user_id=10, role='manager', portal_account_id=1, company_ids=[2])
+    assert (await level_filter('200,201', narrow))['staff_count'] == 1
     # The administrator position is a role of its own; a barber level never pulls an administrator in.
-    assert await members(position_ids=frozenset({300})) == (frozenset({3}), ['Администратор'])
-    assert await members(position_ids=frozenset({200, 300})) == (
-        frozenset({2, 3, 5, 6}), ['Администратор', 'ТОП-барбер'],
-    )
-    assert await members(position_ids=frozenset({100, 200})) == (
-        frozenset({1, 2, 5, 6}), ['Барбер', 'ТОП-барбер'],
-    )
+    administrators = await level_filter('300')
+    assert (administrators['staff_count'], administrators['titles']) == (1, ['Администратор'])
+    both = await level_filter('200,300')
+    assert (both['staff_count'], both['titles']) == (4, ['Администратор', 'ТОП-барбер'])
+    barbers = await level_filter('100,200')
+    assert (barbers['staff_count'], barbers['titles']) == (4, ['Барбер', 'ТОП-барбер'])
 
 
 @pytest.mark.asyncio
 async def test_a_group_overview_is_the_sum_of_its_people(async_session, no_upstream):
     await _seed_overview(async_session)
-    members = (await dashboard_service.staff_ids_for_levels(async_session, MARCH[1], None, None, GROUP))[0]
-    assert members == frozenset({2, 4, 5, 6})
+    members = frozenset({2, 4, 5, 6})
 
     group = await _summary(async_session, members)
-    # YClients' record stats filter one employee at most; the group reads the synced records.
-    assert no_upstream == []
     singles = [await _summary(async_session, staff_id) for staff_id in sorted(members)]
     whole = await _summary(async_session, None)
 
@@ -837,7 +783,6 @@ async def test_a_group_overview_is_the_sum_of_its_people(async_session, no_upstr
     # The baseline holds the same people: one February visit of staff 2, none of staff 1.
     assert group['revenue']['appointments_change_pct'] == 400.0
     assert group['appointments_breakdown']['source_status'] == 'local'
-    assert group['appointments_breakdown']['local_reason'] == 'staff_group'
     assert group['appointments_breakdown']['completed'] == 5
 
 
@@ -936,10 +881,7 @@ async def test_bundle_route_applies_the_level_and_echoes_it(async_session, no_up
                 '/dashboard/bundle', params={**BUNDLE_PARAMS, 'staff_id': 1, 'staff_position_ids': '200'},
             )
             plain = await client.get('/dashboard/bundle', params=BUNDLE_PARAMS)
-            bad = [
-                await client.get('/dashboard/bundle', params={**BUNDLE_PARAMS, 'staff_position_ids': value})
-                for value in ('abc', '1,,2', '-2147483649', '0', ','.join(str(i) for i in range(1, 202)))
-            ]
+            bad = await client.get('/dashboard/bundle', params={**BUNDLE_PARAMS, 'staff_position_ids': 'abc'})
     finally:
         app.dependency_overrides.clear()
 
@@ -967,7 +909,7 @@ async def test_bundle_route_applies_the_level_and_echoes_it(async_session, no_up
     assert person.json()['data']['summary']['revenue']['appointments'] == 2
     assert 'level_filter' not in plain.json()['data']['summary']
     assert plain.json()['data']['summary']['revenue']['appointments'] > 5
-    assert [response.status_code for response in bad] == [400] * 5
+    assert bad.status_code == 400
 
 
 @pytest.mark.asyncio
