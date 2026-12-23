@@ -15,6 +15,7 @@ from config import (
     SYNC_WORKER_POLL_INTERVAL,
 )
 from database import Database, init_database
+from demo_activity import top_up_demo_if_due
 from models import SyncJob, YClientsCredential
 from sync_control import UNSCOPED_SUCCESS_STATE_KEY, SyncControlService
 from sync_jobs import SyncJobService
@@ -183,16 +184,17 @@ def main():
                 # Retention runs last (a failure must never delay enqueue) and must not escape this handler: main() has
                 # no except, so a raise would kill the worker. Only these bookkeeping deletes may fail silently;
                 # reap/enqueue above stay fatal. They run in the idle branch only, so a permanently backlogged worker
-                # never prunes (looks like 'never ran').
+                # never prunes (looks like 'never ran'). The daily demo top-up is best-effort in the same way.
                 for sweep in (
                     control.purge_old_runs_if_due,
                     jobs.purge_old_jobs_if_due,
                     control.purge_old_report_usage_if_due,
+                    top_up_demo_if_due,
                 ):
                     try:
                         sweep(db)
                     except Exception as exc:
-                        print(f'⚠ Retention sweep {sweep.__name__} failed: {exc}')
+                        print(f'⚠ Idle sweep {sweep.__name__} failed: {exc}')
                         try:
                             db.rollback()
                         except Exception as rollback_exc:

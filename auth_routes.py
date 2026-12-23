@@ -36,6 +36,7 @@ from auth_service import (
     create_access_token,
     email_cooldown_active,
     hash_password,
+    is_dismissed_in_yclients,
     load_user_access_branch_ids,
     normalize_email,
     send_password_reset_email,
@@ -118,6 +119,7 @@ def _user_payload(
     yandex_pay_scope: str | None = None,
     yandex_pay_daily_from: str | None = None,
     needs_staff_link: bool = False,
+    dismissed: bool = False,
     permissions: list[str] | None = None,
 ) -> dict:
     payload = {
@@ -140,6 +142,8 @@ def _user_payload(
         'manageable': manageable,
         'password_changed': user.password_changed_at is not None,
         'needs_staff_link': needs_staff_link,
+        # Linked to YClients and fired on every linked row: access is closed. Only the Team list fills it.
+        'dismissed_in_yclients': dismissed,
         # Effective `role_capabilities` codes; only the caller's own `/auth/me` fills it, other payloads say `None`.
         'permissions': permissions,
     }
@@ -232,6 +236,9 @@ async def login(
         raise HTTPException(status_code=401, detail='Invalid email or password')
     if not user.is_active:
         raise HTTPException(status_code=403, detail='Account disabled')
+    if await is_dismissed_in_yclients(db, user):
+        # The SPA translates this detail (`errorMessage` in web/src/auth.js).
+        raise HTTPException(status_code=403, detail='Account closed: the employee is dismissed in YClients')
     if AUTH_EMAIL_VERIFY_REQUIRED and user.email_verified_at is None:
         raise HTTPException(status_code=403, detail='Email verification required')
 

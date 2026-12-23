@@ -27,7 +27,11 @@ const account = (id, role, companyIds, fullName) => ({
   id, email: `user${id}@example.test`, full_name: fullName, role, company_ids: companyIds,
   is_active: true, is_portal_user: true, manageable: true,
 });
-const USERS = [account(10, 'owner', [], 'Olga'), account(11, 'manager', [7], 'Max')];
+const USERS = [
+  account(10, 'owner', [], 'Olga'),
+  account(11, 'manager', [7], 'Max'),
+  { ...account(12, 'manager', [7], 'Fay'), dismissed_in_yclients: true },
+];
 
 const MATRIX_PATH = '/dashboard/metric-visibility';
 let heldMatrix = null; // set by a test: the next matrix read of the given tenant waits for `release`
@@ -41,6 +45,9 @@ const routes = {
   'PATCH /auth/admin/users/10': () => ({ data: {} }),
   'PATCH /auth/admin/users/11': () => ({ data: {} }),
   'DELETE /auth/admin/users/11': () => ({ data: {} }),
+  'GET /auth/admin/users/12/staff-links': () => ({
+    data: { branches: [{ company_id: 7, linked: [{ staff_id: 70, name: 'Fay', fired: true }], candidates: [] }] },
+  }),
   'GET /auth/admin/initial-passwords': () => ({ data: [] }),
   'GET /auth/admin/yclients-credentials': () => ({ data: [] }),
   [`GET ${MATRIX_PATH}`]: async (query, request) => {
@@ -281,6 +288,16 @@ test('deleting a user re-reads the pending invites too', async () => {
   click(doc.querySelector('[data-delete-user="11"]'));
   click(byId('confirm-delete'));
   await until(() => count('GET /auth/admin/initial-passwords') === invites + 1, 'the pending invites to be re-read');
+});
+
+test('a dismissed account of a role that takes no link still opens the link window, where the row is unlinked', async () => {
+  // A manager has no «link to YClients» row menu item, so the badge is the only way to the unlink button.
+  const badge = doc.querySelector('button.role-badge[data-link-user="12"]');
+  assert.equal(Boolean(badge), true);
+  click(badge);
+  await until(() => Boolean(doc.querySelector('#link-staff-list [data-unlink-staff="70"]')), 'the linked row to be offered');
+  assert.equal(byId('link-staff-modal').hidden, false);
+  click(byId('close-link-staff'));
 });
 
 test('every request the page made was one the test knew', () => {

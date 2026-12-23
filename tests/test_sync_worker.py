@@ -84,6 +84,8 @@ def test_main_builds_database_once_across_several_idle_ticks(monkeypatch):
     monkeypatch.setattr(sync_worker, 'init_database', lambda *a, **k: _FakeDatabase())
     monkeypatch.setattr(sync_worker, 'SyncJobService', _FakeJobs)
     monkeypatch.setattr(sync_worker, 'SyncControlService', _FakeControl)
+    demo_top_ups = []
+    monkeypatch.setattr(sync_worker, 'top_up_demo_if_due', demo_top_ups.append)
     monkeypatch.setattr(sync_worker, 'enqueue_auto_sync_jobs_if_due', lambda db, *a, **k: {'enqueued': 0})
     monkeypatch.setattr(sync_worker, 'parse_args', lambda: types.SimpleNamespace(once=False))
 
@@ -107,6 +109,8 @@ def test_main_builds_database_once_across_several_idle_ticks(monkeypatch):
     # ever opened its own Database the instance count above would have caught it, and this
     # pins that it actually ran on every idle tick rather than being skipped entirely.
     assert len(_FakeJobs.purge_sessions) == 5
+    # The idle pass offers the demo its daily top-up too.
+    assert len(demo_top_ups) == 5
 
 
 class _ExplodingSession(_FakeSession):
@@ -174,6 +178,7 @@ def _run_worker_ticks(monkeypatch, database_class, jobs_class, control_class, ti
     monkeypatch.setattr(sync_worker, 'init_database', lambda *a, **k: database_class())
     monkeypatch.setattr(sync_worker, 'SyncJobService', jobs_class)
     monkeypatch.setattr(sync_worker, 'SyncControlService', control_class)
+    monkeypatch.setattr(sync_worker, 'top_up_demo_if_due', lambda db: None)
     monkeypatch.setattr(sync_worker, 'enqueue_auto_sync_jobs_if_due', counting_enqueue)
     monkeypatch.setattr(sync_worker, 'parse_args', lambda: types.SimpleNamespace(once=False))
 

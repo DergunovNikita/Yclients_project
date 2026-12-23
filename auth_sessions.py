@@ -13,7 +13,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from auth_service import TOKEN_PURPOSE_RESET, hash_token, invalidate_email_tokens
+from auth_service import TOKEN_PURPOSE_RESET, hash_token, invalidate_email_tokens, is_dismissed_in_yclients
 from clock import utcnow
 from config import (
     AUTH_COOKIE_DOMAIN,
@@ -166,7 +166,7 @@ async def rotate_session(
     user = (
         await db.execute(select(PortalUser).where(PortalUser.id == refresh.user_id))
     ).scalar_one_or_none()
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or await is_dismissed_in_yclients(db, user):
         raise HTTPException(status_code=401, detail='User inactive')
 
     raw_rotated_refresh = secrets.token_urlsafe(48)

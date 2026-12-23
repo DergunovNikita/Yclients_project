@@ -162,9 +162,9 @@ def effective_staff_selection(
     """Clamp a personal role to its own staff rows inside the resolved branch scope.
 
     A role outside `STAFF_VIEW_ROLES` is personal by definition, so an unresolved staff row
-    is a refusal, not a pass. YClients can fire an employee while their portal login stays
-    active — `load_portal_user_staff_rows` then returns nothing — and falling through would
-    hand that stale login the whole branch instead of one row.
+    is a refusal, not a pass. A personal login can have no live staff row (a dismissed one is stopped
+    before this, see `dismissed_in_yclients`; another may simply have none yet), and falling through would
+    hand it the whole branch instead of one row.
 
     A person owns one row per branch they work in, so the clamp is a set, narrowed to the request's branch
     scope (`company_id` or `allowed_company_ids`; the user's own branches when neither is given). Nothing

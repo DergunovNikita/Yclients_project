@@ -787,12 +787,15 @@
     "passwordTooLong": "Пароль слишком длинный: не больше 72 байт.",
     "needsStaffLink": "Не привязан к YClients",
     "needsStaffLinkHint": "В части филиалов у учётки нет сотрудника YClients — показатели нулевые. Нажмите, чтобы привязать.",
+    "dismissedInYclients": "Уволен в YClients · доступ закрыт",
+    "dismissedInYclientsHint": "Все привязанные сотрудники YClients уволены, вход закрыт. Доступ вернётся после восстановления в YClients или открепления строки.",
     "invitesUnavailable": "Письма с приглашением на этом сервере не отправляются: передайте логин и пароль сотруднику лично.",
     "invitesUnavailableShort": "Почта не настроена"
   },
   "authErrors": {
     "invalidCredentials": "Неверный email или пароль.",
     "accountDisabled": "Аккаунт отключён.",
+    "accountDismissed": "Доступ закрыт: сотрудник уволен в YClients. Обратитесь к руководителю.",
     "temporaryUnavailable": "Сервис временно недоступен. Попробуйте ещё раз чуть позже.",
     "serviceUnavailable": "Сервис временно недоступен. Обновите страницу.",
     "authenticationRequired": "Требуется вход.",

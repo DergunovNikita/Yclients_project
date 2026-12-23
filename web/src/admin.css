@@ -354,7 +354,8 @@ table.admin-table th {
   font-weight: 600;
 }
 
-/* An admin/barber account with no YClients row behind it: it reads zeros until linked. A button when it can open the link. */
+/* Trouble with the YClients link: no row (the account reads zeros) or a fired one (access closed). A button when it
+   can open the link. */
 .role-badge--warn {
   margin-left: 6px;
   border: 1px solid var(--warn-border);

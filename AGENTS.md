@@ -115,7 +115,7 @@
 docker compose up -d                    # postgres, api, worker
 docker compose run --rm migrate         # alembic migrations
 docker compose run --rm sync            # разовая синхронизация
-python -m scripts.seed_demo             # host: провижининг встроенного read-only demo tenant в основной БД
+python -m scripts.seed_demo             # host: провижининг встроенного read-only demo tenant в основной БД (и долив до сегодня)
 cd web && npm run dev                   # frontend: http://127.0.0.1:5173
 ```
 
@@ -217,7 +217,8 @@ cd web && npm run dev
   `historical_source_coverage_v1:company:<id>`; ключи `transactional_state_key` / `historical_coverage_state_key` и имена
   источников покрытия `PERSONAL_ACCOUNT_SOURCE` / `STAFF_SCHEDULE_SOURCE` живут в `sync_control.py`, API и дашборд импортируют
   их оттуда, не из `sync_pipeline`), `last_successful_sync_at` (виджет статуса), `last_unscoped_sync_at` (гейт автосинка) и три
-  отметки чисток (`last_run_retention_at`, `last_job_retention_at`, `last_report_usage_retention_at`). Состояние прогонов — в
+  отметки чисток (`last_run_retention_at`, `last_job_retention_at`, `last_report_usage_retention_at`), `last_demo_top_up_day`
+  (день филиала, за который воркер уже долил демо; читает и пишет `demo_activity.top_up_demo_if_due`). Состояние прогонов — в
   `sync_runs`; `create_run` / `finish_run` ключей `last_run_*` / `last_successful_run_id` не пишут. Новый ключ — только вместе с читателем.
 - **Прогресс прогона — best-effort.** `progress_callback` вызывается из `run_sync_step` и `emit_progress` через `_notify_progress`:
   сбой записи (например, оборванное соединение `control_db` в `sync_orchestrator`) печатает одну строку с именем класса исключения,

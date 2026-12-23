@@ -24,6 +24,7 @@ from database import get_async_db
 from open_paths import OPEN_PATHS
 from models import PortalMetricVisibility, PortalRefreshToken, PortalUser
 from plan_config import ALL_MONEY_CODES, CONFIGURABLE_MONEY_ROLES, default_money_codes_for_role
+from portal_staff_sync import can_be_dismissed, dismissed_in_yclients
 from role_capabilities import effective_capabilities
 from sync_security import secure_equals
 
@@ -70,12 +71,19 @@ async def _user_from_token(
             )
         return user, AccessContext.from_user(user.id, user.role, None, None, is_demo=bool(user.is_demo))
 
+    # One query answers both the dismissal gate and the self-scope clamp; the owner needs neither.
+    linked_rows = []
+    if can_be_dismissed(user) or user.role not in BRANCH_SCOPE_ROLES:
+        linked_rows = await load_portal_user_staff_rows(db, user.id)
+    if dismissed_in_yclients(user, linked_rows):
+        raise HTTPException(status_code=401, detail='User not found or inactive')
+
     branch_ids = await load_user_access_branch_ids(db, user)
     staff_keys: tuple[tuple[int, int], ...] = ()
     staff_id = None
     if user.role not in BRANCH_SCOPE_ROLES:
         # One staff row per branch, so someone working in two points owns two of them.
-        staff_rows = await load_portal_user_staff_rows(db, user.id)
+        staff_rows = [(row.company_id, row.id) for row in linked_rows if row.fired == 0]
         staff_keys = tuple(
             (company_id, row_staff_id)
             for company_id, row_staff_id in staff_rows

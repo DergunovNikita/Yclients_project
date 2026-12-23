@@ -415,9 +415,9 @@ def report_requires_financials(report_id: str) -> bool:
     return True if definition is None else definition.requires_financials
 
 
-# The demo tenant is seeded, not synced: it holds a few months of activity and no
-# SyncSourceState coverage at all. year_over_year certifies whole years against
-# that coverage, so for demo it can only ever render every metric as unknown.
+# The demo tenant is generated, not synced: it holds a rolling half-year (`demo_activity`).
+# year_over_year certifies whole years against sync coverage, so for demo it can only
+# ever render every metric as unknown.
 DEMO_UNAVAILABLE_REPORTS = frozenset({'year_over_year', 'yandex_pay_shifts', REPORT_USAGE_ID})
 
 

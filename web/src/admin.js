@@ -582,7 +582,7 @@ async function loadStaffLinks() {
 }
 
 async function openLinkStaffModal(user) {
-  if (!canLinkStaff(user)) return;
+  if (!canLinkStaff(user) && !canReviewDismissal(user)) return;
   linkingUser = user;
   hideFieldError(linkStaffErrorEl);
   linkStaffSuccessEl.hidden = true;
@@ -829,6 +829,22 @@ function roleBadge(role) {
   return `<span class="${escapeHtml(cls)}">${escapeHtml(roleLabel(role))}</span>`;
 }
 
+// Every linked YClients row is fired, so the account cannot sign in. The badge opens the link modal, where unlinking the
+// fired row reopens access; it is offered for every role, not only the linkable ones.
+function canReviewDismissal(user) {
+  return Boolean(user?.dismissed_in_yclients && user.is_portal_user && user.manageable && canManageUsers());
+}
+
+function dismissedBadge(user) {
+  if (!user?.dismissed_in_yclients) return '';
+  const label = escapeHtml(t('admin.dismissedInYclients'));
+  const hint = escapeHtml(t('admin.dismissedInYclientsHint'));
+  if (canReviewDismissal(user)) {
+    return `<button type="button" class="role-badge role-badge--warn" data-link-user="${escapeHtml(user.id)}" title="${hint}">${label}</button>`;
+  }
+  return `<span class="role-badge role-badge--warn" title="${hint}">${label}</span>`;
+}
+
 // An admin/barber account with no YClients row in some of its branches reads zeros there. The badge is the way to fix it:
 // it opens the same link modal as the row menu.
 function needsLinkBadge(user) {
@@ -916,7 +932,7 @@ function renderUsers() {
         <td>${escapeHtml(user.staff_id ?? user.id ?? '—')}</td>
         <td>${user.is_portal_user ? escapeHtml(user.email) : '—'}${user.id === currentUserId ? ` <span class="user-you">${escapeHtml(t('admin.you'))}</span>` : ''}</td>
         <td>${escapeHtml(user.full_name || '—')}</td>
-        <td>${roleBadge(user.role)}${needsLinkBadge(user)}</td>
+        <td>${roleBadge(user.role)}${dismissedBadge(user) || needsLinkBadge(user)}</td>
         <td><span class="status-dot ${user.email_verified ? 'ok' : ''}">${user.is_portal_user ? escapeHtml(user.email_verified ? t('admin.confirmed') : t('admin.pending')) : '—'}</span></td>
         <td>${escapeHtml(branchTitles(user.company_ids))}</td>
         <td class="admin-table__cell-actions">${actions}</td>

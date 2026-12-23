@@ -472,6 +472,8 @@ function errorMessage(response, payload) {
     message = t('authErrors.invalidCredentials');
   } else if (response.status === 403 && String(message).toLowerCase().includes('account disabled')) {
     message = t('authErrors.accountDisabled');
+  } else if (response.status === 403 && String(message).toLowerCase().includes('dismissed in yclients')) {
+    message = t('authErrors.accountDismissed');
   } else if ([502, 503, 504].includes(response.status)) {
     message = t('authErrors.temporaryUnavailable');
   } else if (

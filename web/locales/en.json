@@ -787,12 +787,15 @@
     "passwordTooLong": "The password is too long: 72 bytes at most.",
     "needsStaffLink": "Not linked to YClients",
     "needsStaffLinkHint": "In some branches this account has no YClients staff row, so its numbers are zero. Click to link.",
+    "dismissedInYclients": "Dismissed in YClients · access closed",
+    "dismissedInYclientsHint": "Every linked YClients employee is dismissed, so sign-in is closed. Access returns after a rehire in YClients or once the row is unlinked.",
     "invitesUnavailable": "Invite e-mails are not sent from this server: hand the login and password to the person directly.",
     "invitesUnavailableShort": "Mail is not set up"
   },
   "authErrors": {
     "invalidCredentials": "Invalid email or password.",
     "accountDisabled": "Account disabled.",
+    "accountDismissed": "Access closed: the employee is dismissed in YClients. Contact your manager.",
     "temporaryUnavailable": "The service is temporarily unavailable. Please try again shortly.",
     "serviceUnavailable": "The service is temporarily unavailable. Refresh the page.",
     "authenticationRequired": "Authentication required.",

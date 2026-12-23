@@ -71,6 +71,7 @@ from portal_staff_link import (
     unlink_staff,
 )
 from portal_staff_sync import (
+    dismissed_in_yclients,
     detach_portal_user_staff,
     is_mirror_row,
     list_unlinked_staff,
@@ -329,14 +330,14 @@ async def admin_list_portal_accounts(
 
 async def _load_staff_links(
     db: AsyncSession, portal_user_ids: list[int]
-) -> tuple[dict[int, int], dict[int, set[int]]]:
-    """Per user: the id of the first live staff row, and the branches that hold a linked row of YClients.
+) -> tuple[dict[int, int], dict[int, set[int]], dict[int, list]]:
+    """Per user: the id of the first live staff row, the branches that hold a linked row of YClients, and all rows.
 
     A mirror row is the portal's own placeholder, not a link; a fired linked row still counts, as it does for
     `portal_staff_link` (a branch with one takes no second link).
     """
     if not portal_user_ids:
-        return {}, {}
+        return {}, {}, {}
     rows = (
         await db.execute(
             select(
@@ -353,12 +354,14 @@ async def _load_staff_links(
     ).all()
     staff_ids: dict[int, int] = {}
     linked_companies: dict[int, set[int]] = {}
+    rows_by_user: dict[int, list] = {}
     for row in rows:
+        rows_by_user.setdefault(row.portal_user_id, []).append(row)
         if not row.fired:
             staff_ids.setdefault(row.portal_user_id, row.id)
         if not is_mirror_row(row):
             linked_companies.setdefault(row.portal_user_id, set()).add(row.company_id)
-    return staff_ids, linked_companies
+    return staff_ids, linked_companies, rows_by_user
 
 
 async def _load_access_branch_ids_by_user(db: AsyncSession, users: list[PortalUser]) -> dict[int, list[int]]:
@@ -419,7 +422,9 @@ async def admin_list_users(
             await db.commit()
 
     payload = []
-    staff_ids_by_user, linked_companies_by_user = await _load_staff_links(db, [user.id for user in users])
+    staff_ids_by_user, linked_companies_by_user, staff_rows_by_user = await _load_staff_links(
+        db, [user.id for user in users]
+    )
     branch_ids_by_user = await _load_access_branch_ids_by_user(db, users)
     for user in users:
         branch_ids = branch_ids_by_user[user.id]
@@ -427,13 +432,17 @@ async def admin_list_users(
             manageable = user.id != actor.id and can_manage_user(
                 actor.role, actor_branch_ids, user.role, branch_ids
             )
+            dismissed = dismissed_in_yclients(user, staff_rows_by_user.get(user.id, []))
             payload.append(
                 _user_payload(
                     user,
                     branch_ids,
                     manageable=manageable,
                     staff_id=staff_ids_by_user.get(user.id),
-                    needs_staff_link=_needs_staff_link(user, branch_ids, linked_companies_by_user.get(user.id, set())),
+                    # One badge per row: a dismissed account says so, not that a link is missing.
+                    needs_staff_link=not dismissed
+                    and _needs_staff_link(user, branch_ids, linked_companies_by_user.get(user.id, set())),
+                    dismissed=dismissed,
                 )
             )
 
@@ -836,7 +845,7 @@ async def admin_list_initial_passwords(
         PortalUser.is_demo.is_(False),
         PortalUser.last_login_at.is_(None),
     )
-    staff_ids_by_user, _ = await _load_staff_links(db, [user.id for user in users])
+    staff_ids_by_user, _, _ = await _load_staff_links(db, [user.id for user in users])
     branch_ids_by_user = await _load_access_branch_ids_by_user(db, users)
 
     payload = []
@@ -883,6 +892,8 @@ async def admin_distribute_credentials(
     actor_role = actor.role
     actor_id = actor.id
     branch_ids_by_user = await _load_access_branch_ids_by_user(db, users)
+    _, _, staff_rows_by_user = await _load_staff_links(db, list(users_by_id))
+    dismissed_ids = {user.id for user in users if dismissed_in_yclients(user, staff_rows_by_user.get(user.id, []))}
 
     sent: list[dict] = []
     skipped: list[dict] = []
@@ -897,6 +908,10 @@ async def admin_distribute_credentials(
         user_email, user_role = profiles[user_id]
         if not can_manage_user(actor_role, actor_branch_ids, user_role, branch_ids_by_user[user_id]):
             errors.append({'user_id': user_id, 'email': user_email, 'reason': 'Access denied'})
+            continue
+        if user_id in dismissed_ids:
+            # An invite would lead to a refused sign-in; an error, so the admin reads the reason.
+            errors.append({'user_id': user_id, 'email': user_email, 'reason': 'Dismissed in YClients'})
             continue
         if not is_deliverable_portal_email(user_email):
             skipped.append({

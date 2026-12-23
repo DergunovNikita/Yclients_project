@@ -6,6 +6,9 @@ synthetic companies marked ``source_type='demo'`` and owned by a single
 passwordless demo user (``demo@portal.local``, ``is_demo=True``). Login happens
 only via the passwordless demo endpoint, never with the stored password.
 
+The activity itself comes from ``demo_activity.top_up_demo``, the same function the sync worker tops the demo up
+with every day, so a re-run also brings the demo up to today.
+
 Run: ``python -m scripts.seed_demo`` (or ``python scripts/seed_demo.py``).
 """
 from __future__ import annotations
@@ -25,28 +28,28 @@ from auth_hierarchy import TENANT_OWNER_ROLE
 from auth_service import generate_bootstrap_password, hash_password, normalize_email
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from database import init_database
+from demo_activity import DEMO_SOURCE_TYPE, WINDOW_DAYS, top_up_demo
 from models import (
     Company,
     PortalAccount,
     PortalBranch,
     PortalUser,
 )
-from seed_fake_data import seed_activity, seed_companies
+from seed_fake_data import seed_companies
 
 DEMO_EMAIL = 'demo@portal.local'
-DEMO_SOURCE_TYPE = 'demo'
 DEMO_ACCOUNT_LABEL = 'Demo'
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Provision the shared demo tenant')
     parser.add_argument('--companies', type=int, default=3, help='Demo branches to generate')
-    parser.add_argument('--days', type=int, default=120, help='How many days of activity to generate')
+    parser.add_argument('--days', type=int, default=WINDOW_DAYS, help='Days of activity kept and generated')
     parser.add_argument('--seed', type=int, default=42, help='Random seed for reproducible data')
     parser.add_argument('--clients-per-company', type=int, default=240)
     parser.add_argument('--staff-per-company', type=int, default=8)
     parser.add_argument('--goods-per-company', type=int, default=30)
-    parser.add_argument('--appointments-per-day-min', type=int, default=6)
+    parser.add_argument('--appointments-per-day-min', type=int, default=10)
     parser.add_argument('--appointments-per-day-max', type=int, default=16)
     args = parser.parse_args()
     if args.companies < 1:
@@ -70,18 +73,15 @@ def _demo_company_ids(db, account_id: int) -> list[int]:
     return [row[0] for row in rows]
 
 
-def generate_demo_data(db, args: argparse.Namespace, account_id: int) -> list[int]:
-    """Create synthetic companies + activity, marking them as demo. Returns their ids.
+def generate_demo_companies(db, args: argparse.Namespace, account_id: int) -> list[int]:
+    """Create the demo companies with their catalogs, staff and clients. Returns their ids.
 
-    Companies are inserted with ``source_type='demo'`` in ``seed_companies``' own
-    committed transaction (before activity generation), so a mid-run failure
-    leaves them discoverable by the idempotency guard on retry instead of being
-    re-seeded as duplicates.
+    ``seed_companies`` commits them as ``source_type='demo'`` before any activity is generated, so a mid-run failure
+    leaves them discoverable by the idempotency guard on retry instead of being re-seeded as duplicates.
     """
-    rng = random.Random(args.seed)
     refs = seed_companies(
         db,
-        rng,
+        random.Random(args.seed),
         companies_count=args.companies,
         clients_per_company=args.clients_per_company,
         staff_per_company=args.staff_per_company,
@@ -90,18 +90,7 @@ def generate_demo_data(db, args: argparse.Namespace, account_id: int) -> list[in
         portal_account_id=account_id,
         negative_ids=True,
     )
-    company_ids = [ref.company.id for ref in refs]
-
-    seed_activity(
-        db,
-        rng,
-        refs=refs,
-        days=args.days,
-        appt_min=args.appointments_per_day_min,
-        appt_max=args.appointments_per_day_max,
-        negative_ids=True,
-    )
-    return company_ids
+    return [ref.company.id for ref in refs]
 
 
 def get_or_create_demo_account(db) -> PortalAccount:
@@ -194,11 +183,14 @@ def main() -> int:
             print(f'Demo data already present ({len(company_ids)} branches) — reusing.')
         else:
             print(f'Generating demo data: companies={args.companies}, days={args.days}')
-            company_ids = generate_demo_data(db, args, account.id)
+            company_ids = generate_demo_companies(db, args, account.id)
 
         ensure_branches(db, account.id, company_ids)
         user = ensure_demo_user(db, account.id)
         db.commit()
+        top_up_demo(
+            db, window_days=args.days, visits=(args.appointments_per_day_min, args.appointments_per_day_max)
+        )
         print(f'Demo tenant ready: account_id={account.id}, user={user.email}, branches={len(company_ids)}')
 
         print('Demo tenant provisioned successfully')

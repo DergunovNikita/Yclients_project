@@ -13,7 +13,7 @@ from email.utils import formatdate, make_msgid, parseaddr
 
 import bcrypt
 import jwt
-from sqlalchemy import delete, select, update
+from sqlalchemy import Row, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
@@ -35,6 +35,7 @@ from config import (
     smtp_is_configured,
 )
 from models import PortalBranch, PortalEmailToken, PortalUser, PortalUserBranch, Staff
+from portal_staff_sync import can_be_dismissed, dismissed_in_yclients
 
 TOKEN_PURPOSE_VERIFY = 'verify'
 TOKEN_PURPOSE_RESET = 'reset'
@@ -204,23 +205,20 @@ async def load_user_access_branch_ids(db: AsyncSession, user: PortalUser) -> lis
     return await load_user_branch_ids(db, user.id)
 
 
-async def load_portal_user_staff_rows(db: AsyncSession, user_id: int) -> list[tuple[int | None, int]]:
-    """(company_id, staff_id) rows a portal user owns — one per branch they work in.
-
-    Rows without a branch are kept: they cannot belong to a branch-scoped pair, but they
-    still count as "this user is a staff member" for the self-scope clamp.
-    """
-    rows = (
+async def load_portal_user_staff_rows(db: AsyncSession, user_id: int) -> list[Row]:
+    """Every `staff` row of a portal user, fired ones included: `dismissed_in_yclients` needs them."""
+    return (
         await db.execute(
-            select(Staff.company_id, Staff.id)
-            .where(Staff.portal_user_id == user_id, Staff.fired == 0)
+            select(Staff.company_id, Staff.id, Staff.fired, Staff.source_type)
+            .where(Staff.portal_user_id == user_id)
             .order_by(Staff.id.asc())
         )
     ).all()
-    return [
-        (int(row.company_id) if row.company_id is not None else None, int(row.id))
-        for row in rows
-    ]
+
+
+async def is_dismissed_in_yclients(db: AsyncSession, user: PortalUser) -> bool:
+    """`dismissed_in_yclients` for a door that has no staff rows loaded yet."""
+    return can_be_dismissed(user) and dismissed_in_yclients(user, await load_portal_user_staff_rows(db, user.id))
 
 
 async def set_user_branches(db: AsyncSession, user_id: int, company_ids: list[int]) -> None:

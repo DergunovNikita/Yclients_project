@@ -331,26 +331,15 @@ def seed_activity(
     days: int,
     appt_min: int,
     appt_max: int,
-    negative_ids: bool = False,
 ) -> None:
     start = utcnow().date() - timedelta(days=days)
     end = utcnow().date()
-    appointment_id = next_negative_pk(db, Appointment, "id") if negative_ids else next_pk(db, Appointment, "id", 1)
-    transaction_id = next_negative_pk(db, Transaction, "id") if negative_ids else next_pk(db, Transaction, "id", 1)
-    financial_id = (
-        next_negative_pk(db, FinancialTransaction, "id")
-        if negative_ids
-        else next_pk(db, FinancialTransaction, "id", 1)
-    )
-    goods_tx_id = (
-        next_negative_pk(db, GoodTransaction, "id")
-        if negative_ids
-        else next_pk(db, GoodTransaction, "id", 1)
-    )
-    comment_id = next_negative_pk(db, Comment, "id") if negative_ids else next_pk(db, Comment, "id", 1)
-    staff_schedule_id = (
-        next_negative_pk(db, StaffSchedule, "id") if negative_ids else next_pk(db, StaffSchedule, "id", 1)
-    )
+    appointment_id = next_pk(db, Appointment, "id", 1)
+    transaction_id = next_pk(db, Transaction, "id", 1)
+    financial_id = next_pk(db, FinancialTransaction, "id", 1)
+    goods_tx_id = next_pk(db, GoodTransaction, "id", 1)
+    comment_id = next_pk(db, Comment, "id", 1)
+    staff_schedule_id = next_pk(db, StaffSchedule, "id", 1)
 
     for company_ref in refs:
         company = company_ref.company
@@ -414,7 +403,7 @@ def seed_activity(
                             company_id=company.id,
                         )
                     )
-                    transaction_id = advance_pk(transaction_id, negative=negative_ids)
+                    transaction_id += 1
                     visit_total += cost
 
                 db.add(
@@ -437,7 +426,7 @@ def seed_activity(
                         company_id=company.id,
                     )
                 )
-                financial_id = advance_pk(financial_id, negative=negative_ids)
+                financial_id += 1
                 financial_external_id += 1
 
                 if rng.random() < 0.35:
@@ -466,7 +455,7 @@ def seed_activity(
                             company_id=company.id,
                         )
                     )
-                    goods_tx_id = advance_pk(goods_tx_id, negative=negative_ids)
+                    goods_tx_id += 1
                     goods_tx_external_id += 1
 
                 if attendance > 0 and rng.random() < 0.25:
@@ -486,10 +475,10 @@ def seed_activity(
                             company_id=company.id,
                         )
                     )
-                    comment_id = advance_pk(comment_id, negative=negative_ids)
+                    comment_id += 1
                     comment_external_id += 1
 
-                appointment_id = advance_pk(appointment_id, negative=negative_ids)
+                appointment_id += 1
                 appointment_external_id += 1
 
             for staff_member in staff:
@@ -506,7 +495,7 @@ def seed_activity(
                             company_id=company.id,
                         )
                     )
-                    staff_schedule_id = advance_pk(staff_schedule_id, negative=negative_ids)
+                    staff_schedule_id += 1
                     slot_start = slot_end
 
             day += timedelta(days=1)

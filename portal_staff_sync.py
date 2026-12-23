@@ -18,6 +18,24 @@ def portal_user_syncs_to_staff(user: PortalUser) -> bool:
     return user.role not in {PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE} and bool(user.is_active)
 
 
+def can_be_dismissed(user: PortalUser) -> bool:
+    """Accounts whose access YClients can close; the platform admin, the owner and the demo never depend on it."""
+    return user.role not in {PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE} and not user.is_demo
+
+
+def dismissed_in_yclients(user: PortalUser, staff_rows) -> bool:
+    """Whether access is closed: linked to YClients, and every linked YClients row is fired.
+
+    `staff_rows` are the user's `staff` rows (anything with `fired` and `source_type`). Derived on every call and
+    never stored, so a rehire, a corrected sync, a new link or an unlink reopens access by itself. A mirror row
+    neither closes nor keeps open: the portal makes it, live, in every branch that has no YClients row.
+    """
+    if not can_be_dismissed(user):
+        return False
+    linked = [row for row in staff_rows if not is_mirror_row(row)]
+    return bool(linked) and all(row.fired for row in linked)
+
+
 def staff_display_name(user: PortalUser) -> str:
     if user.full_name and user.full_name.strip():
         return user.full_name.strip()
