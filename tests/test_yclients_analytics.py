@@ -185,6 +185,26 @@ async def test_fetch_record_stats_rejects_invalid_payload(async_session, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_fetch_record_stats_does_not_hold_a_transaction_across_yclients_calls(async_session, monkeypatch):
+    """Catches a slow YClients pinning pooled database connections for the whole exchange."""
+    held = []
+
+    class WatchingClient(FakeAsyncClient):
+        async def get(self, url, *, headers, params):
+            held.append(async_session.in_transaction())
+            return await super().get(url, headers=headers, params=params)
+
+    await _seed_db_credentials(async_session, monkeypatch, company_ids=(1,))
+    monkeypatch.setattr(yclients_analytics.httpx, 'AsyncClient', WatchingClient)
+
+    await yclients_analytics.fetch_record_stats(
+        [1], date(2026, 6, 1), date(2026, 6, 30), staff_id=7, db=async_session,
+    )
+
+    assert held == [False]
+
+
+@pytest.mark.asyncio
 async def test_fetch_record_stats_wraps_timeout(async_session, monkeypatch):
     class TimeoutClient(FakeAsyncClient):
         async def get(self, url, *, headers, params):

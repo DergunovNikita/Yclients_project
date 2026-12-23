@@ -204,20 +204,13 @@ def _access_token_for(user: PortalUser, session_id: int) -> str:
     return create_access_token(user.id, user.role, user.token_version, session_id)
 
 
-def _session_payload(user: PortalUser, branch_ids: list[int], csrf_token: str) -> dict:
-    return {
-        'csrf_token': csrf_token,
-        'user': _user_payload(user, branch_ids),
-    }
-
-
 async def _finalize_session_response(db: AsyncSession, response: Response, user: PortalUser, session) -> dict:
     await db.commit()
     set_auth_cookies(response, session)
     branch_ids = await load_user_access_branch_ids(db, user)
     return {
         'success': True,
-        'data': _session_payload(user, branch_ids, session.csrf_token),
+        'data': {'user': _user_payload(user, branch_ids)},
     }
 
 

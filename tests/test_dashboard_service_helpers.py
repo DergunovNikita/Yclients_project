@@ -47,9 +47,9 @@ def test_plan_setting_number_reads_what_the_editor_sends(raw, expected):
 
 @pytest.mark.parametrize(
     'raw',
-    ['nan', '1e999', float('inf'), 'abc', '12 apples', [1], {}, -1, '-1', -0.5, MAX_INPUT_VALUE + 1, 1e300],
+    ['nan', '1e999', float('inf'), 'abc', '12 apples', [1], {}, -1, '-1', -0.5, MAX_INPUT_VALUE + 1, 1e300, 10**400],
     ids=['nan_text', 'overflow_text', 'inf', 'word', 'trailing_word', 'list', 'dict', 'minus_one', 'minus_one_text',
-         'minus_half', 'just_above_ceiling', 'huge'],
+         'minus_half', 'just_above_ceiling', 'huge', 'integer_beyond_float'],
 )
 def test_plan_setting_number_rejects_what_is_not_a_plan_value(raw):
     """Garbage, non-finite numbers, negatives (a plan is not a percent change) and values above the cap are a 400.

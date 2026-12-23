@@ -96,15 +96,17 @@ def run_sync_job(
             log_path = build_log_path(SYNC_LOG_DIR, normalized_mode, normalized_trigger)
             control.cleanup_stale_runs(control_db)
             run = control.create_run(control_db, normalized_mode, normalized_trigger, initiator, log_path)
+            # create_run's refresh left a transaction open; end it, or control_db sits idle in transaction for the whole
+            # run. Plain values are taken first: commit() expires `run`, and reading it again would reopen one.
+            run_id = run.id
+            run_started_at = run.started_at
+            control_db.commit()
             result = {
                 'started': True,
                 'status': 'running',
-                'run_id': run.id,
+                'run_id': run_id,
                 'log_path': log_path,
             }
-            # A plain value, not read off `run` later: commit() expires session objects, and a fresh SELECT must not
-            # stand between the lock and its release.
-            run_started_at = run.started_at
 
             try:
                 with stream_run_output(log_path):
@@ -135,8 +137,6 @@ def run_sync_job(
                     )
                     result.update({
                         'status': finished_status,
-                        'run_id': run.id,
-                        'log_path': log_path,
                         'sync_result': sync_result,
                     })
                     progress_callback({
@@ -156,8 +156,6 @@ def run_sync_job(
                 result.update({
                     'status': finished_status,
                     'error': str(exc),
-                    'run_id': run.id,
-                    'log_path': log_path,
                 })
                 progress_callback({
                     'status': finished_status,

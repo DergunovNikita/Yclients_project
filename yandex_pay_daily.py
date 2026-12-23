@@ -298,7 +298,7 @@ async def fetch_yandex_pay_daily_editor(
             target,
             company_ids,
             factual_at=dashboard_filters.factual_now(),
-            entries=await fetch_yandex_pay_daily_entries(db, target, target, company_ids),
+            entries={key: amount for key, amount in month_entries.items() if key[1] == target},
         )
         if money_visible
         else YandexPayShiftFacts()

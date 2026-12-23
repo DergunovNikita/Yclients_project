@@ -369,3 +369,58 @@ test('the four buttons reach their handlers: load, copy previous month, reset, s
   await tick();
   assert.equal(env.posted(PATH).length, 1, 'save');
 });
+
+test('a failed month load puts the picker back on the month whose tables Save writes, and retry still loads the asked one',
+  async () => {
+    let retry = null;
+    const page = setup({ hostOverrides: { showError: (message, options) => { retry = options?.retry; } } });
+    await page.load('2026-12');
+    env.script(GET, fail('boom', 500));
+    page.els.planSettingsMonth.value = '2026-11';
+
+    page.change(page.els.planSettingsMonth);
+    await tick();
+
+    assert.equal(page.els.planSettingsMonth.value, '2026-12');
+
+    env.script(GET, ok(monthData('2026-11')));
+    await retry();
+    assert.equal(env.calls('fetchJson').at(-1)[2].month, '2026-11');
+    assert.equal(page.els.planSettingsMonth.value, '2026-11');
+  });
+
+test('a month load superseded by a newer one does not put the picker back over the newer choice', async () => {
+  const page = setup();
+  await page.load('2026-12');
+  env.script(GET, env.hold, env.hold);
+  page.els.planSettingsMonth.value = '2026-11';
+  page.change(page.els.planSettingsMonth);
+  await tick();
+  page.els.planSettingsMonth.value = '2026-10';
+  page.change(page.els.planSettingsMonth);
+  await tick();
+
+  env.release(GET, ok(monthData('2026-11')));
+  await tick();
+
+  assert.equal(page.els.planSettingsMonth.value, '2026-10');
+  env.release(GET, ok(monthData('2026-10')));
+  await tick();
+});
+
+test('a month picked while a save is out and refused does not stay on the picker over the unsaved tables', async () => {
+  const page = setup();
+  await page.load('2026-12');
+  page.type(page.branchCell('cosmo_pct'), '60');
+  env.script(POST, env.hold);
+  const saving = page.editor.save();
+  await tick();
+
+  page.els.planSettingsMonth.value = '2026-11';
+  page.change(page.els.planSettingsMonth);
+  await tick();
+
+  assert.equal(page.els.planSettingsMonth.value, '2026-12');
+  env.release(POST, fail('boom', 500));
+  await saving;
+});

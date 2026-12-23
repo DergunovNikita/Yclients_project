@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from plan_config import AVERAGE_CHECK_REVENUE_FIELDS, PAYLOAD_MONEY_CODES, money_payload_keys
+from plan_config import PAYLOAD_MONEY_CODES, money_payload_keys
 
 
 # The `revenue` summary block is mostly money, but it also carries the visit and sale counts behind the
@@ -14,8 +14,6 @@ from plan_config import AVERAGE_CHECK_REVENUE_FIELDS, PAYLOAD_MONEY_CODES, money
 REVENUE_BLOCK_COUNT_FIELDS: frozenset[str] = frozenset({
     'appointments',
     'appointments_change_pct',
-    'unique_clients',
-    'unique_clients_change_pct',
     'service_count',
     'service_count_change_pct',
     'goods_count',
@@ -33,14 +31,6 @@ def hide_summary_financials(summary: dict[str, Any], hidden_codes: frozenset[str
             payload[key] = {field: value for field, value in block.items() if field in REVENUE_BLOCK_COUNT_FIELDS}
         else:
             payload.pop(key, None)
-    if 'revenue' in hidden_codes:
-        # The whole `average_check` block survives on `avg_check`, but it carries the income it
-        # was divided from. Hiding revenue at the top level and shipping it one key deeper is
-        # not hiding it.
-        average_check = payload.get('average_check')
-        if isinstance(average_check, dict):
-            for field in AVERAGE_CHECK_REVENUE_FIELDS:
-                average_check.pop(field, None)
     personal = payload.get('administrator_personal')
     if isinstance(personal, dict):
         # An administrator's own Plan/fact facts carry the money metrics under their plan keys.

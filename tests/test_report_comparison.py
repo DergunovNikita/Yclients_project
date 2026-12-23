@@ -68,7 +68,7 @@ def test_comparison_carries_charts_and_tables_only_for_ids_the_current_payload_h
             {'id': 'gone', 'row_key': 'k', 'rows': []},
         ],
     )
-    comparison = _comparison_payload(current, previous, None)
+    comparison = _comparison_payload(current, previous)
     assert comparison['charts'] == [{'id': 'a', 'labels': ['x'], 'datasets': [{'label': 'L', 'data': [1]}]}]
     # `events` has no row_key, so the page cannot pair its rows and the block does not ship them.
     assert comparison['tables'] == [{'id': 't1', 'rows': [{'k': 1}]}]
@@ -99,7 +99,7 @@ def test_comparison_category_chart_carries_only_labels_the_current_chart_has():
             'datasets': [{'label': 'Revenue', 'data': [1, 2, 3]}],
         },
     ])
-    comparison = _comparison_payload(current, previous, None)
+    comparison = _comparison_payload(current, previous)
     assert comparison['charts'] == [
         {
             'id': 'top',
@@ -136,7 +136,7 @@ def test_comparison_table_carries_only_rows_the_current_table_can_pair_with():
             },
         ]
     )
-    comparison = _comparison_payload(current, previous, None)
+    comparison = _comparison_payload(current, previous)
     assert comparison['tables'] == [
         {'id': 'combos', 'rows': [{'pair': 'A + B'}, {'pair': 'C + D'}]},
         # Consecutive periods are paired by position, so they are carried whole.
@@ -291,7 +291,10 @@ async def test_a_personal_role_gets_no_self_comparison_unless_it_asks(async_sess
     assert asked.status_code == 200
     comparison = asked.json()['data']['comparison']
     # Own row, previous *month* — the Overview baseline of a preset month, not the preceding 30 days.
-    assert comparison['staff_id'] == 2
+    august = await client.get(
+        '/dashboard/reports/data', params={**params, 'start_date': '2026-08-01', 'end_date': '2026-08-31'},
+    )
+    assert comparison['cards'] == august.json()['data']['cards']
     assert comparison['period']['start'] == '2026-08-01'
     assert comparison['period']['end'] == '2026-08-31'
     # A colleague stays out of reach, as everywhere else.

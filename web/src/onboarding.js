@@ -87,9 +87,6 @@ async function refreshState() {
     }
     const response = await authFetch('/onboarding/state');
     const data = response.data || {};
-    if (data.credentials && data.credentials.length && !credentialId) {
-      credentialId = data.credentials[0].id;
-    }
     const step = data.step || 'done';
     // The branch list only comes from the credentials POST; after a reload there is nothing to pick from.
     showStep(step === 'pending_branches' && !availableCompanies.length ? 'pending_credentials' : step);
@@ -134,10 +131,6 @@ els.branchesForm.addEventListener('submit', async (event) => {
   );
   if (!company_ids.length) {
     showError(els.branchesError, t('onboarding.selectOne'));
-    return;
-  }
-  if (!credentialId) {
-    showError(els.branchesError, t('onboarding.needCreds'));
     return;
   }
   els.branchesSubmit.textContent = t('onboarding.branchesSubmitLoading');

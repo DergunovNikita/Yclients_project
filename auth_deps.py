@@ -172,7 +172,7 @@ async def require_auth(
 
 
 async def get_current_user(request: Request) -> PortalUser:
-    # Every route outside OPEN_PATHS runs the app-wide `require_api_key`, which loaded the user and checked CSRF.
+    # Every route outside OPEN_PATHS runs the app-wide `require_auth`, which loaded the user and checked CSRF.
     user = getattr(request.state, 'portal_user', None)
     if user is None:
         raise HTTPException(status_code=401, detail='Authentication required')
@@ -186,7 +186,7 @@ async def get_dashboard_access(
     x_portal_account_id: Int32Id | None = Header(default=None),
     db: AsyncSession = Depends(get_async_db),
 ) -> AccessContext:
-    # The app-wide require_api_key dependency already resolved (and cached) the context,
+    # The app-wide require_auth dependency already resolved (and cached) the context,
     # so reuse it instead of decoding the token and re-querying the user a second time.
     ctx = getattr(request.state, 'access', None) or await require_auth(
         request, authorization, x_api_key, x_portal_account_id, db

@@ -150,8 +150,7 @@
     "doneCta": "Open workspace",
     "noBranches": "YClients returned no branches.",
     "branchFallback": "Branch",
-    "selectOne": "Select at least one branch",
-    "needCreds": "Add YClients credentials first"
+    "selectOne": "Select at least one branch"
   },
   "settings": {
     "brandSuffix": "Settings",
@@ -472,6 +471,7 @@
     "diagnosticAdmins": "administrator visits: {count}",
     "adminBarberClientsMismatch": "The completed visits credited to administrators do not add up to those credited to barbers",
     "scheduleCoverageWarning": "Administrator schedules do not cover the full period: {branch}",
+    "timestampCoverageWarning": "Some completed appointments have no time to match with a shift: {branch}",
     "diagnosticRequiredPeriod": "required {start} — {end}",
     "diagnosticCoveredPeriod": "loaded {start} — {end}",
     "diagnosticNoCoverage": "schedule coverage is unavailable",
@@ -657,7 +657,7 @@
     "jumpMetricVisibility": "Role access",
     "discardChanges": "Discard changes",
     "usersTitle": "Platform users",
-    "usersSubhead": "The users of your network and below. Users with an assigned branch appear in the “Employee” filter on the dashboard.",
+    "usersSubhead": "The users of your network and below.",
     "businessNetwork": "Business network",
     "tenantHint": "For a platform admin, the selected network defines the branches, credentials and dashboard data.",
     "searchUser": "Search users",

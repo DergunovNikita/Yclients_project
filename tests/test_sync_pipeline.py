@@ -1147,16 +1147,19 @@ def test_purge_appointment_window_cascades_to_transactions():
     ) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1))
+        db.add(Company(id=2, title='Other salon', group_id=1))
         db.add_all([
             Appointment(id=1, company_id=1, date=date(2025, 1, 10), attendance=1),
             Appointment(id=2, company_id=1, date=date(2025, 1, 15), attendance=1),
             Appointment(id=3, company_id=1, date=date(2025, 2, 1), attendance=1),
+            Appointment(id=5, company_id=2, date=date(2025, 1, 10), attendance=1),
         ])
         db.add_all([
             Transaction(id=1, appointment_id=1, company_id=1, service_title='Haircut', cost=100.0),
             Transaction(id=2, appointment_id=2, company_id=1, service_title='Color', cost=200.0),
             Transaction(id=3, appointment_id=3, company_id=1, service_title='Beard', cost=50.0),
             Transaction(id=4, appointment_id=None, company_id=1, service_title='Retail', cost=30.0),
+            Transaction(id=5, appointment_id=5, company_id=2, service_title='Haircut', cost=100.0),
         ])
         db.commit()
 
@@ -1166,8 +1169,8 @@ def test_purge_appointment_window_cascades_to_transactions():
         db.commit()
 
         assert (deleted_appointments, deleted_transactions) == (2, 2)
-        assert {row.id for row in db.query(Appointment).all()} == {3}
-        assert {row.id for row in db.query(Transaction).all()} == {3, 4}
+        assert {row.id for row in db.query(Appointment).all()} == {3, 5}
+        assert {row.id for row in db.query(Transaction).all()} == {3, 4, 5}
 
 
 @pytest.mark.parametrize(
@@ -1539,7 +1542,10 @@ def test_sync_staff_schedules_deduplicates_slots_and_keeps_past_days_on_empty_an
     ) as db:
         db.add(Group(id=1, title='G1'))
         db.add(Company(id=1, title='Salon', group_id=1))
+        db.add(Company(id=2, title='Other salon', group_id=1))
         db.add(Staff(id=100, external_id=7, source_type='yclients', name='Admin', company_id=1))
+        db.add(Staff(id=200, external_id=8, source_type='yclients', name='Other admin', company_id=2))
+        db.add(StaffSchedule(staff_id=200, date=date(2025, 1, 10), slot_from=time(9), slot_to=time(18), company_id=2))
         db.commit()
 
         duplicated = {
@@ -1558,7 +1564,8 @@ def test_sync_staff_schedules_deduplicates_slots_and_keeps_past_days_on_empty_an
             end_date='2025-01-31',
             db_company_id=1,
         ) is True
-        assert db.query(StaffSchedule).count() == 1
+        # Replacing this branch's window leaves the other branch's shifts alone.
+        assert sorted(row.company_id for row in db.query(StaffSchedule)) == [1, 2]
 
         assert sync_pipeline.sync_staff_schedules(
             FakeSchedulesAPI([]),
@@ -1568,7 +1575,7 @@ def test_sync_staff_schedules_deduplicates_slots_and_keeps_past_days_on_empty_an
             end_date='2025-01-31',
             db_company_id=1,
         ) is True
-        assert db.query(StaffSchedule).count() == 1
+        assert sorted(row.company_id for row in db.query(StaffSchedule)) == [1, 2]
         coverage = db.get(
             SyncSourceState,
             {'company_id': 1, 'source': STAFF_SCHEDULE_SOURCE},

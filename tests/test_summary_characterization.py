@@ -130,7 +130,6 @@ async def test_each_change_is_measured_on_its_own_quantity(async_session):
             'goods_count_change_pct': 33.33,  # 4 units against 3
             'extra_service_count_change_pct': 200.0,  # 3 lines against 1
             'appointments_change_pct': 100.0,  # 4 visits against 2
-            'unique_clients_change_pct': 50.0,  # 3 clients against 2
         },
         'visit_metrics': {
             'opz_qty_change_pct': 50.0,  # 3 rebooked visits against 2
@@ -140,7 +139,7 @@ async def test_each_change_is_measured_on_its_own_quantity(async_session):
             'opz_repeat_visit_qty_change_pct': None,  # nobody was a repeat visit in March
             'opz_repeat_visit_pct_change_pct': None,
             'extra_services_per_appointment_pct_change_pct': 50.0,  # 3 / 4 against 1 / 2
-            'unique_clients_change_pct': 50.0,
+            'unique_clients_change_pct': 50.0,  # 3 clients against 2
             'visits_per_client_change_pct': 33.33,  # 4 / 3 against 2 / 2
             'new_clients_change_pct': -50.0,  # 1 new client against 2
             'new_clients_pct_change_pct': -66.67,  # 1 of 3 against 2 of 2

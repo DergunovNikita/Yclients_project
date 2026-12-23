@@ -32,9 +32,7 @@
   "extra_service_count": null,
   "extra_service_count_change_pct": null,
   "appointments": null,
-  "appointments_change_pct": null,
-  "unique_clients": null,
-  "unique_clients_change_pct": null
+  "appointments_change_pct": null
  },
  "visit_metrics": {
   "opz_qty": null,
@@ -87,16 +85,6 @@
  },
  "average_check": {
   "source_status": null,
-  "missing_components": [
-   null
-  ],
-  "service_revenue": null,
-  "goods_revenue": null,
-  "topup_revenue": null,
-  "completed_appointments": null,
-  "unique_clients": null,
-  "numerator": null,
-  "denominator": null,
   "total": null,
   "services": null,
   "goods": null,
@@ -104,8 +92,7 @@
   "total_change_pct": null,
   "services_change_pct": null,
   "goods_change_pct": null,
-  "extra_services_change_pct": null,
-  "appointments": null
+  "extra_services_change_pct": null
  },
  "appointments_breakdown": {
   "source_status": null,

@@ -69,8 +69,8 @@ const FILTER_INPUTS = {
   staff_position_ids: 'level',
 };
 
-// The branch select is filled from the link right away; the staff and level selects are filled by loadStaff, which
-// reads their lists first (an option that is not rendered yet cannot be selected).
+// An option that is not rendered yet cannot be selected, so the list selects are filled once their lists are: branches
+// after the link's period is applied (the list follows it), employees and levels by loadStaff.
 const LIST_FILTER_KEYS = new Set(['company_ids', 'staff_ids', 'staff_position_ids']);
 
 function applyReportParamsFromLocation(els) {
@@ -78,8 +78,6 @@ function applyReportParamsFromLocation(els) {
   REPORT_FILTER_KEYS.forEach((key) => {
     if (!LIST_FILTER_KEYS.has(key)) els[FILTER_INPUTS[key]].value = filters[key];
   });
-  setSelectedValues(els.branch, parseIdList(filters.company_ids));
-  refreshSelect(els.branch);
   els.compareStart.value = filters.compare_start_date;
   els.compareEnd.value = filters.compare_end_date;
   els.compareEnabled.checked = filters.compare_enabled;
@@ -373,7 +371,6 @@ export function initReports({
         renderBranches();
         state.branchesLoaded = true;
         clearFilterWarning();
-        await loadStaff();
       } catch (error) {
         if (
           !isSupersededRequest(error)
@@ -781,6 +778,9 @@ export function initReports({
     syncMonthPicker();
     const requestedCompanyIds = parseIdList(requested.company_ids);
     const requestedStaffIds = parseIdList(requested.staff_ids);
+    renderBranches();
+    setSelectedValues(els.branch, requestedCompanyIds);
+    refreshSelect(els.branch);
     const showBlockedScope = () => {
       // An earlier openReport (back/forward while it was loading) is still current and would render over this message.
       reportRequests.abort();
@@ -806,11 +806,14 @@ export function initReports({
       } else {
         showCatalog(false);
       }
+      // A first visit has no employee list yet, and nothing but a period or branch change would read it later.
+      // Without the branches the retry reloads both, and a staff success here would hide the branch warning.
+      if (!state.staffLoaded && state.branchesLoaded) loadStaff([], []);
     };
     if (!reportScopedFilterAllowsLoad(
       requestedCompanyIds,
       state.branchesLoaded,
-      state.branches.map((branch) => branch.id),
+      Array.from(els.branch.options, (option) => option.value),
     )) {
       showBlockedScope();
       return;

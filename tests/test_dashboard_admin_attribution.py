@@ -623,7 +623,8 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
     assert bundle['source_status'] == 'ready'
     assert bundle['summary']['revenue']['extra_service_count'] == 2.0
     assert {row['title'] for row in bundle['top_services']} == {'Extra', 'Regular'}
-    assert bundle['extra_services'][0]['sold'] == 2
+    # The page hides the extras table for an administrator, so the bundle does not query it.
+    assert bundle['extra_services'] == []
 
 
 @pytest.mark.asyncio

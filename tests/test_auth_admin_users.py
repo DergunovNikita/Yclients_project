@@ -294,6 +294,20 @@ async def test_owner_update_user_email_rejects_duplicate(auth_db, monkeypatch, c
 
 
 @pytest.mark.asyncio
+async def test_an_emptied_name_is_cleared_and_an_absent_one_is_kept(auth_db, monkeypatch, client):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 1, "owner")}'}
+
+    named = await client.patch('/auth/admin/users/2', headers=headers, json={'full_name': 'Typed By Mistake'})
+    untouched = await client.patch('/auth/admin/users/2', headers=headers, json={'is_active': True})
+    cleared = await client.patch('/auth/admin/users/2', headers=headers, json={'full_name': ''})
+
+    assert named.status_code == untouched.status_code == cleared.status_code == 200
+    assert untouched.json()['data']['full_name'] == 'Typed By Mistake'
+    assert cleared.json()['data']['full_name'] is None
+
+
+@pytest.mark.asyncio
 async def test_branch_admin_creates_manager_in_own_branch(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     token = await issue_access_token(auth_db, 3, 'branch_admin')

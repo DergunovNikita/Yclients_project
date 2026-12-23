@@ -472,9 +472,8 @@ async def test_every_staff_filtered_report_accepts_a_group_and_a_one_element_lis
 
     assert group.status_code == 200, group.text
     assert one == scalar
-    assert group.json()['data']['calculation_scope'] == {
-        'kind': 'staff_group', 'mode': 'group', 'staff_ids': [2, 4], 'staff_count': 2, 'company_id': None,
-    }
+    # The personal note is worded for one person, never for a group.
+    assert 'calculation_scope' not in group.json()['data']
 
 
 @pytest.mark.asyncio
@@ -503,7 +502,13 @@ async def test_the_group_of_a_staff_filtered_report_survives_a_comparison(async_
         async_session, REPORT, **_report(report_id='bookings_dynamics', staff_ids='2,4', compare_previous='true'),
     )
 
-    assert data['comparison']['staff_id'] == [2, 4]
+    previous = data['comparison']['period']
+    same_group = await _data(
+        async_session, REPORT,
+        **{**_report(report_id='bookings_dynamics', staff_ids='2,4'),
+           'start_date': previous['start'], 'end_date': previous['end']},
+    )
+    assert data['comparison']['cards'] == same_group['cards']
 
 
 @pytest.mark.asyncio
@@ -556,7 +561,7 @@ async def test_the_ratings_of_a_group_keep_only_the_chosen_people_and_drop_branc
     assert 'avg_check_plan_branch' not in chosen_tables
     assert 'avg_check_plan_branch' in {table['id'] for table in everyone['tables']}
     assert reports_team.NOTE_STAFF_GROUP in note_titles(chosen)
-    assert chosen['calculation_scope']['kind'] == 'staff_group'
+    assert 'calculation_scope' not in chosen
 
 
 @pytest.mark.asyncio

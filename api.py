@@ -35,7 +35,6 @@ from config import (
 from dashboard_routes import router as dashboard_router
 from api_types import Int32Id
 from auth_deps import forbid_demo, require_auth, require_sync_roles
-from open_paths import OPEN_PATHS
 from auth_admin_routes import router as auth_admin_router
 from auth_routes import router as auth_router
 from auth_scope import AccessContext, require_sync_company_ids, require_tenant_context
@@ -96,25 +95,6 @@ def _timed_request_fields(request: Request) -> tuple[str, str] | None:
     return path, report_id
 
 
-async def require_api_key(
-    request: Request,
-    authorization: str | None = Header(default=None),
-    x_api_key: str | None = Header(default=None),
-    x_portal_account_id: Int32Id | None = Header(default=None),
-    db: AsyncSession = Depends(get_async_db),
-):
-    """Global auth: open paths, JWT user, or API key when configured."""
-    if request.url.path in OPEN_PATHS:
-        return
-    await require_auth(
-        request,
-        authorization,
-        x_api_key=x_api_key,
-        x_portal_account_id=x_portal_account_id,
-        db=db,
-    )
-
-
 app = FastAPI(
     title="YClients BI System API",
     description="API для получения данных YClients в табличном формате",
@@ -122,7 +102,8 @@ app = FastAPI(
     docs_url=None if IS_PRODUCTION else '/docs',
     redoc_url=None if IS_PRODUCTION else '/redoc',
     openapi_url=None if IS_PRODUCTION else '/openapi.json',
-    dependencies=[Depends(require_api_key)],
+    # The one gate on every route; it lets OPEN_PATHS through itself.
+    dependencies=[Depends(require_auth)],
 )
 
 _cors_origins = [o.strip() for o in DASHBOARD_CORS_ORIGINS.split(',') if o.strip()]

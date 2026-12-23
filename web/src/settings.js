@@ -28,6 +28,7 @@ const els = {
   profileBranches: document.getElementById('profile-branches'),
   changePasswordForm: document.getElementById('change-password-form'),
   changePasswordSubmit: document.querySelector('#change-password-form [type="submit"]'),
+  profileError: document.getElementById('profile-error'),
   passwordError: document.getElementById('password-error'),
   passwordSuccess: document.getElementById('password-success'),
   sessionsList: document.getElementById('sessions-list'),
@@ -88,7 +89,7 @@ async function loadProfile() {
     document.querySelector('[data-tab="branches"]').hidden = !ownerOrAdmin;
     document.querySelector('[data-tab="team"]').hidden = !USER_ADMIN_ROLES.includes(currentUser.role);
   } catch (error) {
-    showError(els.passwordError, `${t('settings.profileLoadError')}: ${error.message}`);
+    showError(els.profileError, `${t('settings.profileLoadError')}: ${error.message}`);
   }
 }
 

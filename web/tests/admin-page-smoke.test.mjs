@@ -23,6 +23,12 @@ const MATRIX = {
   },
 };
 
+const account = (id, role, companyIds, fullName) => ({
+  id, email: `user${id}@example.test`, full_name: fullName, role, company_ids: companyIds,
+  is_active: true, is_portal_user: true, manageable: true,
+});
+const USERS = [account(10, 'owner', [], 'Olga'), account(11, 'manager', [7], 'Max')];
+
 const MATRIX_PATH = '/dashboard/metric-visibility';
 let heldMatrix = null; // set by a test: the next matrix read of the given tenant waits for `release`
 
@@ -31,7 +37,10 @@ const routes = {
   'GET /auth/admin/meta': () => ({ data: ADMIN_META }),
   'GET /auth/portal-accounts': () => ({ data: ACCOUNTS }),
   'GET /dashboard/branches': () => ({ data: [{ id: 7, title: 'Alpha' }] }),
-  'GET /auth/admin/users': () => ({ data: [] }),
+  'GET /auth/admin/users': () => ({ data: USERS }),
+  'PATCH /auth/admin/users/10': () => ({ data: {} }),
+  'PATCH /auth/admin/users/11': () => ({ data: {} }),
+  'DELETE /auth/admin/users/11': () => ({ data: {} }),
   'GET /auth/admin/initial-passwords': () => ({ data: [] }),
   'GET /auth/admin/yclients-credentials': () => ({ data: [] }),
   [`GET ${MATRIX_PATH}`]: async (query, request) => {
@@ -76,6 +85,8 @@ before(async () => {
   page = createPage({ routes, page: 'admin.html' });
   doc = page.document;
   page.window.addEventListener('error', (event) => { failures.push(`window error: ${event.error?.stack || event.message}`); });
+  // The tenant picked on the dashboard earlier in this tab.
+  page.window.sessionStorage.setItem('portal_account_id', '2');
   // Evaluation itself is under test: a TDZ or a broken import name throws right here.
   await import('../src/admin.js');
   await until(() => boxes().length > 0, 'init to draw the access matrix');
@@ -90,6 +101,12 @@ test('admin.js evaluates and initializes without an exception, a rejection or an
   assert.deepEqual(failures, []);
   assert.equal(byId('error').hidden, true);
   assert.equal(pathname(), '/');
+});
+
+test('the tenant picked before the page opened survives it: the lists are read for that tenant, not for the first one', () => {
+  assert.equal(byId('tenant-select').value, '2');
+  assert.equal(page.requestsTo(`GET ${MATRIX_PATH}`)[0].headers['X-Portal-Account-Id'], '2');
+  assert.equal(page.requestsTo('GET /auth/admin/users')[0].headers['X-Portal-Account-Id'], '2');
 });
 
 test('init loads the access matrix through the factory and draws it clean', () => {
@@ -214,6 +231,56 @@ test('a matrix answer that arrives after the tenant was switched away is dropped
   await new Promise((resolve) => { setImmediate(resolve); });
   assert.equal(boxes().some((box) => box.dataset.mvCode === 'stale.code'), false);
   assert.equal(boxes().some((box) => box.dataset.mvCode === 'reports.finance'), true);
+});
+
+async function saveUser(id, edit = () => {}) {
+  await until(() => doc.querySelector(`[data-edit-user="${id}"]`), 'the user row');
+  click(doc.querySelector(`[data-edit-user="${id}"]`));
+  edit();
+  const sent = count(`PATCH /auth/admin/users/${id}`);
+  const users = count('GET /auth/admin/users');
+  const invites = count('GET /auth/admin/initial-passwords');
+  fire(byId('edit-user-form'), 'submit');
+  await until(() => count(`PATCH /auth/admin/users/${id}`) === sent + 1, 'the PATCH');
+  await until(
+    () => count('GET /auth/admin/users') === users + 1 && count('GET /auth/admin/initial-passwords') === invites + 1,
+    'users and pending invites to be re-read',
+  );
+  return page.requestsTo(`PATCH /auth/admin/users/${id}`).at(-1).body;
+}
+
+test('saving a tenant-wide account sends no role and no branches, which the server would refuse; a cleared name is sent', async () => {
+  const body = await saveUser(10, () => { byId('edit-name').value = '  '; });
+  assert.deepEqual(body, { email: 'user10@example.test', full_name: '' });
+});
+
+test('saving a branch account sends its role and branches; moving it to a tenant-wide role sends an empty branch list', async () => {
+  assert.deepEqual(await saveUser(11), {
+    email: 'user11@example.test', full_name: 'Max', role: 'manager', company_ids: [7],
+  });
+  assert.deepEqual(await saveUser(11, () => { byId('edit-role-select').value = 'owner'; }), {
+    email: 'user11@example.test', full_name: 'Max', role: 'owner', company_ids: [],
+  });
+});
+
+test('the branch choice is locked for a tenant-wide role, whose branches are never sent', async () => {
+  await until(() => doc.querySelector('[data-edit-user="10"]'), 'the user rows');
+  click(doc.querySelector('[data-edit-user="10"]'));
+  assert.equal(byId('edit-branch-select').disabled, true);
+  click(byId('cancel-edit-user'));
+  click(doc.querySelector('[data-edit-user="11"]'));
+  assert.equal(byId('edit-branch-select').disabled, false);
+  byId('edit-role-select').value = 'owner';
+  fire(byId('edit-role-select'), 'change');
+  assert.equal(byId('edit-branch-select').disabled, true);
+  click(byId('cancel-edit-user'));
+});
+
+test('deleting a user re-reads the pending invites too', async () => {
+  const invites = count('GET /auth/admin/initial-passwords');
+  click(doc.querySelector('[data-delete-user="11"]'));
+  click(byId('confirm-delete'));
+  await until(() => count('GET /auth/admin/initial-passwords') === invites + 1, 'the pending invites to be re-read');
 });
 
 test('every request the page made was one the test knew', () => {

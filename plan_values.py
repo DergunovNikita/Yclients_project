@@ -62,6 +62,8 @@ def parse_setting_number(value: Any, field: str, *, percent: bool = False) -> fl
             number = float(value)
         except (TypeError, ValueError):
             raise ValueError(f'{field} must be a number') from None
+        except OverflowError:  # an integer too large for a float
+            raise ValueError(f'{field} must be a finite number') from None
     if not math.isfinite(number):
         raise ValueError(f'{field} must be a finite number')
     if percent:

@@ -54,7 +54,7 @@ const PLAN_VIEW_MODES = ['table', 'board'];
  * @returns load (the payload request, resolves like `runViewLoad`), bind, resetForSession (the page is being torn down)
  */
 export function createPlanFactView({ els, filterEls, host, chartKit }) {
-  const { charts, chartRedraws, dropChartInstance, destroyChart } = chartKit;
+  const { charts, chartRedraws, dropChartInstance } = chartKit;
   const tableLayout = createPlanTableLayout({ els });
 
   let currentPlanFactPayload = null;
@@ -137,8 +137,8 @@ export function createPlanFactView({ els, filterEls, host, chartKit }) {
     return Number(value || 0);
   }
 
-  function buildStaffPlanChart(canvas, metrics, factToken) {
-    const format = metrics[0]?.format || 'number';
+  // `formatAt(index)` formats the metric under a bar; `axisFormat` the y ticks, when all bars share one.
+  function buildPlanFactChart(canvas, metrics, { factToken, formatAt, axisFormat = null, afterBody = null }) {
     const labels = metrics.map((metric) => metric.label);
     const planData = metrics.map((metric) => chartValue(metric.plan));
     const factData = metrics.map((metric) => chartValue(metric.fact));
@@ -167,54 +167,17 @@ export function createPlanFactView({ els, filterEls, host, chartKit }) {
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        scales: { y: { beginAtZero: true, ticks: { callback: (value) => formatMetricValue(value, format) } } },
-        plugins: {
-          tooltip: {
-            callbacks: { label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, format)}` },
+        scales: {
+          y: {
+            beginAtZero: true,
+            ...(axisFormat && { ticks: { callback: (value) => formatMetricValue(value, axisFormat) } }),
           },
         },
-      },
-    });
-  }
-
-  function buildGoodsKpiChart(canvas, goodsKpis) {
-    const labels = goodsKpis.map((metric) => metric.label);
-    const planData = goodsKpis.map((metric) => chartValue(metric.plan));
-    const factData = goodsKpis.map((metric) => chartValue(metric.fact));
-    const emptyState = chartEmptyState(labels, [{ data: planData }, { data: factData }]);
-    setChartEmptyState(canvas, emptyState);
-    if (emptyState) return null;
-    return new Chart(canvas, {
-      type: 'bar',
-      data: {
-        labels,
-        datasets: [
-          {
-            label: t('dash.plan'),
-            data: planData,
-            backgroundColor: chartColor('chart-plan'),
-            borderRadius: 4,
-          },
-          {
-            label: t('dash.fact'),
-            data: factData,
-            backgroundColor: chartColor('chart-3'),
-            borderRadius: 4,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: { y: { beginAtZero: true } },
         plugins: {
           tooltip: {
             callbacks: {
-              label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, goodsKpis[ctx.dataIndex]?.format)}`,
-              afterBody: (items) => {
-                const item = goodsKpis[items[0]?.dataIndex];
-                return item ? [t('dash.completionTooltip', { value: formatMetricValue(item.completion_pct, 'percent') })] : [];
-              },
+              label: (ctx) => ` ${ctx.dataset.label}: ${formatMetricValue(ctx.parsed.y, formatAt(ctx.dataIndex))}`,
+              ...(afterBody && { afterBody }),
             },
           },
         },
@@ -231,18 +194,27 @@ export function createPlanFactView({ els, filterEls, host, chartKit }) {
     staffPlanScaleGroups.forEach((group) => {
       const canvas = document.getElementById(group.canvasId);
       if (!canvas) return;
-      const chart = buildStaffPlanChart(canvas, group.metrics, group.color);
+      const format = group.metrics[0]?.format || 'number';
+      const chart = buildPlanFactChart(canvas, group.metrics, {
+        factToken: group.color, formatAt: () => format, axisFormat: format,
+      });
       if (chart) charts.staffPlanGroups.push(chart);
     });
 
     const goodsCanvas = document.getElementById('goods-kpi-chart');
-    if (goodsCanvas && goodsKpis.length) charts.goodsKpi = buildGoodsKpiChart(goodsCanvas, goodsKpis);
+    if (goodsCanvas && goodsKpis.length) {
+      charts.goodsKpi = buildPlanFactChart(goodsCanvas, goodsKpis, {
+        factToken: 'chart-3',
+        formatAt: (index) => goodsKpis[index]?.format,
+        afterBody: (items) => {
+          const item = goodsKpis[items[0]?.dataIndex];
+          return item ? [t('dash.completionTooltip', { value: formatMetricValue(item.completion_pct, 'percent') })] : [];
+        },
+      });
+    }
   }
 
   function renderPlanInsights(planFact) {
-    charts.staffPlanGroups.forEach((chart) => chart.destroy());
-    charts.staffPlanGroups = [];
-    destroyChart('goodsKpi');
     chartRedraws.delete('planCharts');
     if (!els.planInsights) return;
 

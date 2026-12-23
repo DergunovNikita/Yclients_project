@@ -142,11 +142,45 @@ async def test_a_manual_fact_day_before_the_supported_calendar_is_a_400(async_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('month', ['0001-01', '1999-12', '2100-01', '9999-12'])
+async def test_a_plan_month_outside_the_supported_calendar_is_a_400(async_session, owner_headers, month):
+    """Catches a 500: date arithmetic around the first month of the calendar overflows."""
+    read = await _call(async_session, 'GET', '/dashboard/plan/settings', owner_headers, params={'month': month})
+    saved = await _call(
+        async_session, 'POST', '/dashboard/plan/settings', owner_headers,
+        json={
+            'month': month,
+            'branches': [{'company_id': 1}],
+            'staff': [{'company_id': 1, 'staff_id': 1, 'staff_category': 'barber'}],
+        },
+    )
+
+    assert (read.status_code, saved.status_code) == (400, 400)
+
+
+@pytest.mark.asyncio
 async def test_a_body_list_beyond_the_cap_is_a_422(async_session, owner_headers):
     row = {'company_id': 1, 'staff_id': 1, 'value': 1.0}
     response = await _call(
         async_session, 'POST', '/dashboard/plan/reviews_fact', owner_headers,
         json={'day': '2026-01-05', 'items': [row] * (MAX_BODY_ITEMS + 1)},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('method', 'url'), [
+    ('POST', '/auth/admin/yclients-credentials'),
+    ('PATCH', '/auth/admin/yclients-credentials/1'),
+])
+async def test_a_credential_branch_list_beyond_the_cap_is_a_422(async_session, owner_headers, method, url):
+    response = await _call(
+        async_session, method, url, owner_headers,
+        json={
+            'title': 'Key', 'partner_token': 'partner', 'login': 'login', 'password': 'password',
+            'company_ids': [1] * (MAX_BODY_ITEMS + 1),
+        },
     )
 
     assert response.status_code == 422

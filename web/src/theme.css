@@ -52,7 +52,6 @@
   --link-border: #93c5fd;
   --info-bg: #eff6ff;
   --info-border: #bfdbfe;
-  --info-text: #1e40af;
   --accent-bg: #eef2ff;
   --accent-text: #4338ca;
 
@@ -70,7 +69,6 @@
   --warn-text: #92400e;
   --warn-strong: #b45309;
   --warn-chip-bg: #fef3c7;
-  --dot-warn: #f59e0b;
 
   --caution-bg: #fff7ed;
   --caution-border: #fed7aa;
@@ -83,7 +81,6 @@
   --danger-text: #991b1b;
   --danger-strong: #b91c1c;
   --danger-chip-bg: #fee2e2;
-  --dot-error: #dc2626;
   /* Muted destructive button / text (quieter than --danger-strong) */
   --danger-fill: #a86565;
   --danger-fill-hover: #946060;
@@ -167,7 +164,6 @@
   --link-border: #1e4fa8;
   --info-bg: #0f1d36;
   --info-border: #1e3a6e;
-  --info-text: #bfdbfe;
   --accent-bg: #1e1b4b;
   --accent-text: #c7d2fe;
 
@@ -184,7 +180,6 @@
   --warn-text: #fcd34d;
   --warn-strong: #fbbf24;
   --warn-chip-bg: #3a2c0c;
-  --dot-warn: #fbbf24;
 
   --caution-bg: #2b1a0e;
   --caution-border: #7c3a12;
@@ -197,7 +192,6 @@
   --danger-text: #fca5a5;
   --danger-strong: #f87171;
   --danger-chip-bg: #3b1519;
-  --dot-error: #f87171;
   --danger-fill: #a24f55;
   --danger-fill-hover: #8f434a;
   --danger-fill-border: #7f3a40;

@@ -287,3 +287,16 @@ test('KPI group rows are the payload kpi_group metrics, in payload order, after 
   assert.deepEqual(codes(barbers), ['revenue', 'avg_check_total', 'wax_qty', 'kpi_9', 'opz_qty']);
   assert.deepEqual(ruleByCode(barbers), { revenue: null, avg_check_total: null, wax_qty: 30, kpi_9: 12, opz_qty: 30 });
 });
+
+test('a timestamp-coverage diagnostic has its own localized headline, not the missing-schedules one', async () => {
+  const { renderPlanDiagnostics } = await import('../src/planFactHtml.js');
+  const headline = (code) => renderPlanDiagnostics([{
+    code, message: 'server text', company_title: 'Alpha', required_start: '2026-12-01', required_end: '2026-12-31',
+  }]).match(/<strong>(.*?)<\/strong>/)[1];
+
+  const timestamps = headline('appointment_timestamp_coverage');
+  assert.notEqual(timestamps, headline('staff_schedule_coverage'));
+  // The server message is Russian only: printing it would leave the other two languages untranslated.
+  assert.equal(timestamps.includes('server text'), false);
+  assert.ok(timestamps.includes('Alpha'));
+});

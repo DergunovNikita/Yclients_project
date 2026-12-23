@@ -195,7 +195,7 @@ async def test_services_reconcile_with_the_overview(seeded):
     ):
         data = await _report(seeded, report_id)
         cards = _cards(data)
-        assert cards[revenue_card] == overview['average_check']['service_revenue'] == 6000.0
+        assert cards[revenue_card] == overview['revenue']['service_revenue'] == 6000.0
         assert cards['Услуг оказано'] == overview['revenue']['service_count'] == 9.0
 
 

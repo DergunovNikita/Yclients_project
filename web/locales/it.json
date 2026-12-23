@@ -150,8 +150,7 @@
     "doneCta": "Apri l'area di lavoro",
     "noBranches": "YClients non ha restituito filiali.",
     "branchFallback": "Filiale",
-    "selectOne": "Seleziona almeno una filiale",
-    "needCreds": "Aggiungi prima le credenziali YClients"
+    "selectOne": "Seleziona almeno una filiale"
   },
   "settings": {
     "brandSuffix": "Impostazioni",
@@ -472,6 +471,7 @@
     "diagnosticAdmins": "visite degli amministratori: {count}",
     "adminBarberClientsMismatch": "Le visite completate attribuite agli amministratori non coincidono con quelle attribuite ai barbieri",
     "scheduleCoverageWarning": "I turni degli amministratori non coprono tutto il periodo: {branch}",
+    "timestampCoverageWarning": "Alcuni appuntamenti completati non hanno un orario da abbinare a un turno: {branch}",
     "diagnosticRequiredPeriod": "periodo richiesto {start} — {end}",
     "diagnosticCoveredPeriod": "caricato {start} — {end}",
     "diagnosticNoCoverage": "copertura dei turni non disponibile",
@@ -657,7 +657,7 @@
     "jumpMetricVisibility": "Accesso dei ruoli",
     "discardChanges": "Annulla modifiche",
     "usersTitle": "Utenti della piattaforma",
-    "usersSubhead": "Gli utenti della tua rete e sottostanti. Gli utenti con una filiale assegnata compaiono nel filtro «Operatore» della dashboard.",
+    "usersSubhead": "Gli utenti della tua rete e sottostanti.",
     "businessNetwork": "Rete aziendale",
     "tenantHint": "Per un platform admin, la rete selezionata definisce filiali, credenziali e dati della dashboard.",
     "searchUser": "Cerca utenti",

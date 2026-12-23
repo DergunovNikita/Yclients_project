@@ -307,11 +307,10 @@ async def admin_list_portal_accounts(
             select(
                 PortalAccount.id,
                 PortalAccount.label,
-                PortalAccount.created_at,
                 func.count(PortalBranch.company_id).label('branch_count'),
             )
             .outerjoin(PortalBranch, PortalBranch.portal_account_id == PortalAccount.id)
-            .group_by(PortalAccount.id, PortalAccount.label, PortalAccount.created_at)
+            .group_by(PortalAccount.id, PortalAccount.label)
             .order_by(PortalAccount.id.asc())
         )
     ).all()
@@ -321,7 +320,6 @@ async def admin_list_portal_accounts(
             {
                 'id': row.id,
                 'label': row.label,
-                'created_at': row.created_at.isoformat() if row.created_at else None,
                 'branch_count': int(row.branch_count or 0),
             }
             for row in rows
@@ -553,7 +551,8 @@ async def admin_update_user(
         user.is_active = body.is_active
         sessions_must_end = not body.is_active
     if body.full_name is not None:
-        user.full_name = body.full_name
+        # An empty string clears the name; an absent field leaves it.
+        user.full_name = body.full_name or None
     if body.email is not None:
         email = normalize_email(body.email)
         if not email:

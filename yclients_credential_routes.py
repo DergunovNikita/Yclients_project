@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api_types import Int32Id
+from api_types import MAX_BODY_ITEMS, Int32Id
 from auth_deps import forbid_demo, require_roles
 from auth_hierarchy import CREDENTIAL_ADMIN_ROLES, PLATFORM_ADMIN_ROLE
 from auth_scope import (
@@ -59,7 +59,7 @@ class YClientsCredentialCreateRequest(BaseModel):
     login: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=255)
     is_active: bool = True
-    company_ids: list[Int32Id] = Field(default_factory=list)
+    company_ids: list[Int32Id] = Field(default_factory=list, max_length=MAX_BODY_ITEMS)
 
 
 class YClientsCredentialTestRequest(BaseModel):
@@ -81,7 +81,7 @@ class YClientsCredentialUpdateRequest(BaseModel):
     login: str | None = Field(default=None, min_length=1, max_length=255)
     password: str | None = Field(default=None, min_length=1, max_length=255)
     is_active: bool | None = None
-    company_ids: list[Int32Id] | None = None
+    company_ids: list[Int32Id] | None = Field(default=None, max_length=MAX_BODY_ITEMS)
 
 
 async def _load_credential(

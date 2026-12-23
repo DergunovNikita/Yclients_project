@@ -3,7 +3,7 @@
 Тематический раздел проектных правил: вынесен из `AGENTS.md`. Ядро и таблица «правишь X — читай Y» лежат в `AGENTS.md`; разделы между файлами называют друг друга по заголовку — искать `grep -rnE '^#+ <заголовок>' AGENTS.md docs/`.
 
 ### Мобильная адаптация (web/)
-Брейкпоинты per-page: дашборд — 1100 / 900 / 560px (`web/src/dashboard.css`), авторизация — 640 / 480px (`auth.css`), настройки — 480px (`settings.css`), Команда — 768 / 640px (`web/src/admin.css`; оболочка `.admin-topbar` / `.admin-shell`, общая с настройками, остаётся в `auth.css`).
+Брейкпоинты per-page: дашборд — 1100 / 900 / 560px (`web/src/dashboard.css`), авторизация — 900 / 640 / 560px (`auth.css`), настройки — 480px (`settings.css`), Команда — 768 / 640px (`web/src/admin.css`; оболочка `.admin-topbar` / `.admin-shell`, общая с настройками, остаётся в `auth.css`).
 Общее — `@media (hover: none) and (pointer: coarse)`: поля ввода 16px (iOS Safari масштабирует страницу при фокусе на поле меньше 16px).
 
 - Однострочный grid-контейнер (`.field`, `.auth-form`, `.admin-toolbar`…) обязан иметь `grid-template-columns: minmax(0, 1fr)`, не голый `1fr`:

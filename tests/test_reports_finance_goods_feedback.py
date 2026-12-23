@@ -139,7 +139,7 @@ async def test_financial_cards_equal_the_overview(async_session):
     assert cards['Пополнения'] == overview['revenue']['topup_revenue'] == 0.0
     assert cards['Завершённые визиты'] == overview['revenue']['appointments'] == 4
     assert cards['Средний чек'] == overview['average_check']['total'] == 5900.0 / 4
-    assert cards['Уникальные клиенты'] == overview['revenue']['unique_clients'] == 3
+    assert cards['Уникальные клиенты'] == overview['visit_metrics']['unique_clients'] == 3
 
 
 @pytest.mark.asyncio
@@ -475,3 +475,69 @@ async def test_year_over_year_follows_the_branch_day_after_the_utc_evening(async
     assert set(years) == {2027}
     assert years[2027]['appointments'] == 1
     assert report['period']['end'] == '2027-01-01'
+
+
+@pytest.mark.asyncio
+async def test_a_review_copied_to_another_branch_of_the_network_counts_once_and_stays_with_its_master(async_session):
+    async_session.add_all([
+        Group(id=1, title='G'),
+        Company(id=1, title='North', group_id=1),
+        Company(id=2, title='South', group_id=1),
+    ])
+    await async_session.flush()
+    async_session.add(Staff(id=1, name='Anna', position='Барбер', company_id=1))
+    await async_session.flush()
+    jan_5 = datetime(2025, 1, 5, 10)
+    jan_10 = datetime(2025, 1, 10, 10)
+
+    def review(review_id, external_id, company_id, master_id, when):
+        return Comment(
+            id=review_id, external_id=external_id, company_id=company_id, master_id=master_id, date=when, rating=1,
+            text='bad',
+        )
+
+    async_session.add_all([
+        # One review in both branches: only North knows the master.
+        review(1, 100, 1, 1, jan_5),
+        review(2, 100, 2, None, jan_5),
+        # No master anywhere and no copy: stays.
+        review(3, 200, 2, None, jan_5),
+        # The same external id on another date is another review.
+        review(4, 300, 1, 1, jan_5),
+        review(5, 300, 2, None, jan_10),
+    ])
+    await async_session.commit()
+
+    async def listed(allowed):
+        report = await _report(async_session, 'nps_dashboard', allowed_company_ids=allowed)
+        return sorted(row['id'] for row in _table(report, 'negative_reviews')['rows'])
+
+    assert await listed([1, 2]) == [1, 3, 4, 5]
+    # The branch without the master does not list it, though the copy with the master is out of its scope.
+    assert await listed([2]) == [3, 5]
+    assert await listed([1]) == [1, 4]
+
+
+@pytest.mark.asyncio
+async def test_year_over_year_starts_at_a_payment_older_than_the_first_visit(async_session, freeze_now):
+    freeze_now(datetime(2026, 8, 1, 12, 0))
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=1, name='Master', position='Барбер', company_id=1),
+    ])
+    await async_session.flush()
+    async_session.add_all([
+        Appointment(id=1, company_id=1, staff_id=1, date=datetime(2024, 3, 1, 12), attendance=1),
+        FinancialTransaction(
+            id=1, company_id=1, master_id=1, sold_item_id=10, sold_item_type='goods_transaction',
+            date=datetime(2021, 4, 5, 12), amount=250.0,
+        ),
+    ])
+    await async_session.commit()
+
+    report = await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), company_id=1,
+    )
+
+    assert report['period']['start'] == '2021-04-05'

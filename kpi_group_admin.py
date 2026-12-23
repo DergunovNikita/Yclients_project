@@ -637,10 +637,6 @@ async def save_service_management(
 
         memberships = await _current_memberships(db, keys)
         open_periods = await _open_stretches(db, sorted(group_ids)) if group_ids else {}
-        if not group_ids <= open_periods.keys():
-            # A group made by an API process of the previous release (between the migration and the swap) has no
-            # period yet: it is not usable, and saying so beats a 500.
-            raise ValueError(KPI_GROUP_UNAVAILABLE_DETAIL)
         now: datetime = factual_now()
         month = definition_month()
         audit_rows = []

@@ -178,6 +178,8 @@ async def fetch_record_stats(
     if staff_id is not None:
         staff_external_id = await db.scalar(select(Staff.external_id).where(Staff.id == int(staff_id)))
         api_staff_id = int(staff_external_id or staff_id)
+    # Read-only path: ending the transaction returns the pooled connection while the YClients calls run.
+    await db.commit()
 
     timeout = httpx.Timeout(max(1.0, float(YCLIENTS_TIMEOUT)))
     try:

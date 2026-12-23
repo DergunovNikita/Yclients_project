@@ -364,9 +364,12 @@ export function createPlanSettingsEditor({ els, host }) {
 
   async function reloadPlanSettingsMonth() {
     const month = els.planSettingsMonth.value || currentMonthValue();
-    const loaded = await protectedChangesGuard.run(() => loadPlanSettings({ month }));
-    if (!loaded) {
-      els.planSettingsMonth.value = planSettingsLoadedMonth || currentMonthValue();
+    let loaded = false;
+    await protectedChangesGuard.run(async () => { loaded = await loadPlanSettings({ month }); });
+    // The picker must name the month of the tables that Save writes. A load that a newer one superseded is
+    // still `loading` and leaves the picker to it; a save also counts as `loading`, but refuses the switch.
+    if (!loaded && (!planSettingsLoading || planSettingsSaving)) {
+      els.planSettingsMonth.value = planSettingsLoadedMonth || month;
     }
   }
 

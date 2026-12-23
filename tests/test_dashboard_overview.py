@@ -103,20 +103,15 @@ def _paid_service_revenue_filter_rows() -> list[FinancialTransaction]:
 # `_average_check_block` must be classified before it can reach a revenue-restricted role, and
 # a deny-list of today's four names would not notice a fifth.
 MONEY_FREE_AVERAGE_CHECK_KEYS = {
-    'appointments',
-    'completed_appointments',
-    'denominator',
     'extra_services',
     'extra_services_change_pct',
     'goods',
     'goods_change_pct',
-    'missing_components',
     'services',
     'services_change_pct',
     'source_status',
     'total',
     'total_change_pct',
-    'unique_clients',
 }
 
 
@@ -130,8 +125,6 @@ MONEY_FREE_REVENUE_BLOCK_KEYS = {
     'goods_count_change_pct',
     'service_count',
     'service_count_change_pct',
-    'unique_clients',
-    'unique_clients_change_pct',
 }
 
 
@@ -1397,7 +1390,6 @@ async def test_dashboard_summary_split_revenue_and_average_checks(async_session,
     assert data['revenue']['service_count'] == 4.0
     assert data['revenue']['goods_count'] == 1.0
     assert data['revenue']['extra_service_count'] == 2.0
-    assert data['revenue']['unique_clients'] == 2
     assert data['average_check']['total'] == pytest.approx(1433.3333333333333)
     assert data['average_check']['services'] == pytest.approx(1233.3333333333333)
     assert data['average_check']['goods'] == 600.0
@@ -1964,18 +1956,16 @@ async def test_average_check_uses_cash_income_and_business_denominator(async_ses
     assert partial.status_code == 200
     partial_avg = partial.json()['data']['average_check']
     assert partial_avg['source_status'] == 'partial'
-    assert partial_avg['missing_components'] == ['personal_account_topups']
 
-    avg = ready.json()['data']['average_check']
-    assert avg['source_status'] == 'ready'
-    assert avg['service_revenue'] == 700.0
-    assert avg['goods_revenue'] == 300.0
-    assert avg['topup_revenue'] == 250.0
-    assert avg['completed_appointments'] == 5
-    assert avg['unique_clients'] == 1
-    assert avg['numerator'] == 1250.0
-    assert avg['denominator'] == 5
-    assert avg['total'] == 250.0
+    data = ready.json()['data']
+    assert data['average_check']['source_status'] == 'ready'
+    assert data['revenue']['service_revenue'] == 700.0
+    assert data['revenue']['goods_revenue'] == 300.0
+    assert data['revenue']['topup_revenue'] == 250.0
+    assert data['revenue']['appointments'] == 5
+    assert data['visit_metrics']['unique_clients'] == 1
+    assert data['revenue']['total'] == 1250.0
+    assert data['average_check']['total'] == 250.0
 
 
 @pytest.mark.asyncio
@@ -2015,8 +2005,6 @@ async def test_summary_excludes_placeholder_admin_appointments_from_revenue_and_
     summary = bundle_response.json()['data']['summary']
     assert summary['revenue']['total'] == 1000.0
     assert summary['revenue']['appointments'] == 1
-    assert summary['average_check']['numerator'] == 1000.0
-    assert summary['average_check']['denominator'] == 1
     assert summary['average_check']['total'] == 1000.0
 
     daily = bundle_response.json()['data']['revenue_daily']

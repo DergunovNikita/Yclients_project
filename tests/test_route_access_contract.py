@@ -26,15 +26,15 @@ import pytest
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.routing import APIRoute
 
-from api import app, require_api_key, require_sync_token
-from auth_deps import get_current_user, get_dashboard_access, require_roles, require_sync_roles
+from api import app, require_sync_token
+from auth_deps import get_current_user, get_dashboard_access, require_auth, require_roles, require_sync_roles
 from open_paths import OPEN_PATHS
 
-# What a request has to be, beyond the app-wide `require_api_key` that stands on every route.
+# What a request has to be, beyond the app-wide `require_auth` that stands on every route.
 OPEN = 'open'  # no authentication: the path is in OPEN_PATHS
 ANY_USER = 'any signed-in user'  # `get_current_user`: a session of a portal user of any role; an API key is refused
 DASHBOARD = 'any dashboard principal (the body may narrow it)'  # `get_dashboard_access`: any role or the API key
-ANY_PRINCIPAL = 'any authenticated principal'  # nothing per route: whatever passes `require_api_key`
+ANY_PRINCIPAL = 'any authenticated principal'  # nothing per route: whatever passes `require_auth`
 SYNC_TOKEN = ' + sync token'  # `require_sync_token`
 SYNC_USERS = ' (a user: credential admin only)'  # `require_sync_roles`; the API key passes as it is
 SYNC = ANY_PRINCIPAL + SYNC_USERS + SYNC_TOKEN
@@ -189,7 +189,7 @@ def access_of(route: APIRoute) -> str:
     else:
         principal = ANY_PRINCIPAL
     if route.path in OPEN_PATHS:
-        # `require_api_key` waves the path through, so a check on it would be a login that can never succeed.
+        # `require_auth` waves the path through, so a check on it would be a login that can never succeed.
         principal = OPEN if principal == ANY_PRINCIPAL else f'open path, but {principal}'
     sync_users = SYNC_USERS if require_sync_roles in calls else ''
     return principal + sync_users + (SYNC_TOKEN if require_sync_token in calls else '')
@@ -270,14 +270,14 @@ def test_no_route_is_served_twice(actual):
 
 
 def test_every_route_runs_the_app_wide_gate():
-    # `ANY_PRINCIPAL` means "whatever passes `require_api_key`": a route that escapes it would be open, not that.
+    # `ANY_PRINCIPAL` means "whatever passes `require_auth`": a route that escapes it would be open, not that.
     outside = [
         route.path
         for route in app.routes
-        if isinstance(route, APIRoute) and require_api_key not in _dependency_calls(route.dependant)
+        if isinstance(route, APIRoute) and require_auth not in _dependency_calls(route.dependant)
     ]
 
-    assert not outside, f'routes without the app-wide require_api_key: {outside}'
+    assert not outside, f'routes without the app-wide require_auth: {outside}'
 
 
 def test_no_route_hides_from_the_walk():

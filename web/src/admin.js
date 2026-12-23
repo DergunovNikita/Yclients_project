@@ -3,7 +3,7 @@ import './admin.css';
 import './editorDock.css';
 import './loader.css';
 import './tableSort.css';
-import { enhanceSelect } from './customSelect.js';
+import { enhanceSelect, syncSelectDisabled } from './customSelect.js';
 import {
   authFetch,
   getSelectedPortalAccountId,
@@ -142,6 +142,8 @@ const yclientsCredentialBranchDropdown = enhanceSelect(yclientsCredentialBranchS
 // administrator status keeps coming from the YClients position, which the portal never
 // overwrites for a row it did not create.
 const STAFF_ACCOUNT_ROLES = ['admin', 'barber'];
+// Roles that span the whole tenant: no branches are stored for them.
+const TENANT_WIDE_ROLES = new Set(['platform_admin', 'owner']);
 
 // Exactly the roles `/auth/admin/*` accepts. A `manager` used to pass this gate and then get
 // 403 from every request on the page, leaving the chrome — search box, "Create user" — on
@@ -155,6 +157,7 @@ let currentUserId = null;
 let currentUserRole = null;
 let currentUserIsDemo = false;
 let editingUserId = null;
+let editingUserRole = null;
 let pendingStaffAccountId = null;
 let linkingUser = null;
 let pendingDelete = null;
@@ -163,6 +166,7 @@ let yclientsCredentials = [];
 let editingYclientsCredentialId = null;
 let currentCredentialsItems = [];
 let portalAccounts = [];
+let portalAccountsLoaded = false;
 
 // The first load of a list shows the loader in place of the table; later reloads only dim what is on screen.
 const loaders = Object.fromEntries(['users', 'initial-passwords', 'yclients-credentials', 'metric-visibility']
@@ -377,6 +381,8 @@ function renderTenantSwitcher() {
 
   if (!portalAccounts.length) {
     tenantSelect.disabled = true;
+    // Before the list has arrived an empty one says nothing about the stored choice.
+    if (!portalAccountsLoaded) return;
     setSelectedPortalAccountId('');
     if (tenantMeta) {
       tenantMeta.textContent = t('admin.noBusinessTenants');
@@ -430,6 +436,7 @@ async function loadPortalAccounts() {
   }
   const payload = await authFetch('/auth/portal-accounts');
   portalAccounts = payload.data || [];
+  portalAccountsLoaded = true;
   renderTenantSwitcher();
 }
 
@@ -472,6 +479,7 @@ function closeCreateModal() {
 function openEditModal(user) {
   if (!user?.manageable || !user.is_portal_user) return;
   editingUserId = user.id;
+  editingUserRole = user.role;
   hideFieldError(editErrorEl);
   editEmail.value = user.email;
   editName.value = user.full_name || '';
@@ -479,6 +487,7 @@ function openEditModal(user) {
   editRoleSelect.value = user.role;
   renderBranchOptions(editBranchSelect, editBranchDropdown, user.company_ids || []);
   editRoleDropdown.syncFromNative();
+  syncEditBranchAccess();
   watchModal(editModal, [editEmail, editName, editRoleSelect, editBranchSelect]);
   modals.open(editModal);
   editName.focus();
@@ -742,7 +751,7 @@ async function distributeCredentials() {
       credentialsSuccessEl.textContent = parts.join('. ');
       credentialsSuccessEl.hidden = false;
       if (errors?.length) {
-        renderAlert(credentialsErrorEl, errors.map((item) => `${item.email}: ${item.reason}`).join('; '));
+        renderAlert(credentialsErrorEl, errors.map((item) => `${item.email || item.user_id}: ${item.reason}`).join('; '));
       }
     });
   } catch (error) {
@@ -1179,7 +1188,7 @@ async function deleteUser(userId) {
   try {
     await authFetch(`/auth/admin/users/${userId}`, { method: 'DELETE' });
     showSuccess(t('admin.userDeleted', { email: selected.email }));
-    await loadUsers();
+    await Promise.all([loadUsers(), loadInitialPasswords()]);
   } catch (error) {
     showError(error);
   }
@@ -1277,6 +1286,22 @@ createStaffAccountForm.addEventListener('submit', async (event) => {
   });
 });
 
+// A choice that would not be sent must not look editable.
+function syncEditBranchAccess() {
+  editBranchSelect.disabled = TENANT_WIDE_ROLES.has(editRoleSelect.value);
+  syncSelectDisabled(editBranchSelect);
+}
+
+editRoleSelect.addEventListener('change', syncEditBranchAccess);
+
+// A tenant-wide role has no branches of its own, and the server refuses any sent with it: an unchanged one sends no
+// access fields at all.
+function editAccessFields() {
+  const role = editRoleSelect.value;
+  if (TENANT_WIDE_ROLES.has(role)) return role === editingUserRole ? {} : { role, company_ids: [] };
+  return { role, company_ids: Array.from(editBranchSelect.selectedOptions).map((option) => Number(option.value)) };
+}
+
 editForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!editingUserId) return;
@@ -1288,19 +1313,18 @@ editForm.addEventListener('submit', async (event) => {
   }
   try {
     await withBusyButton(saveBtn, async () => {
-      const company_ids = Array.from(editBranchSelect.selectedOptions).map((option) => Number(option.value));
       await authFetch(`/auth/admin/users/${editingUserId}`, {
         method: 'PATCH',
         body: JSON.stringify({
           email: editEmail.value.trim(),
-          full_name: editName.value.trim() || null,
-          role: editRoleSelect.value,
-          company_ids,
+          // '' clears the name; the server reads an absent one as unchanged.
+          full_name: editName.value.trim(),
+          ...editAccessFields(),
         }),
       });
       closeEditModal();
       showSuccess(t('admin.changesSaved'));
-      await loadUsers();
+      await Promise.all([loadUsers(), loadInitialPasswords()]);
     });
   } catch (error) {
     showFieldError(editErrorEl, error);

@@ -627,7 +627,7 @@ def steps_successful(results, step_names) -> bool:
 
 
 def get_target_companies(db, company_ids: Iterable[int] | None = None):
-    query = db.query(Company).filter(Company.id.isnot(None))
+    query = db.query(Company)
     if company_ids is not None:
         ids = [int(item) for item in company_ids]
         if not ids:
@@ -677,17 +677,17 @@ def _company_external_id(company: Company) -> int:
     return int(company.external_id)
 
 
-def _client_external_id(client_data) -> int | None:
-    if not isinstance(client_data, dict):
+def _payload_id(payload) -> int | None:
+    if not isinstance(payload, dict):
         return None
-    value = client_data.get('id')
+    value = payload.get('id')
     return int(value) if value is not None else None
 
 
 def _prepare_client_map(db, company_id: int, client_payloads: Iterable[dict]) -> dict[int, Client]:
     payload_by_external_id: dict[int, dict] = {}
     for payload in client_payloads:
-        external_id = _client_external_id(payload)
+        external_id = _payload_id(payload)
         if external_id is not None:
             payload_by_external_id[external_id] = payload
 
@@ -732,18 +732,11 @@ def _prepare_client_map(db, company_id: int, client_payloads: Iterable[dict]) ->
 
 
 def _internal_client_id(client_map: dict[int, Client], client_data) -> int | None:
-    external_id = _client_external_id(client_data)
+    external_id = _payload_id(client_data)
     if external_id is None:
         return None
     client = client_map.get(external_id)
     return int(client.id) if client is not None and client.id is not None else None
-
-
-def _payload_id(payload) -> int | None:
-    if not isinstance(payload, dict):
-        return None
-    value = payload.get('id')
-    return int(value) if value is not None else None
 
 
 def _staff_external_id(value) -> int | None:
@@ -1109,12 +1102,12 @@ def sync_clients(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
             db,
             Client,
             cid,
-            (_client_external_id(client) for client in clients),
+            (_payload_id(client) for client in clients),
             Client.external_id,
             SOURCE_YCLIENTS,
         )
         for c in clients:
-            client_id = _client_external_id(c)
+            client_id = _payload_id(c)
             if client_id is None:
                 continue
 
@@ -1219,13 +1212,11 @@ def _settle_empty_source_window(
     if not start_date or not end_date:
         return True
     try:
-        if db is not None:
-            mark_sync_source_coverage(db, db_company_id, source, start_date, end_date)
-            db.commit()
+        mark_sync_source_coverage(db, db_company_id, source, start_date, end_date)
+        db.commit()
         return True
     except Exception as e:
-        if db is not None:
-            db.rollback()
+        db.rollback()
         print(f"  ✗ Ошибка: {e}")
         return False
 

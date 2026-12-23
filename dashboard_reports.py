@@ -552,7 +552,7 @@ async def fetch_report_data(
             for_comparison=True,
             staff_position_ids=staff_position_ids,
         )
-        data['comparison'] = _comparison_payload(data, compare_data, cmp_staff_id)
+        data['comparison'] = _comparison_payload(data, compare_data)
     return data
 
 
@@ -564,9 +564,7 @@ def _previous_window(start: date, end: date, period_preset: str | None) -> tuple
     return previous.start, previous.end
 
 
-def _comparison_payload(
-    data: dict[str, Any], compare_data: dict[str, Any], staff_id: StaffSelection | None
-) -> dict[str, Any]:
+def _comparison_payload(data: dict[str, Any], compare_data: dict[str, Any]) -> dict[str, Any]:
     """Comparison block: cards matched by label, charts and tables only for ids the current payload has.
 
     A table without a `row_key` cannot be paired row by row, so it is not carried at all (a list of events
@@ -576,7 +574,6 @@ def _comparison_payload(
     current_tables = {item.get('id'): item for item in data.get('tables', [])}
     return {
         'period': compare_data['period'],
-        'staff_id': sorted(staff_id) if isinstance(staff_id, frozenset) else staff_id,
         'source_status': compare_data['source_status'],
         'cards': compare_data.get('cards', []),
         'rows': _comparison_rows(data.get('cards', []), compare_data.get('cards', [])),
@@ -666,14 +663,10 @@ async def _fetch_report_payload(
     allowed_company_ids = await _appointment_company_ids(
         db, company_id, staff_id, allowed_company_ids
     )
-    # The comparison run's scope is thrown away with the rest of its base, so it is not worth a query.
-    if not for_comparison:
-        base['calculation_scope'] = await _report_calculation_scope(
-            db,
-            report_id,
-            company_id,
-            staff_id,
-        )
+    # The page words a note only for one person's own numbers; the ratings read as Plan/fact. The comparison run's
+    # base is thrown away, so it is not worth a query.
+    if not for_comparison and isinstance(staff_id, int) and report_id != 'staff_leaderboard':
+        base['calculation_scope'] = await _personal_calculation_scope(db, staff_id)
     request = ReportRequest(
         db=db,
         base=base,
@@ -693,48 +686,20 @@ async def _fetch_report_payload(
     return payload
 
 
-async def _report_calculation_scope(
-    db: AsyncSession,
-    report_id: str,
-    company_id: int | None,
-    staff_id: StaffSelection | None,
-) -> dict[str, Any]:
-    if isinstance(staff_id, frozenset):
-        # No personal note for a group: the page words that one for exactly one person.
-        return {
-            'kind': 'staff_group',
-            'mode': 'plan_fact' if report_id == 'staff_leaderboard' else 'group',
-            'staff_ids': sorted(staff_id),
-            'staff_count': len(staff_id),
-            'company_id': company_id,
-        }
-    if staff_id is not None:
-        staff = (
-            await db.execute(
-                select(
-                    Staff.name,
-                    Staff.company_id,
-                    Company.title.label('company_title'),
-                )
-                .join(Company, Company.id == Staff.company_id)
-                .where(Staff.id == staff_id)
-            )
-        ).one_or_none()
-        return {
-            'kind': 'staff',
-            'mode': 'plan_fact' if report_id == 'staff_leaderboard' else 'personal',
-            'staff_id': staff_id,
-            'staff_name': staff.name if staff is not None else None,
-            'company_id': int(staff.company_id) if staff is not None else company_id,
-            'company_title': staff.company_title if staff is not None else None,
-        }
-    if company_id is not None:
-        return {
-            'kind': 'branch',
-            'mode': 'aggregate',
-            'company_id': company_id,
-        }
-    return {'kind': 'network', 'mode': 'aggregate'}
+async def _personal_calculation_scope(db: AsyncSession, staff_id: int) -> dict[str, Any]:
+    staff = (
+        await db.execute(
+            select(Staff.name, Company.title.label('company_title'))
+            .join(Company, Company.id == Staff.company_id)
+            .where(Staff.id == staff_id)
+        )
+    ).one_or_none()
+    return {
+        'kind': 'staff',
+        'mode': 'personal',
+        'staff_name': staff.name if staff is not None else None,
+        'company_title': staff.company_title if staff is not None else None,
+    }
 
 
 def _comparison_rows(current_cards: list[dict[str, Any]], compare_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -1,9 +1,7 @@
-"""Fakes and loaders shared by several test modules."""
+"""Fakes and helpers shared by several test modules."""
 
-import importlib.util
 from contextlib import contextmanager
 from functools import cache
-from pathlib import Path
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
@@ -11,8 +9,6 @@ from sqlalchemy.pool import StaticPool
 
 from auth_service import hash_password
 from models import Base
-
-MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / 'alembic' / 'versions'
 
 
 @cache
@@ -43,13 +39,6 @@ def sqlite_session_with_system(tables):
     finally:
         db.close()
         engine.dispose()
-
-
-def load_migration(filename, module_name):
-    spec = importlib.util.spec_from_file_location(module_name, MIGRATIONS_DIR / filename)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class FakeConnection:

@@ -1060,6 +1060,9 @@ def plan_month_range(month: str) -> tuple[date, date]:
     except ValueError:
         raise ValueError('month must be in YYYY-MM format') from None
     first = parsed.date()
+    # Date arithmetic around a month at the edge of the calendar overflows.
+    if not MIN_REPORT_DATE <= first <= MAX_REPORT_DATE:
+        raise ValueError(f'month must be between {MIN_REPORT_DATE:%Y-%m} and {MAX_REPORT_DATE:%Y-%m}')
     return month_window(first, first)
 
 

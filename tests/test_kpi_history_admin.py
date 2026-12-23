@@ -313,23 +313,6 @@ async def test_a_save_that_finds_the_group_archived_now_is_refused_and_writes_no
 
 
 @pytest.mark.asyncio
-async def test_a_group_without_a_period_is_refused_instead_of_failing_the_save(seeded, freeze_now):
-    """Catches a 500: the previous release's API can create a group between the migration and the swap, and such a
-    group has no period row to point a service at."""
-    freeze_now(datetime(2026, 6, 10, 9, 0))
-    seeded.add(KpiGroup(
-        id=77, portal_account_id=1, code='kpi_77', title='Old release', counts_as_extra=True, is_active=True,
-        sort_order=9, created_at=SEEDED_AT, updated_at=SEEDED_AT,
-    ))
-    await seeded.commit()
-
-    with pytest.raises(ValueError, match=kpi_groups.KPI_GROUP_UNAVAILABLE_DETAIL):
-        await _regroup(seeded, (13, 77))
-
-    assert await _stretches(seeded, 13) == []
-
-
-@pytest.mark.asyncio
 async def test_a_service_can_move_to_a_group_restored_this_month(seeded, freeze_now):
     freeze_now(datetime(2026, 5, 10, 9, 0))
     await _edit_group(seeded, HAIR, is_active=False)

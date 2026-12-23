@@ -330,7 +330,6 @@ export function createManualEditors({ els, filterEls, host }) {
     view: 'reviewFacts',
     filter: filterEls.reviewFacts,
     periodField: 'day',
-    emptyPeriodRestores: true,
     editorEl: els.reviewFactEditor,
     saveButton: els.reviewFactSave,
     path: '/dashboard/plan/reviews_fact',
@@ -400,7 +399,6 @@ export function createManualEditors({ els, filterEls, host }) {
     view: 'opzFacts',
     filter: filterEls.opzFacts,
     periodField: 'day',
-    emptyPeriodRestores: true,
     editorEl: els.opzFactEditor,
     saveButton: els.opzFactSave,
     path: '/dashboard/plan/opz_fact',
@@ -441,7 +439,6 @@ export function createManualEditors({ els, filterEls, host }) {
     view: 'yandexPayFacts',
     filter: filterEls.yandexPay,
     periodField: 'day',
-    emptyPeriodRestores: true,
     editorEl: els.yandexPayEditor,
     saveButton: els.yandexPaySave,
     path: '/dashboard/payments/yandex_pay_daily',
@@ -546,7 +543,6 @@ export function createManualEditors({ els, filterEls, host }) {
     path: '/dashboard/payments/yandex_pay',
     params: (filters) => ({ month: filters.month, company_ids: filters.branch }),
     conflictMessageKey: 'dash.yandexPayConflict',
-    emptyPeriodRestores: true,
     draft: { id: 'yandexPayMonthly', collect: monthlyDraftRows, apply: applyMonthlyDraft },
     draftSnapshot: () => {
       const dates = monthlyRawDates();

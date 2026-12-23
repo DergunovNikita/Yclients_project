@@ -13,6 +13,9 @@ from sync_jobs import SyncJobService
 
 
 class _FakeSession:
+    def commit(self):
+        pass
+
     def close(self):
         pass
 
@@ -330,6 +333,49 @@ def test_process_next_job_leaves_the_queue_alone_while_a_sync_is_running(monkeyp
 
         assert sync_worker.process_next_job(Database()) is False
         assert session.query(SyncJob).one().status == 'queued'
+
+
+@pytest.mark.parametrize('outcome', ['success', 'failed', 'already_running'])
+def test_process_next_job_holds_no_transaction_while_the_sync_runs(monkeypatch, outcome):
+    """The claim's session must not sit idle in transaction for the whole run, and still has to record its end."""
+    with _sqlite_session([SyncRun.__table__, SyncJob.__table__]) as session:
+        session.add(SyncJob(mode='incremental', initiator='x', status='queued', portal_account_id=7,
+                            company_ids=[3], progress_pct=0, current_stage='queued', step_results=[],
+                            requested_at=datetime(2026, 5, 1)))
+        session.commit()
+
+        class Database:
+            def get_db(self):
+                return session
+
+        def claim_next_job(self, db):
+            # The real claim is PostgreSQL-only (FOR UPDATE SKIP LOCKED); it ends the same way.
+            job = db.query(SyncJob).one()
+            job.status = 'running'
+            db.commit()
+            db.refresh(job)
+            return job
+
+        seen = {}
+
+        def fake_run_sync_job(**kwargs):
+            seen.update(kwargs, in_transaction=session.in_transaction())
+            if outcome != 'already_running':
+                # What the run's own session writes meanwhile.
+                session.query(SyncJob).update({'progress_pct': 99})
+                session.commit()
+            return {'status': outcome}
+
+        monkeypatch.setattr(SyncJobService, 'claim_next_job', claim_next_job)
+        monkeypatch.setattr(sync_worker, 'run_sync_job', fake_run_sync_job)
+
+        sync_worker.process_next_job(Database())
+
+        assert seen['in_transaction'] is False
+        assert (seen['portal_account_id'], seen['company_ids']) == (7, [3])
+        job = session.query(SyncJob).one()
+        expected = {'success': ('success', 100), 'failed': ('failed', 99), 'already_running': ('queued', 0)}
+        assert (job.status, job.progress_pct) == expected[outcome]
 
 
 class _RecordingJobs(_FakeJobs):

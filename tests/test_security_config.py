@@ -379,7 +379,8 @@ def test_production_security_headers_are_present_on_https_responses():
     result = _run_production_code(
         """
 from fastapi.testclient import TestClient
-from api import OPEN_PATHS, app
+from api import app
+from open_paths import OPEN_PATHS
 
 @app.get('/boom')
 async def boom():

@@ -1408,18 +1408,21 @@ async def dashboard_bundle(
         factual_at=factual_at,
         use_administrator_schedule=True,
     )
-    extra_services = await fetch_top_services(
-        db,
-        start,
-        end,
-        scope['company_id'],
-        None,
-        staff_id,
-        allowed_company_ids=scope['allowed_company_ids'],
-        factual_at=factual_at,
-        use_administrator_schedule=True,
-        only_extra=True,
-    )
+    # An administrator's Overview hides the extras table, so the second services query is not worth running.
+    extra_services = []
+    if summary['service_attribution']['mode'] != 'administrator_schedule':
+        extra_services = await fetch_top_services(
+            db,
+            start,
+            end,
+            scope['company_id'],
+            None,
+            staff_id,
+            allowed_company_ids=scope['allowed_company_ids'],
+            factual_at=factual_at,
+            use_administrator_schedule=True,
+            only_extra=True,
+        )
     return {
         'success': True,
         'data': {

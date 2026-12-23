@@ -238,8 +238,11 @@ export function renderPlanDiagnostics(diagnostics) {
                 t('dash.diagnosticAdmins', { count: formatNumber(item.administrator_clients_fact) }),
               ];
           let message = item.message || t('dash.dataCheck');
-          if (scheduleCoverage) message = t('dash.scheduleCoverageWarning', { branch: item.company_title || '' });
-          else if (item.code === 'admin_barber_clients_mismatch') message = t('dash.adminBarberClientsMismatch');
+          if (item.code === 'staff_schedule_coverage') {
+            message = t('dash.scheduleCoverageWarning', { branch: item.company_title || '' });
+          } else if (item.code === 'appointment_timestamp_coverage') {
+            message = t('dash.timestampCoverageWarning', { branch: item.company_title || '' });
+          } else if (item.code === 'admin_barber_clients_mismatch') message = t('dash.adminBarberClientsMismatch');
           return `
             <div class="diagnostic warning">
               <strong>${escapeHtml(message)}</strong>

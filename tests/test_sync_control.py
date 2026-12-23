@@ -988,6 +988,43 @@ def test_a_failed_progress_write_rolls_back_the_control_session_and_the_run_goes
     assert 'second' in recorded
 
 
+@pytest.mark.parametrize('queued', [False, True], ids=['timer_run', 'queued_job'])
+def test_control_session_holds_no_transaction_while_the_sync_runs(monkeypatch, tmp_path, queued):
+    """A transaction left open on control_db keeps its table lock for hours, so a migration cannot get in."""
+    import sync_orchestrator
+
+    with _sqlite_session(JOB_TABLES) as session:
+        job_id = None
+        if queued:
+            job = _running_job(session)
+            session.add(job)
+            session.commit()
+            job_id = job.id
+            session.commit()
+
+        database = FakeDatabase()
+        database.control_db = session
+        monkeypatch.setattr(SyncControlService, 'acquire_lock', lambda self, db: True)
+        monkeypatch.setattr(SyncControlService, 'release_lock', lambda self, db: None)
+        monkeypatch.setattr(sync_orchestrator, 'SYNC_LOG_DIR', str(tmp_path))
+        monkeypatch.setattr(sync_orchestrator.TelegramNotifier, 'send', lambda self, message: None)
+        in_transaction = []
+
+        def fake_execute_sync(progress_callback, **_kwargs):
+            in_transaction.append(session.in_transaction())
+            progress_callback({'current_stage': 'step', 'progress_pct': 50})
+            in_transaction.append(session.in_transaction())
+            return {'success': True, 'step_results': []}
+
+        monkeypatch.setattr(sync_orchestrator, 'execute_sync', fake_execute_sync)
+
+        result = sync_orchestrator.run_sync_job('incremental', 'manual', job_id=job_id, database=database)
+
+        assert in_transaction == [False, False]
+        run = session.get(SyncRun, result['run_id'])
+        assert (run.status, run.finished_at is not None) == ('success', True)
+
+
 # ---------- job queue state: the outcomes the status widget reads ----------
 
 JOB_TABLES = [SyncJob.__table__, SyncJobEvent.__table__, SyncRun.__table__, SyncState.__table__]

@@ -420,7 +420,12 @@ async def _fetch_appointments_breakdown(
 
     try:
         counts = await yclients_analytics.fetch_record_stats(company_ids, start, end, staff_id, db=db)
-    except yclients_analytics.YClientsAnalyticsError:
+    except yclients_analytics.YClientsAnalyticsError as exc:
+        # Class names only: the message of an HTTP error can carry the request URL and its parameters.
+        logger.warning(
+            'appointment analytics unavailable for companies %s: %s (cause: %s)',
+            company_ids, type(exc).__name__, type(exc.__cause__).__name__,
+        )
         return await _local_appointments_breakdown(
             db, company_ids, start, end, staff_id, factual_at, local_reason='upstream_error'
         )
@@ -574,19 +579,6 @@ async def _completed_visit_counts(
         )
     ).one()
     return int(row.completed_appointments or 0), int(row.unique_clients or 0)
-
-
-AVERAGE_CHECK_SUMMARY_KEYS = (
-    'source_status',
-    'missing_components',
-    'service_revenue',
-    'goods_revenue',
-    'topup_revenue',
-    'completed_appointments',
-    'unique_clients',
-    'numerator',
-    'denominator',
-)
 
 
 async def _average_check_block(
@@ -933,23 +925,6 @@ async def _client_recency_block(
     }
 
 
-def _transaction_title_lookup():
-    """Visit lines' own service titles, keyed by internal visit id and service id.
-
-    A payment's `record_id` is the YClients (external) visit id, so payments reach this lookup
-    through the matched `Appointment.id`, never through `record_id` itself.
-    """
-    return (
-        select(
-            Transaction.appointment_id.label('appointment_id'),
-            Transaction.service_id.label('service_id'),
-            func.min(func.nullif(Transaction.service_title, '')).label('service_title'),
-        )
-        .group_by(Transaction.appointment_id, Transaction.service_id)
-        .subquery()
-    )
-
-
 async def _revenue_block(
     db: AsyncSession,
     dr: DateRange,
@@ -1200,7 +1175,7 @@ def _summary_payload(
     """The Overview's summary answer, assembled from the blocks `fetch_summary` has already read; no I/O.
 
     Money fields are spelled out key by key on purpose: a field added to a block is a decision made here, because
-    redaction keeps only the listed count fields of `revenue` and `average_check` takes `AVERAGE_CHECK_SUMMARY_KEYS`.
+    redaction keeps only the listed count fields of `revenue`, and `average_check` carries no income sum.
     """
     cur_rev = cur['revenue']
     prev_rev = prev['revenue']
@@ -1272,10 +1247,6 @@ def _summary_payload(
             'appointments_change_pct': _pct_change(
                 cur_appointments, prev_appointments
             ),
-            'unique_clients': cur['unique_clients'],
-            'unique_clients_change_pct': _pct_change(
-                float(cur['unique_clients']), float(prev['unique_clients'])
-            ),
         },
         'visit_metrics': {
             'opz_qty': cur_opz_qty,
@@ -1299,10 +1270,9 @@ def _summary_payload(
             'client_visit_frequency': client_frequency,
             **client_recency_metrics,
         },
-        # Listed key by key: the block is gated by `avg_check`, so a field added to `_average_check_block`
-        # must be classified here (and in AVERAGE_CHECK_REVENUE_FIELDS if it is money) before it ships.
+        # Gated by `avg_check`, not `revenue`: no income sum of `_average_check_block` may be listed here.
         'average_check': {
-            **{key: cur_average_check[key] for key in AVERAGE_CHECK_SUMMARY_KEYS},
+            'source_status': cur_average_check['source_status'],
             'total': cur_avg_total,
             'services': cur_avg_services,
             'goods': cur_avg_goods,
@@ -1314,7 +1284,6 @@ def _summary_payload(
                 cur_extra['average'],
                 prev_extra['average'],
             ),
-            'appointments': int(cur_appointments),
         },
         'appointments_breakdown': appointments_breakdown,
         **({'administrator_personal': administrator_personal} if administrator_personal is not None else {}),
@@ -1682,10 +1651,20 @@ def _top_services_paid_stmt(
 
     `filters` is called once per UNION branch: each branch keeps its own bind parameters and aliases.
     """
-    tx_titles = _transaction_title_lookup()
+    # A payment's `record_id` is the YClients (external) visit id, so the visit line's own title is found through the
+    # matched `Appointment.id`. Correlated: a grouped join would aggregate every visit line ever stored on each call.
+    line_title = (
+        select(func.min(func.nullif(Transaction.service_title, '')))
+        .where(
+            Transaction.appointment_id == Appointment.id,
+            Transaction.service_id == FinancialTransaction.sold_item_id,
+        )
+        .correlate(Appointment, FinancialTransaction)
+        .scalar_subquery()
+    )
     paid_title_expr = func.trim(
         func.coalesce(
-            tx_titles.c.service_title,
+            line_title,
             func.nullif(ServiceCatalog.title, ''),
             cast(FinancialTransaction.sold_item_id, String),
         )
@@ -1721,13 +1700,6 @@ def _top_services_paid_stmt(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .outerjoin(
-                tx_titles,
-                and_(
-                    tx_titles.c.appointment_id == Appointment.id,
-                    tx_titles.c.service_id == FinancialTransaction.sold_item_id,
-                ),
-            )
         )
         if only_extra:
             branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on(timeline))
@@ -1763,7 +1735,6 @@ def _top_services_paid_stmt(
             ),
         )
         .group_by(*((paid_branches.c.staff_id,) if group_by_staff else ()), paid_branches.c.group_key)
-        .order_by(paid_revenue.desc())
     )
 
 
@@ -2710,14 +2681,12 @@ async def _load_staff_schedule_coverage(
 
 async def _staff_schedule_coverage_diagnostic(
     db: AsyncSession,
-    start: date,
-    end: date,
     company_id: int,
     company_title: str | None = None,
     factual_at: Optional[datetime] = None,
-    periods: Optional[list[tuple[date, date]]] = None,
+    *,
+    periods: list[tuple[date, date]],
 ) -> dict[str, Any] | None:
-    coverage_periods = periods or [(start, end)]
     infos = [
         await _staff_schedule_coverage_info(
             db,
@@ -2726,7 +2695,7 @@ async def _staff_schedule_coverage_diagnostic(
             company_id,
             factual_at=factual_at,
         )
-        for period_start, period_end in coverage_periods
+        for period_start, period_end in periods
     ]
     unavailable = [info for info in infos if not info['ready']]
     if not unavailable:
@@ -4177,8 +4146,6 @@ def _apply_branch_manual_facts(
 
 async def _schedule_diagnostics(
     db: AsyncSession,
-    start: date,
-    end: date,
     branches: list[dict[str, Any]],
     role_periods_by_company: dict[int, dict[int, list[tuple[date, date]]]],
     factual_at: datetime,
@@ -4196,8 +4163,6 @@ async def _schedule_diagnostics(
             continue
         schedule_diagnostic = await _staff_schedule_coverage_diagnostic(
             db,
-            start,
-            end,
             branch_id,
             branch['title'],
             factual_at=factual_at,
@@ -4240,7 +4205,7 @@ async def _branch_row_and_diagnostics(
         'metrics': metric_cells(branch_plan, branch_fact, catalog.metrics),
     }
     diagnostics = client_fact_diagnostics(branch_id, groups) + await _schedule_diagnostics(
-        db, start, end, [branch], role_periods_by_company, factual_at
+        db, [branch], role_periods_by_company, factual_at
     )
     return parent_group, diagnostics
 
@@ -4563,7 +4528,7 @@ async def _plan_fact_network(
     extra_revenue_result = (
         await _extra_service_revenue_by_staff(db, start, end, staff_company_ids, factual_at) if for_ratings else None
     )
-    diagnostics = await _schedule_diagnostics(db, start, end, branches, role_periods_by_company, factual_at)
+    diagnostics = await _schedule_diagnostics(db, branches, role_periods_by_company, factual_at)
 
     payload = {
         **plan_fact_period_keys(start, end, plan_start, plan_end),

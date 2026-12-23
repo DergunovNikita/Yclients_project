@@ -119,26 +119,11 @@ async def onboarding_state(
     else:
         credentials = await _account_credentials(db, user.portal_account_id)
         branches = await _account_branches(db, user.portal_account_id)
-    has_credentials = bool(credentials)
-    has_branches = bool(branches)
-    step = _step_from_state(user, has_credentials, has_branches)
+    step = _step_from_state(user, bool(credentials), bool(branches))
     if step == 'done' and user.onboarding_completed_at is None:
         user.onboarding_completed_at = utcnow()
         await db.commit()
-    return {
-        'success': True,
-        'data': {
-            'step': step,
-            'email_verified': user.email_verified_at is not None,
-            'has_credentials': has_credentials,
-            'credentials': [
-                {'id': item.id, 'source_type': SOURCE_YCLIENTS, 'title': item.title, 'is_active': bool(item.is_active)}
-                for item in credentials
-            ],
-            'branches': branches,
-            'completed_at': user.onboarding_completed_at.isoformat() if user.onboarding_completed_at else None,
-        },
-    }
+    return {'success': True, 'data': {'step': step}}
 
 
 @router.post('/credentials', dependencies=[Depends(forbid_demo)])
@@ -234,9 +219,6 @@ async def onboarding_branches(
 
     source_type = normalize_source_type(body.source_type)
     company_ids = sorted({int(cid) for cid in body.company_ids})
-    if not company_ids:
-        raise HTTPException(status_code=400, detail='Pick at least one branch')
-
     adapter = adapter_from_credential(source_type, credential)
     if not await asyncio.to_thread(adapter.authenticate):
         await mark_credential_failure_async(db, credential.id, 'YClients re-authentication failed')

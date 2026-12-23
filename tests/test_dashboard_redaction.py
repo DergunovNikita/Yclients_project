@@ -20,8 +20,6 @@ def _summary():
             'total': 900.0,
             'appointments': 6,
             'appointments_change_pct': 5.0,
-            'unique_clients': 4,
-            'unique_clients_change_pct': -2.0,
             'service_count': 9,
             'service_count_change_pct': 1.0,
             'goods_count': 3,
@@ -34,11 +32,7 @@ def _summary():
         },
         'average_check': {
             'total': 150.0,
-            'completed_appointments': 6,
-            'numerator': 900.0,
-            'service_revenue': 600.0,
-            'goods_revenue': 300.0,
-            'topup_revenue': 0.0,
+            'source_status': 'ready',
         },
         'average_check_source_status': 'ready',
         'opz_pct': 12.0,
@@ -51,16 +45,9 @@ def test_hiding_revenue_leaves_the_counts_and_drops_every_field_the_block_does_n
 
     money = {'total', 'goods_revenue', 'tips_total'}
     counts = {key: value for key, value in _summary()['revenue'].items() if key not in money}
-    assert shown['revenue'] == counts and len(counts) == 10
+    assert shown['revenue'] == counts and len(counts) == 8
     assert set(shown['revenue']) <= REVENUE_BLOCK_COUNT_FIELDS
     assert shown['financials_hidden'] is True
-
-
-def test_hiding_revenue_takes_the_income_out_of_an_average_check_that_stays_visible():
-    shown = hide_summary_financials(_summary(), frozenset({'revenue'}))
-
-    assert shown['average_check'] == {'total': 150.0, 'completed_appointments': 6}
-    assert shown['average_check_source_status'] == 'ready'
 
 
 def test_hiding_the_average_check_removes_its_block_and_leaves_the_revenue_block_whole():

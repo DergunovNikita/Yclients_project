@@ -218,12 +218,11 @@ async def test_dashboard_year_over_year_uses_actual_history_and_overview_formula
     assert years_by_year[2025]['appointments'] == 2
     assert years_by_year[2025]['avg_check'] == 2750.0
     assert years_by_year[2025]['revenue_change_pct'] == 41.03
-    assert years_by_year[2025]['comparison_status'] == 'comparable'
     assert years_by_year[2026]['period_end'] == '2026-08-01'
     assert years_by_year[2026]['is_partial_year'] is True
     assert years_by_year[2026]['revenue'] == 700.0
     assert years_by_year[2026]['appointments'] == 0
-    assert years_by_year[2026]['comparison_status'] == 'different_period'
+    assert years_by_year[2026]['revenue_change_pct'] is None
     assert {table['id'] for table in data['tables']} == {'years', 'months'}
     monthly_chart = next(chart for chart in data['charts'] if chart['id'] == 'monthly_revenue_yoy')
     assert monthly_chart['labels'] == [f'{month:02d}' for month in range(1, 13)]
@@ -494,7 +493,6 @@ async def test_year_over_year_current_december_31_remains_partial(
 
     assert years[2025]['is_partial_year'] is False
     assert years[2026]['is_partial_year'] is True
-    assert years[2026]['comparison_status'] == 'different_period'
     assert years[2026]['revenue_change_pct'] is None
 
 
@@ -927,7 +925,6 @@ async def test_dashboard_year_over_year_keeps_partial_multi_company_year(async_s
     assert years[2024]['appointments'] is None
     assert years[2024]['avg_check'] is None
     assert years[2024]['source_status'] == 'partial'
-    assert years[2024]['comparison_status'] == 'incomplete_source'
     assert years[2024]['revenue_change_pct'] is None
     assert years[2025]['revenue'] is None
     assert years[2026]['revenue'] is None
@@ -1737,7 +1734,11 @@ async def test_yoy_changes_remain_available_for_metrics_with_complete_sources(
 
     assert years[2024]['source_status'] == 'ready'
     assert years[2025]['source_status'] == 'partial'
-    assert years[2025]['comparison_status'] == 'incomplete_source'
+    # The page prints the coverage cell as it is, so it cannot be the internal status code.
+    columns = next(item for item in report['tables'] if item['id'] == 'years')['columns']
+    assert 'coverage' in [column['key'] for column in columns]
+    assert years[2024]['coverage'] != years[2025]['coverage']
+    assert {years[2024]['coverage'], years[2025]['coverage']}.isdisjoint({'ready', 'partial'})
     # 2025 payments are not certified, so money is hidden while the visit counts stay comparable.
     assert years[2025]['revenue'] is None
     assert years[2025]['revenue_change_pct'] is None
@@ -1943,6 +1944,6 @@ async def test_yoy_admin_scope_matches_personal_overview_and_plan_fact(
     assert yoy_2025['topup_revenue'] == 0.0
     assert yoy_2025['appointments'] == 1
     assert yoy_2025['avg_check'] == overview['average_check']['total'] == 300.0
-    assert leaderboard['calculation_scope']['mode'] == 'plan_fact'
+    assert 'calculation_scope' not in leaderboard
     # A selected administrator has no revenue metric: no revenue card instead of a zero.
     assert leaderboard['cards'] == []

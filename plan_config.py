@@ -60,19 +60,6 @@ PAYLOAD_MONEY_CODES: frozenset[str] = frozenset(
     metric['code'] for metric in MONEY_METRICS if metric['summary'] or metric['plan'] or metric['leaderboard']
 )
 
-# Absolute-currency fields living inside the `average_check` summary block. The block as a
-# whole is governed by `avg_check`, but these four are the branch's income, so they follow
-# `revenue` instead: without them a role holding `avg_check` and not `revenue` — the manager
-# default — is handed `numerator`, the period's income, in a payload marked financials_hidden.
-# This removes the sum as a ready number, not the arithmetic: an average check times the visit
-# count the role legitimately sees is still the income. See docs/roles-and-access.md on that trade.
-AVERAGE_CHECK_REVENUE_FIELDS: frozenset[str] = frozenset({
-    'service_revenue',
-    'goods_revenue',
-    'topup_revenue',
-    'numerator',
-})
-
 # Roles allowed to configure subordinate visibility always see every money metric.
 DEFAULT_ROLE_MONEY_CODES: dict[str, frozenset[str]] = {
     PLATFORM_ADMIN_ROLE: ALL_MONEY_CODES,

@@ -1,8 +1,8 @@
 """What the manual facts (reviews, extra OPZ) add to the numbers every showcase reads.
 
 A lower layer of the dashboard: it reads `models`, `plan_config`, `dashboard_filters` and `staff_roles` and nothing
-from `dashboard_service`, which imports it. The counting rule has two twins that live side by side,
-`_manual_row_counts_clause` (SQL) and `_manual_row_counts` (Python): fix both in one change.
+from `dashboard_service`, which imports it. Which stored rows count for a period is one SQL condition,
+`_manual_row_counts_clause`.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def countable_manual_months(
 ) -> set[date]:
     """Legacy month rows the period is allowed to count, keyed by the month's 1st day.
 
-    Daily rows need no such set (see `_manual_row_counts`). A whole-month value cannot be split,
+    Daily rows need no such set (see `_manual_row_counts_clause`). A whole-month value cannot be split,
     so it counts only where a whole month is the honest answer: the period covers the
     month, or it reaches today while starting no later than the 1st of that month — the
     month-to-date view the dashboard opens with. A past week would otherwise import a whole
@@ -54,7 +54,13 @@ def countable_manual_months(
 
 
 def _manual_row_counts_clause(start: date, end: date, legacy_months: set[date]) -> Any:
-    """SQL form of `_manual_row_counts`."""
+    """Whether a stored manual value counts for the window [start, end].
+
+    Editors write one row per day, so a daily row counts when its day lies in the window. Rows
+    entered before that are whole months (`period_start != period_end`) and are indivisible, so
+    they count only for the months in `legacy_months` (`countable_manual_months`). The rule is
+    the same for `reviews_qty` and `opz_qty`.
+    """
     daily = and_(
         ManualFactMetric.period_start == ManualFactMetric.period_end,
         ManualFactMetric.period_start >= start,
@@ -71,20 +77,6 @@ def _manual_row_counts_clause(start: date, end: date, legacy_months: set[date]) 
     )
 
 
-def _manual_row_counts(row: Any, start: date, end: date, legacy_months: set[date]) -> bool:
-    """Whether a stored manual value counts for the window [start, end].
-
-    Editors write one row per day, so a daily row counts when its day lies in the window. Rows
-    entered before that are whole months (`period_start != period_end`) and are indivisible, so
-    they count only for the months in `legacy_months` (`countable_manual_months`). The rule is
-    the same for `reviews_qty` and `opz_qty`; the SQL twin is `_manual_row_counts_clause`.
-    """
-    period_start = coerce_date(row.period_start)
-    if period_start == coerce_date(row.period_end):
-        return start <= period_start <= end
-    return period_start in legacy_months
-
-
 async def manual_fact_values_by_staff(
     db: AsyncSession,
     start: date,
@@ -94,7 +86,7 @@ async def manual_fact_values_by_staff(
     metric_code: str,
     legacy_months: set[date],
 ) -> dict[int, float]:
-    """Manual facts of one branch's staff that count for the window (`_manual_row_counts`).
+    """Manual facts of one branch's staff that count for the window (`_manual_row_counts_clause`).
 
     `legacy_months` is decided once for the whole period, while the window here is a role segment
     of it. Segments are whole month slices, so keeping only the legacy months inside the segment
@@ -164,8 +156,7 @@ async def _manual_fact_rows_for_role_periods(
     ).all()
     return [
         row for row in rows
-        if _manual_row_counts(row, start, end, legacy_months)
-        and any(
+        if any(
             role_start <= row.period_end and role_end >= row.period_start
             for role_start, role_end in role_periods_by_company
             .get(int(row.company_id), {})

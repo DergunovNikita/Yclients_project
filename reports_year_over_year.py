@@ -533,6 +533,11 @@ async def _year_over_year_activity_bounds(
         service_conditions.append(scope)
     if staff_id is not None:
         service_conditions.append(staff_match(Appointment.staff_id, staff_id))
+    # Only a payment before the first visit can open an earlier year, and scanning the rest is most of the cost.
+    earlier_than_visits = (
+        [] if appointment_bounds.activity_start is None
+        else [FinancialTransaction.date < appointment_bounds.activity_start]
+    )
     service_bounds = (
         await db.execute(
             select(
@@ -547,7 +552,7 @@ async def _year_over_year_activity_bounds(
                     AccountCatalog.account_id == FinancialTransaction.account_id,
                 ),
             )
-            .where(*service_conditions)
+            .where(*service_conditions, *earlier_than_visits)
         )
     ).one()
 
@@ -577,7 +582,7 @@ async def _year_over_year_activity_bounds(
                     AccountCatalog.account_id == FinancialTransaction.account_id,
                 ),
             )
-            .where(*direct_conditions)
+            .where(*direct_conditions, *earlier_than_visits)
         )
     ).one()
 
@@ -849,7 +854,6 @@ def _monthly_yoy_rows(
             # Like avg_check: a month without visits has no rate rather than a zero one.
             'opz_pct': 100.0 * opz_qty / values['appointments'] if opz_known and values['appointments'] else None,
             **opz_split,
-            'in_activity_period': in_activity_period,
             'source_status': (
                 'ready' if in_activity_period and not missing_sources and not opz_missing else 'partial'
             ),
@@ -858,20 +862,14 @@ def _monthly_yoy_rows(
     return rows
 
 
-def _period_shape(row: dict[str, Any]) -> tuple[int, int, int, int]:
-    period_start = date.fromisoformat(row['period_start'])
-    period_end = date.fromisoformat(row['period_end'])
-    return period_start.month, period_start.day, period_end.month, period_end.day
-
-
 def _with_year_changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     previous: dict[str, Any] | None = None
     out = []
     for row in sorted(rows, key=lambda item: item['year']):
         enriched = dict(row)
+        # A full year spans 1 January to 31 December, so two full years are always the same shape.
         comparable_period = (
             previous is not None
-            and _period_shape(row) == _period_shape(previous)
             and not row.get('is_partial_year')
             and not previous.get('is_partial_year')
         )
@@ -880,9 +878,6 @@ def _with_year_changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             'appointments',
             'avg_check',
             'unique_clients',
-            'service_revenue',
-            'goods_revenue',
-            'topup_revenue',
             'opz_qty',
             'opz_pct',
             'opz_first_visit_pct',
@@ -898,18 +893,6 @@ def _with_year_changes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if metric_comparable
                 else None
             )
-        if (
-            comparable_period
-            and row.get('source_status') == 'ready'
-            and previous.get('source_status') == 'ready'
-        ):
-            enriched['comparison_status'] = 'comparable'
-        elif previous is None:
-            enriched['comparison_status'] = 'no_previous'
-        elif row.get('source_status') != 'ready' or previous.get('source_status') != 'ready':
-            enriched['comparison_status'] = 'incomplete_source'
-        else:
-            enriched['comparison_status'] = 'different_period'
         out.append(enriched)
         previous = row
     return out
@@ -1048,6 +1031,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         })
         if year_row['missing_components']:
             year_row['source_status'] = 'partial'
+        year_row['coverage'] = 'Полное' if year_row['source_status'] == 'ready' else 'Неполное'
         _mask_unknown_year_metrics(year_row, technical_missing)
         if 'appointments_detail' in opz_missing:
             for metric in ('opz_qty', 'opz_pct', *OPZ_SPLIT_METRICS):
@@ -1143,7 +1127,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
                 ('period_start', 'С', DATE_FORMAT),
                 ('period_end', 'По', DATE_FORMAT),
                 ('period_status', 'Период', TEXT_FORMAT),
-                ('source_status', 'Покрытие', TEXT_FORMAT),
+                ('coverage', 'Покрытие', TEXT_FORMAT),
                 ('revenue', 'Выручка', MONEY_FORMAT),
                 ('revenue_change_pct', 'Выручка YoY', PERCENT_FORMAT),
                 ('appointments', 'Визиты', NUMBER_FORMAT),

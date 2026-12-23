@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime
 
 import pytest
@@ -265,11 +266,13 @@ async def test_cancellation_report_uses_exact_aggregate_counts(async_session, mo
 
 
 @pytest.mark.asyncio
-async def test_appointment_breakdown_falls_back_to_local_appointments(async_session, monkeypatch):
+async def test_appointment_breakdown_falls_back_to_local_appointments(async_session, monkeypatch, caplog):
     await _seed_two_branches(async_session)
+    # The `yclients` logger does not propagate to root (see api.py), so caplog needs it to for this test.
+    monkeypatch.setattr(logging.getLogger('yclients'), 'propagate', True)
 
     async def fail_record_stats(*args, **kwargs):
-        raise dashboard_service.yclients_analytics.YClientsAnalyticsError('timeout')
+        raise dashboard_service.yclients_analytics.YClientsAnalyticsError('secret-url') from TimeoutError('secret-url')
 
     monkeypatch.setattr(dashboard_service.yclients_analytics, 'fetch_record_stats', fail_record_stats)
     data = await fetch_appointments_breakdown(async_session, *JUNE, company_id=1)
@@ -278,6 +281,9 @@ async def test_appointment_breakdown_falls_back_to_local_appointments(async_sess
     # The one reason that is a degradation, and so the one the page warns about.
     assert data['local_reason'] == 'upstream_error'
     assert (data['total'], data['completed'], data['cancelled'], data['incomplete']) == (3, 1, 1, 1)
+    # A silent fallback hides a revoked credential; the message text stays out of the log.
+    assert [r.levelname for r in caplog.records if 'TimeoutError' in r.getMessage()] == ['WARNING']
+    assert 'secret-url' not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -139,16 +139,17 @@ def process_next_job(database: Database | None = None) -> bool:
         if job is None:
             return False
 
-        result = run_sync_job(
-            mode=job.mode,
-            trigger_type='queued',
-            initiator=job.initiator or 'worker',
-            job_id=job.id,
-            portal_account_id=job.portal_account_id,
-            credential_id=job.credential_id,
-            company_ids=job.company_ids or None,
-            database=database,
-        )
+        claimed = {
+            'mode': job.mode,
+            'initiator': job.initiator or 'worker',
+            'job_id': job.id,
+            'portal_account_id': job.portal_account_id,
+            'credential_id': job.credential_id,
+            'company_ids': job.company_ids or None,
+        }
+        # claim_next_job's refresh left a transaction open; it must not sit idle for the whole run.
+        db.commit()
+        result = run_sync_job(trigger_type='queued', database=database, **claimed)
         if result.get('status') == 'already_running':
             jobs.release_job_to_queue(db, job)
             return False

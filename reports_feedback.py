@@ -38,7 +38,9 @@ def _review_conditions(req: ReportRequest) -> list[Any]:
     """Rated reviews of the period, each review once.
 
     YClients sometimes returns one review twice: once tied to a master and once without one (same visit,
-    same moment). The anonymous twin is dropped; a review with no twin stays, even without a master.
+    same moment). For a network of branches it also returns one review to every branch, and only the branch where
+    the master works knows him. The anonymous copy is dropped in both cases; a review with no twin stays, even
+    without a master.
     """
     twin = aliased(Comment)
     anonymous_twin = and_(
@@ -53,11 +55,25 @@ def _review_conditions(req: ReportRequest) -> list[Any]:
             )
         ),
     )
+    # Looked up outside the requested scope and the other branch's reporting window: the review is that branch's.
+    other_branch = aliased(Comment)
+    other_branch_copy = and_(
+        Comment.master_id.is_(None),
+        exists(
+            select(1).where(
+                other_branch.external_id == Comment.external_id,
+                other_branch.date == Comment.date,
+                other_branch.company_id != Comment.company_id,
+                other_branch.master_id.is_not(None),
+            )
+        ),
+    )
     conditions = [
         Comment.rating > 0,
         *day_window(Comment.date, req.start, req.end),
         reporting_window_clause(Comment.company_id, Comment.date),
         ~anonymous_twin,
+        ~other_branch_copy,
     ]
     scope = company_scope_clause(Comment.company_id, req.company_id, req.allowed_company_ids)
     if scope is not None:

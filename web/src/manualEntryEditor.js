@@ -21,7 +21,6 @@ import { idListParam, parseIdList, selectedValues, setSelectedValues } from './m
  *                            refused (and already reported), otherwise it is the `request()` result
  * @param config.conflictMessageKey  what a 409 tells the user
  * @param config.onInput      optional, runs on every `input` event before the dirty check
- * @param config.emptyPeriodRestores  a cleared period picker puts the loaded period back instead of loading
  * @param config.draft        optional, with `host.drafts`: keeps what was typed across a reload. `{ id, collect, apply }` —
  *                            `collect()` lists every row as `{ key, cells, server, previous }` (`previous` is what the
  *                            row's `previous_value` would be), `apply([{ key, cells }])` types the cells back in
@@ -207,7 +206,7 @@ export function createManualEntryEditor(config, host) {
     filter[field].addEventListener('change', async () => {
       const requestedPeriod = filter[field].value;
       // A half-typed period has no data to ask for; leave the editor on the one it holds.
-      if (config.emptyPeriodRestores && !requestedPeriod) {
+      if (!requestedPeriod) {
         editor.restoreFilters();
         return;
       }

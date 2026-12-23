@@ -304,7 +304,7 @@ async def test_account_and_expense_markers_ignore_the_case_of_cyrillic_titles(as
     summary = await dashboard_service.fetch_summary(
         async_session, date(2025, 1, 1), date(2025, 1, 31), 1, factual_at=NOW
     )
-    block = summary['average_check']
+    block = summary['revenue']
 
     # Bonus and certificate accounts are not cash whatever their capitalisation; the two top-ups are
     # recognised from their expense titles, the rent is neither goods nor a top-up.

@@ -32,8 +32,10 @@ REPORT_NOW = datetime(2026, 8, 1, 12, 0)
 
 
 async def _top_up_coverage(db, start, end, company_id=1):
-    """`(source_status, missing_components)` the Overview reports for the period."""
-    block = (await dashboard_service.fetch_summary(db, start, end, company_id=company_id))['average_check']
+    """`(source_status, missing_components)` of the average check the Overview computes for the period."""
+    block = await dashboard_service._average_check_block(
+        db, dashboard_service.DateRange(start, end), company_id, allowed_company_ids=[company_id],
+    )
     return block['source_status'], block['missing_components']
 
 

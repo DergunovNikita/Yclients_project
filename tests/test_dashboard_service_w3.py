@@ -130,7 +130,7 @@ async def test_summary_counts_visits_and_clients_whatever_the_joins(async_sessio
     )
 
     revenue = summary['revenue']
-    assert (revenue['appointments'], revenue['unique_clients']) == (3, 2)
+    assert (revenue['appointments'], summary['visit_metrics']['unique_clients']) == (3, 2)
     assert summary['source_status'] == 'ready'
 
 

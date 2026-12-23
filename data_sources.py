@@ -255,8 +255,7 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
                         db, other.portal_account_id, portal_account_id
                     ):
                         company = other
-                        if company.portal_account_id != portal_account_id:
-                            await drop_branch_group_rows(db, company.id)
+                        await drop_branch_group_rows(db, company.id)
                         company.portal_account_id = portal_account_id
                         break
             if company is None:

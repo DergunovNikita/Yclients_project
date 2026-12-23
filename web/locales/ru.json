@@ -150,8 +150,7 @@
     "doneCta": "Открыть кабинет",
     "noBranches": "YClients не вернул филиалов.",
     "branchFallback": "Филиал",
-    "selectOne": "Выберите хотя бы один филиал",
-    "needCreds": "Сначала добавьте учётные данные YClients"
+    "selectOne": "Выберите хотя бы один филиал"
   },
   "settings": {
     "brandSuffix": "Настройки",
@@ -472,6 +471,7 @@
     "diagnosticAdmins": "визиты администраторов: {count}",
     "adminBarberClientsMismatch": "Сумма завершённых визитов в факте у администраторов не равна сумме у барберов",
     "scheduleCoverageWarning": "Графики администраторов загружены не за весь период: {branch}",
+    "timestampCoverageWarning": "Не у всех завершенных записей есть время для сопоставления со сменой: {branch}",
     "diagnosticRequiredPeriod": "нужен период {start} — {end}",
     "diagnosticCoveredPeriod": "загружено {start} — {end}",
     "diagnosticNoCoverage": "покрытие графиков отсутствует",
@@ -657,7 +657,7 @@
     "jumpMetricVisibility": "Доступ ролей",
     "discardChanges": "Отменить изменения",
     "usersTitle": "Пользователи платформы",
-    "usersSubhead": "Список пользователей вашей сети и ниже. В фильтре «Работник» на дашборде появляются пользователи с назначенным филиалом.",
+    "usersSubhead": "Список пользователей вашей сети и ниже.",
     "businessNetwork": "Бизнес-сеть",
     "tenantHint": "Для platform admin выбранная сеть определяет филиалы, credentials и данные дашборда.",
     "searchUser": "Поиск пользователя",
