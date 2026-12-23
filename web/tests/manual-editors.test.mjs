@@ -798,3 +798,134 @@ test('the monthly editor asks for and saves its branch group', async () => {
   await env.els.yandexPayMonthlySave.dispatch('click');
   assert.deepEqual(posts(env).at(-1).body.company_ids, [1, 2]);
 });
+
+test('review: after a failed day change the picker names the loaded day, and Retry asks for the wanted one', async () => {
+  const { env } = await open(REVIEW);
+  const filter = REVIEW.filter(env);
+  env.script(REVIEW.get, fail('down', 503, 'server_error'));
+  await change(filter.day, '2026-09-16');
+  assert.equal(filter.day.value, '2026-09-15', 'the rows and Save belong to this day');
+
+  env.script(REVIEW.get, ok(REVIEW.rows));
+  await env.lastRetry();
+  await tick();
+  assert.equal(gets(env).at(-1).params.day, '2026-09-16');
+  assert.equal(filter.day.value, '2026-09-16');
+});
+
+test('review: Retry of a failed reload does not drop what was typed since without asking', async () => {
+  const { env } = await open(REVIEW);
+  const filter = REVIEW.filter(env);
+  env.script(REVIEW.get, fail('down', 503, 'server_error'));
+  await change(filter.branch, ['2']);
+  assert.deepEqual(selectedValues(filter.branch), []);
+  await type(REVIEW.container(env), 0, '8');
+
+  env.confirmAnswer = false;
+  await env.lastRetry();
+  await tick();
+  assert.equal(env.confirmCalls, 1);
+  assert.equal(gets(env).length, 2);
+  assert.equal(REVIEW.container(env).parsed.inputs[0].value, '8');
+  assert.deepEqual(selectedValues(filter.branch), []);
+});
+
+test('review: unreadable text a number input reports as empty is refused, not saved as a deletion or a draft', async () => {
+  let draft = null;
+  const drafts = {
+    schedule: (_id, _scope, collect) => { draft = collect(); },
+    read: () => null,
+    clear: () => {},
+    cancel: () => {},
+    showNotice: () => {},
+    hideNotice: () => {},
+  };
+  const { env } = await open(REVIEW, { drafts });
+  const editor = REVIEW.container(env);
+  editor.parsed.inputs[0].validity = { badInput: true };
+  await type(editor, 0, '');
+  assert.equal(draft, null, 'the stored value is not remembered as cleared');
+
+  await REVIEW.save(env).dispatch('click');
+  assert.deepEqual(posts(env), []);
+  assert.equal(errors(env).length, 1);
+});
+
+test('review: a year being typed into the day loads nothing and keeps the digits; leaving it unfinished restores', async () => {
+  const { env } = await open(REVIEW);
+  const filter = REVIEW.filter(env);
+  await type(REVIEW.container(env), 0, '8');
+  await change(filter.day, '0002-09-16');
+  await change(filter.day, '0202-09-16');
+  assert.equal(filter.day.value, '0202-09-16', 'the next digit lands in the same field value');
+  assert.equal(gets(env).length, 1);
+  assert.equal(env.confirmCalls, 0);
+
+  await filter.day.dispatch('blur');
+  assert.equal(filter.day.value, '2026-09-15');
+  assert.equal(REVIEW.container(env).parsed.inputs[0].value, '8');
+});
+
+test('review: a failed switch restores a branch the rebuilt list no longer offers, and Retry brings the new list back', async () => {
+  // A real select rebuilds its options from markup; the fake one has to be told how.
+  const asMarkup = (select) => Object.defineProperty(select, 'innerHTML', {
+    get: () => JSON.stringify(select.options.map((option) => option.value)),
+    set: (markup) => { select.options = JSON.parse(markup).map((value) => ({ value, selected: false })); },
+  });
+  const offered = (select) => select.options.map((option) => option.value);
+  const { env } = await open(REVIEW, {
+    refilterForPeriod: async (filter) => { filter.branch.innerHTML = '["1"]'; },
+  });
+  const filter = REVIEW.filter(env);
+  asMarkup(filter.branch);
+  env.script(REVIEW.get, ok(REVIEW.rows));
+  await change(filter.branch, ['2']);
+
+  env.script(REVIEW.get, fail('down', 503, 'server_error'));
+  await change(filter.day, '2026-09-16');
+  assert.deepEqual(selectedValues(filter.branch), ['2'], 'not «all»: the rows are those of branch 2');
+
+  env.script(REVIEW.get, ok(REVIEW.rows));
+  await env.lastRetry();
+  await tick();
+  assert.deepEqual(offered(filter.branch), ['1']);
+  assert.equal(gets(env).at(-1).params.day, '2026-09-16');
+});
+
+test('review: after a failed branch switch the worker list is the one of the branches the rows are of', async () => {
+  const asMarkup = (select) => Object.defineProperty(select, 'innerHTML', {
+    get: () => JSON.stringify(select.options.map((option) => option.value)),
+    set: (markup) => { select.options = JSON.parse(markup).map((value) => ({ value, selected: false })); },
+  });
+  const { env } = await open(REVIEW, {
+    refreshStaffForBranch: async (filter, load) => { filter.staff.innerHTML = '["99"]'; await load(); },
+  });
+  const filter = REVIEW.filter(env);
+  asMarkup(filter.staff);
+  env.script(REVIEW.get, ok(REVIEW.rows));
+  await filter.load.dispatch('click');
+  const loaded = filter.staff.innerHTML;
+
+  env.script(REVIEW.get, fail('down', 503, 'server_error'));
+  await change(filter.branch, ['2']);
+  assert.equal(filter.staff.innerHTML, loaded);
+});
+
+test('review: after a failed day change the branch list is the one of the loaded day, also with «all» chosen', async () => {
+  const asMarkup = (select) => Object.defineProperty(select, 'innerHTML', {
+    get: () => JSON.stringify(select.options.map((option) => option.value)),
+    set: (markup) => { select.options = JSON.parse(markup).map((value) => ({ value, selected: false })); },
+  });
+  const { env } = await open(REVIEW, {
+    refilterForPeriod: async (filter) => { filter.branch.innerHTML = '["1"]'; },
+  });
+  const filter = REVIEW.filter(env);
+  asMarkup(filter.branch);
+  env.script(REVIEW.get, ok(REVIEW.rows));
+  await filter.load.dispatch('click');
+  const loaded = filter.branch.innerHTML;
+
+  env.script(REVIEW.get, fail('down', 503, 'server_error'));
+  await change(filter.day, '2026-09-16');
+  assert.equal(filter.branch.innerHTML, loaded);
+});

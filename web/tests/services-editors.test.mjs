@@ -135,6 +135,7 @@ test('the registry entry reports either panel as dirty or saving, saves the dirt
   page.pick(101, '2');
   assert.equal(page.editor.dirty, true, 'the catalog alone makes it dirty');
   env.script(PATCH_SERVICES, env.hold);
+  env.script(GET_GROUPS, groupsResponse());
   const catalogSave = page.editor.save();
   await tick();
   assert.equal(page.editor.saving, true, 'a running catalog save counts');
@@ -610,4 +611,17 @@ test('every control of the panels reaches its handler: checkbox change, archive,
   assert.equal(await reloadBy(() => page.els.serviceFilterQuery.dispatchEvent(
     new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
   )), 1, 'Enter in the search');
+});
+
+test('after a regrouping is saved the group panel shows the new service counts', async () => {
+  const ctx = setup();
+  await ctx.load();
+  ctx.pick(101, '2');
+  env.script(PATCH_SERVICES, ok({ data: { rows: [] } }));
+  env.script(GET_GROUPS, ok({ data: { groups: [group(1, 'Cosmo'), group(2, 'Hair', { service_count: 41 })] } }));
+  await ctx.servicesEditors.editor.save();
+  await tick();
+
+  const cellsText = [...ctx.doc.querySelector('tr[data-group-id="2"]').children].map((cell) => cell.textContent.trim());
+  assert.equal(cellsText.includes('41'), true);
 });

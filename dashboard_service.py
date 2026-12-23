@@ -105,7 +105,7 @@ from dashboard_filters import (
     factual_branch_date,
     factual_now,
     fetch_reporting_windows,
-    _financial_account_join,
+    financial_account_join,
     financial_appointment_branches_union,
     _financial_attributed_staff_id,
     _financial_service_catalog_join,
@@ -999,7 +999,7 @@ async def _revenue_block(
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
             .outerjoin(ACTIVE_GROUP_LINK, financial_group_on(timeline))
-            .outerjoin(AccountCatalog, _financial_account_join())
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(
                 service_paid_filters(
                     dr.start,
@@ -1705,7 +1705,7 @@ def _top_services_paid_stmt(
             branch = branch.join(ACTIVE_GROUP_LINK, financial_group_on(timeline))
         branch = (
             branch.outerjoin(ServiceCatalog, _financial_service_catalog_join())
-            .outerjoin(AccountCatalog, _financial_account_join())
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(*filters(), physical_account_condition())
         )
         if group_by_staff:
@@ -1965,7 +1965,7 @@ def _extra_service_revenue_stmt(
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
             .join(ACTIVE_GROUP_LINK, financial_group_on(timeline))
-            .outerjoin(AccountCatalog, _financial_account_join())
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(
                 service_paid_filters(
                     start,

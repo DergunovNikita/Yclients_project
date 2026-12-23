@@ -401,6 +401,8 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
           const mergedData = mergeServiceManagementResult(currentData, payload.data);
           renderServiceManagement(filterServiceManagementResult(mergedData, serviceManagementLoadedParams || {}));
           discardServiceManagementDraft();
+          // The panel's service counts moved with the regrouping.
+          void loadKpiGroups();
         },
         onError: (error) => {
           // Handled after the mutation settles: a reload started from here would find the load still locked.

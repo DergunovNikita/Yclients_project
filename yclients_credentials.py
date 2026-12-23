@@ -7,7 +7,6 @@ import hashlib
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime
 from functools import lru_cache
 from typing import Iterable
 
@@ -206,6 +205,21 @@ def load_active_credentials_sync(
     return values
 
 
+def _active_assignments_stmt(company_ids: list[int]):
+    return (
+        select(
+            YClientsCredentialCompany.company_id,
+            YClientsCredentialCompany.credential_id,
+            YClientsCredential,
+        )
+        .join(YClientsCredential, YClientsCredential.id == YClientsCredentialCompany.credential_id)
+        .where(
+            YClientsCredentialCompany.company_id.in_(company_ids),
+            YClientsCredential.is_active.is_(True),
+        )
+    )
+
+
 async def load_credentials_for_companies_async(
     db: AsyncSession,
     company_ids: Iterable[int],
@@ -214,20 +228,7 @@ async def load_credentials_for_companies_async(
     if not normalized_company_ids:
         return {}
 
-    assignments = (
-        await db.execute(
-            select(
-                YClientsCredentialCompany.company_id,
-                YClientsCredentialCompany.credential_id,
-                YClientsCredential,
-            )
-            .join(YClientsCredential, YClientsCredential.id == YClientsCredentialCompany.credential_id)
-            .where(
-                YClientsCredentialCompany.company_id.in_(normalized_company_ids),
-                YClientsCredential.is_active.is_(True),
-            )
-        )
-    ).all()
+    assignments = (await db.execute(_active_assignments_stmt(normalized_company_ids))).all()
 
     result: dict[int, YClientsCredentialValue] = {}
     for company_id, _credential_id, credential in assignments:
@@ -286,21 +287,7 @@ def load_credentials_for_companies_sync(
     if not normalized_company_ids:
         return {}
 
-    assignments = (
-        db.execute(
-            select(
-                YClientsCredentialCompany.company_id,
-                YClientsCredentialCompany.credential_id,
-                YClientsCredential,
-            )
-            .join(YClientsCredential, YClientsCredential.id == YClientsCredentialCompany.credential_id)
-            .where(
-                YClientsCredentialCompany.company_id.in_(normalized_company_ids),
-                YClientsCredential.is_active.is_(True),
-            )
-        )
-        .all()
-    )
+    assignments = db.execute(_active_assignments_stmt(normalized_company_ids)).all()
 
     result: dict[int, YClientsCredentialValue] = {}
     for company_id, _credential_id, credential in assignments:
@@ -410,30 +397,21 @@ def update_credential_secrets(
     credential.updated_at = utcnow()
 
 
-def _mark_credential_success(
-    credential: YClientsCredential,
-    *,
-    last_used_at: datetime,
-    updated_at: datetime,
-) -> None:
-    credential.last_used_at = last_used_at
+def _mark_credential_success(credential: YClientsCredential) -> None:
+    now = utcnow()
+    credential.last_used_at = now
     credential.needs_reauth = False
     credential.last_error = None
     credential.last_error_at = None
-    credential.updated_at = updated_at
+    credential.updated_at = now
 
 
-def _mark_credential_failure(
-    credential: YClientsCredential,
-    error: str,
-    *,
-    last_error_at: datetime,
-    updated_at: datetime,
-) -> None:
+def _mark_credential_failure(credential: YClientsCredential, error: str) -> None:
+    now = utcnow()
     credential.needs_reauth = True
-    credential.last_error_at = last_error_at
+    credential.last_error_at = now
     credential.last_error = str(error)[:1000]
-    credential.updated_at = updated_at
+    credential.updated_at = now
 
 
 def mark_credential_success_sync(db: Session, credential_id: int | None) -> None:
@@ -442,11 +420,7 @@ def mark_credential_success_sync(db: Session, credential_id: int | None) -> None
     credential = db.get(YClientsCredential, credential_id)
     if credential is None:
         return
-    _mark_credential_success(
-        credential,
-        last_used_at=utcnow(),
-        updated_at=utcnow(),
-    )
+    _mark_credential_success(credential)
     db.commit()
 
 
@@ -456,12 +430,7 @@ def mark_credential_failure_sync(db: Session, credential_id: int | None, error: 
     credential = db.get(YClientsCredential, credential_id)
     if credential is None:
         return
-    _mark_credential_failure(
-        credential,
-        error,
-        last_error_at=utcnow(),
-        updated_at=utcnow(),
-    )
+    _mark_credential_failure(credential, error)
     db.commit()
 
 
@@ -471,11 +440,7 @@ async def mark_credential_success_async(db: AsyncSession, credential_id: int | N
     credential = await db.get(YClientsCredential, credential_id)
     if credential is None:
         return
-    _mark_credential_success(
-        credential,
-        last_used_at=utcnow(),
-        updated_at=utcnow(),
-    )
+    _mark_credential_success(credential)
 
 
 async def mark_credential_failure_async(db: AsyncSession, credential_id: int | None, error: str) -> None:
@@ -484,9 +449,4 @@ async def mark_credential_failure_async(db: AsyncSession, credential_id: int | N
     credential = await db.get(YClientsCredential, credential_id)
     if credential is None:
         return
-    _mark_credential_failure(
-        credential,
-        error,
-        last_error_at=utcnow(),
-        updated_at=utcnow(),
-    )
+    _mark_credential_failure(credential, error)

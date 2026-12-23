@@ -2,8 +2,8 @@
 
 An account made with «Создать пользователя» only has a mirror row (`source_type = 'portal'`, see
 `portal_staff_sync`), which carries no visits. Linking points `staff.portal_user_id` at the person's own row of the
-branch, retires the mirror and moves its manual facts across, so every dashboard endpoint clamps the account to the
-row that has the numbers.
+branch, retires the mirror and moves its manual facts and daily Yandex Pay across, so every dashboard endpoint clamps
+the account to the row that has the numbers.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models import PortalUser, Staff, is_service_staff_name
+from models import ManualPaymentDailyAmount, PortalUser, Staff, is_service_staff_name
 from portal_audit import log_portal_audit
 from portal_staff_sync import mirror_staff_clause, sync_portal_user_staff, yclients_staff_clause
 from manual_fact_merge import MergeRefused, apply_moves
@@ -26,7 +26,7 @@ class StaffLinkNotFound(LookupError):
 
 
 class StaffLinkConflict(ValueError):
-    """The row or the branch is already taken, or the manual facts cannot be merged safely."""
+    """The row or the branch is already taken, or the manual facts or payments cannot be moved safely."""
 
 
 class StaffLinkRefused(ValueError):
@@ -70,6 +70,34 @@ async def _linked_rows(db: AsyncSession, user_id: int) -> list[Staff]:
 def _linkable_clause():
     """A row YClients gave out: it has an `external_id`, which is also what keeps it from reading as a mirror."""
     return and_(yclients_staff_clause(), Staff.external_id.is_not(None))
+
+
+async def _move_daily_payments(db: AsyncSession, mirror_ids: list[int], staff_id: int) -> int:
+    """Re-key the mirrors' daily payments to the real row; returns how many rows moved.
+
+    Unlike manual facts, two sums of one day are not added up: either could be the correction of the other.
+    """
+    rows = (
+        await db.execute(
+            select(ManualPaymentDailyAmount)
+            .where(ManualPaymentDailyAmount.staff_id.in_([*mirror_ids, staff_id]))
+            .order_by(ManualPaymentDailyAmount.day.asc(), ManualPaymentDailyAmount.id.asc())
+            .with_for_update()
+        )
+    ).scalars().all()
+    taken: set[tuple] = set()
+    for row in rows:
+        key = (row.day, row.company_id, row.method_code)
+        if key in taken:
+            raise StaffLinkConflict(
+                f'Daily Yandex Pay of {row.day.isoformat()} is entered for both the account and the staff member; '
+                'clear one of them first'
+            )
+        taken.add(key)
+    moved = [row for row in rows if row.staff_id != staff_id]
+    for row in moved:
+        row.staff_id = staff_id
+    return len(moved)
 
 
 def _assert_linkable_role(user: PortalUser) -> None:
@@ -180,6 +208,7 @@ async def link_staff(
             moved += len(moves)
     except MergeRefused as exc:
         raise StaffLinkConflict(f'Manual facts of the mirror row cannot be moved: {exc}') from exc
+    moved_payments = await _move_daily_payments(db, retired_ids, staff_id) if retired_ids else 0
     for mirror in mirrors:
         # Detached as well as fired: a mirror still pointing at the user would be woken by `sync_portal_user_staff`.
         mirror.fired = 1
@@ -197,6 +226,7 @@ async def link_staff(
             'company_id': company_id,
             'retired_mirror_ids': retired_ids,
             'moved_fact_values': moved,
+            'moved_daily_payments': moved_payments,
         },
     )
     await db.flush()

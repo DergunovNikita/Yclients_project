@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 import auth_deps
 from conftest import issue_access_token
@@ -150,6 +150,20 @@ async def test_the_state_of_a_finished_onboarding_stays_readable(client, seeded)
     response = await _call(client, seeded, 'completed_owner', '/onboarding', 'state')
 
     assert response.status_code == 200
+    assert response.json()['data']['step'] == 'done'
+
+
+@pytest.mark.asyncio
+async def test_a_finished_owner_without_a_credential_is_not_sent_back_into_the_closed_wizard(client, seeded):
+    """The wizard's POSTs answer 409 once finished, so any other step would trap an owner who is re-keying."""
+    owner = await seeded.get(PortalUser, USER_IDS['completed_owner'])
+    owner.portal_account_id = 1
+    await seeded.execute(delete(YClientsCredential))
+    await seeded.execute(delete(PortalBranch))
+    await seeded.commit()
+
+    response = await _call(client, seeded, 'completed_owner', '/onboarding', 'state')
+
     assert response.json()['data']['step'] == 'done'
 
 

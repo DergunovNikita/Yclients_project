@@ -13,10 +13,12 @@ from clock import utcnow
 from conftest import issue_access_token, session_override
 from helpers import cached_password_hash
 from models import (
+    METHOD_YANDEX_PAY,
     Appointment,
     Company,
     Group,
     ManualFactMetric,
+    ManualPaymentDailyAmount,
     PortalAccount,
     PortalAuditEvent,
     PortalBranch,
@@ -431,3 +433,49 @@ async def test_a_link_kept_by_an_account_that_is_no_longer_admin_or_barber_can_s
     released = await _request(db, OWNER, 'owner', 'DELETE', f'/auth/admin/users/{ADMIN}/staff-links/{REAL_ANNA}')
     assert released.status_code == 200
     assert (await db.get(Staff, REAL_ANNA)).portal_user_id is None
+
+
+def _day_pay(staff_id, amount, day=date(2026, 12, 1)):
+    return ManualPaymentDailyAmount(
+        day=day, company_id=1, staff_id=staff_id, method_code=METHOD_YANDEX_PAY, amount=amount,
+        updated_at=datetime(2026, 12, 2, 10),
+    )
+
+
+async def _payments(db):
+    rows = (await db.execute(select(ManualPaymentDailyAmount))).scalars().all()
+    return {(row.day.day, row.staff_id): float(row.amount) for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_linking_does_not_leave_daily_yandex_pay_on_the_retired_mirror(link_db):
+    db = link_db
+    mirror = await _mirror_id(db, ADMIN, 1)
+    db.add_all([_day_pay(mirror, 500), _day_pay(REAL_ANNA, 300, date(2026, 12, 2))])
+    await db.commit()
+
+    response = await _link(db, REAL_ANNA)
+
+    assert response.status_code == 200, response.text
+    assert await _payments(db) == {(1, REAL_ANNA): 500.0, (2, REAL_ANNA): 300.0}
+    metadata = (await db.execute(
+        select(PortalAuditEvent.metadata_json).where(PortalAuditEvent.action == 'portal_user.staff_linked')
+    )).scalar_one()
+    assert metadata['moved_daily_payments'] == 1
+
+
+@pytest.mark.asyncio
+async def test_linking_is_refused_when_one_day_has_yandex_pay_on_both_rows(link_db):
+    db = link_db
+    mirror = await _mirror_id(db, ADMIN, 1)
+    db.add_all([_day_pay(mirror, 500), _day_pay(REAL_ANNA, 300), _fact(mirror, 2.0)])
+    await db.commit()
+
+    response = await _link(db, REAL_ANNA)
+
+    assert response.status_code == 409, response.text
+    assert '2026-12-01' in response.json()['detail']
+    assert await _payments(db) == {(1, mirror): 500.0, (1, REAL_ANNA): 300.0}
+    assert await _facts(db, mirror) == {(MARCH[0], 'reviews_qty'): 2.0}
+    assert (await db.get(Staff, REAL_ANNA, populate_existing=True)).portal_user_id is None
+    assert await _mirror_id(db, ADMIN, 1) == mirror

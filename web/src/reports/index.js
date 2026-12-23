@@ -1,7 +1,7 @@
 import './reportTables.css';
 import { fetchJson, isSupersededRequest } from '../dashboardApi.js';
 import { ReportChartManager } from './charts.js';
-import { formatDate, periodSubtitle } from './format.js';
+import { formatDate, formatNumber, periodSubtitle } from './format.js';
 import { escapeHtml } from '../html.js';
 import { mountMonthPicker } from '../monthPicker.js';
 import {
@@ -32,7 +32,7 @@ import {
 } from './catalogModel.js';
 import { renderReportData } from './renderers/generic.js';
 import { intlLocale, t } from '../i18n.js';
-import { branchesForPeriod } from '../reportingWindow.js';
+import { branchesForPeriod, isHalfTypedDay } from '../reportingWindow.js';
 import { staffFilterOptions } from '../staffLabel.js';
 import { mountLoader } from '../loader.js';
 import { openTableSnapshot } from '../tableSnapshot.js';
@@ -162,6 +162,8 @@ export function initReports({
     activeReportId: '',
     // The report whose data is in `els.content` right now; empty when the area shows nothing or a message.
     renderedReportId: '',
+    // The branches, people and levels that data was requested with, for the snapshot.
+    renderedScope: '',
     periodApplies: true,
     staffApplies: true,
     levelApplies: false,
@@ -542,7 +544,7 @@ export function initReports({
           ${reports.map((report) => `
             <article class="report-card" data-report-id="${escapeHtml(report.id)}">
               <button class="report-card__pin${favorites.has(report.id) ? ' active' : ''}" type="button" data-report-pin="${escapeHtml(report.id)}" title="${favorites.has(report.id) ? t('reports.removeFavorite') : t('reports.addFavorite')}">★</button>
-              <h4>${escapeHtml(report.title)}</h4>
+              <h4><button class="report-card__open" type="button">${escapeHtml(report.title)}</button></h4>
               <p>${escapeHtml(report.description)}</p>
               <div class="report-card__tags">
                 ${(report.themes || []).slice(0, 3).map((theme) => `<span>${escapeHtml(theme)}</span>`).join('')}
@@ -599,6 +601,20 @@ export function initReports({
   function reportParams(meta) {
     // The same rule that builds the link decides what the request asks for.
     return reportDataParams({ reportId: state.activeReportId, filters: requestFilters(), meta: meta.filters });
+  }
+
+  // Read from the selects when the request is made: they may move on while its data stays on screen.
+  function scopeCaption(params) {
+    const chosen = (select) => Array.from(select.options).filter((option) => option.selected);
+    const titles = (select) => chosen(select).map((option) => option.textContent).join(', ');
+    const people = params.staff_ids ? chosen(els.staff) : [];
+    return [
+      params.company_ids ? titles(els.branch) : '',
+      people.length > 1
+        ? t('dash.staffGroupScope', { count: formatNumber(people.length) })
+        : people[0]?.dataset.name,
+      params.staff_position_ids ? titles(els.level) : '',
+    ].filter(Boolean).join(' · ');
   }
 
   // The link carries the period the form actually holds — a report that ignores the
@@ -682,6 +698,7 @@ export function initReports({
       return;
     }
     const requestParams = reportParams(meta);
+    const scope = scopeCaption(requestParams);
     const cacheKey = reportDataCacheKey(requestParams);
     const previousData = state.reportData.get(cacheKey);
     const refreshPresentation = reportRefreshPresentation(previousData);
@@ -692,6 +709,7 @@ export function initReports({
       els.viewerSubtitle.textContent = periodSubtitle(refreshPresentation.retainedData, meta);
       renderReportData(els.content, refreshPresentation.retainedData, charts);
       state.renderedReportId = reportId;
+      state.renderedScope = scope;
     } else {
       els.viewerSubtitle.textContent = t('common.loadingShort');
       if (loaderMode === 'first') {
@@ -716,6 +734,7 @@ export function initReports({
       els.viewerSubtitle.textContent = periodSubtitle(data, meta);
       renderReportData(els.content, data, charts);
       state.renderedReportId = reportId;
+      state.renderedScope = scope;
       clearError();
       const asked = currentFilters();
       const compareDropped = Boolean(
@@ -735,6 +754,7 @@ export function initReports({
       } else {
         renderReportData(els.content, previousData, charts);
         state.renderedReportId = reportId;
+        state.renderedScope = scope;
       }
     } finally {
       if (request.isCurrent()) {
@@ -879,7 +899,11 @@ export function initReports({
     if (!scroll || scroll.hidden) return;
     const reportTitle = els.viewerTitle.textContent.trim();
     const tableTitle = button.closest('.reports-panel__head').querySelector('h3').textContent.trim();
-    const meta = [tableTitle === reportTitle ? '' : tableTitle, els.viewerSubtitle.textContent.trim()]
+    const meta = [
+      tableTitle === reportTitle ? '' : tableTitle,
+      state.renderedScope,
+      els.viewerSubtitle.textContent.trim(),
+    ]
       .filter(Boolean)
       .join(' · ');
     openTableSnapshot({
@@ -903,6 +927,8 @@ export function initReports({
   els.branch.addEventListener('change', reloadWithRefreshedStaff);
   [els.start, els.end].forEach((input) => {
     input.addEventListener('change', () => {
+      // The next digit of the year brings another change; nothing is asked for until the period reads as one.
+      if (isHalfTypedDay(els.start.value) || isHalfTypedDay(els.end.value)) return undefined;
       state.periodPreset = '';
       syncCompareDefaults();
       syncMonthPicker();
@@ -927,8 +953,13 @@ export function initReports({
   // A half-written window asks for nothing until its other bound is typed in;
   // reportCompareParams is the only gate, so the checkbox is left as the user set it.
   bindMutualExclusion(els.staff, els.level, { refresh: refreshSelect, load: reloadActiveReport });
-  [els.granularity, els.compareEnabled, els.compareStart, els.compareEnd].forEach((input) => {
+  [els.granularity, els.compareEnabled].forEach((input) => {
     input.addEventListener('change', reloadActiveReport);
+  });
+  [els.compareStart, els.compareEnd].forEach((input) => {
+    input.addEventListener('change', () => {
+      if (!isHalfTypedDay(els.compareStart.value) && !isHalfTypedDay(els.compareEnd.value)) reloadActiveReport();
+    });
   });
   els.dataLabels.addEventListener('click', () => {
     const enabled = els.dataLabels.getAttribute('aria-pressed') !== 'true';

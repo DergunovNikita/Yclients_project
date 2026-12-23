@@ -4,6 +4,7 @@
 import { changedRows, decideDraftRestore } from './editorDrafts.js';
 import { t } from './i18n.js';
 import { idListParam, parseIdList, selectedValues, setSelectedValues } from './multiSelect.js';
+import { isHalfTypedDay } from './reportingWindow.js';
 
 /**
  * @param config.view         view name for request scoping and `viewsWithData`
@@ -43,6 +44,18 @@ export function createManualEntryEditor(config, host) {
     savedSnapshot: '',
   };
 
+  // The branch and worker lists the loaded scope was chosen from.
+  let loadedOptions = null;
+  const optionLists = () => ({ branch: filter.branch.innerHTML, staff: filter.staff?.innerHTML });
+  function setOptionLists(lists) {
+    filter.branch.innerHTML = lists.branch;
+    if (filter.staff) filter.staff.innerHTML = lists.staff;
+  }
+  const offers = (select, list) => {
+    const offered = new Set(Array.from(select.options, (option) => option.value));
+    return parseIdList(list).every((id) => offered.has(id));
+  };
+
   // The pickers as they read now, as opposed to `loadedFilters`: what the rows were fetched or saved for.
   editor.filters = () => ({
     [field]: filter[field].value,
@@ -50,13 +63,25 @@ export function createManualEntryEditor(config, host) {
     ...(filter.staff ? { staff: idListParam(selectedValues(filter.staff)) } : {}),
   });
 
-  editor.restoreFilters = () => {
-    if (!editor.loadedFilters) return;
-    filter[field].value = editor.loadedFilters[field];
-    setSelectedValues(filter.branch, parseIdList(editor.loadedFilters.branch));
-    if (filter.staff) setSelectedValues(filter.staff, parseIdList(editor.loadedFilters.staff));
+  function setPickers(filters) {
+    filter[field].value = filters[field];
+    setSelectedValues(filter.branch, parseIdList(filters.branch));
+    if (filter.staff) setSelectedValues(filter.staff, parseIdList(filters.staff));
     host.filterDropdowns[filter.branch.id]?.refresh();
     if (filter.staff) host.filterDropdowns[filter.staff.id]?.refresh();
+  }
+
+  editor.restoreFilters = () => {
+    const loaded = editor.loadedFilters;
+    if (!loaded) return;
+    const now = editor.filters();
+    // Both lists follow the period and the worker list the branches: rebuilt for others, they offer other choices,
+    // and a choice with no option reads as «all».
+    if (now.branch !== loaded.branch || now[field] !== loaded[field]
+      || (filter.staff && !offers(filter.staff, loaded.staff))) {
+      setOptionLists(loadedOptions);
+    }
+    setPickers(loaded);
   };
 
   editor.setDirty = (isDirty) => {
@@ -108,6 +133,7 @@ export function createManualEntryEditor(config, host) {
     drafts?.hideNotice(config.editorEl);
     editor.savedData = structuredClone(data || { rows: [] });
     editor.loadedFilters = loadedFilters;
+    loadedOptions = optionLists();
     editor.savedSnapshot = config.draftSnapshot();
     editor.setDirty(false);
   };
@@ -133,6 +159,7 @@ export function createManualEntryEditor(config, host) {
     const request = host.beginViewRequest(config.view);
     host.clearError();
     host.setFilterLoading(filter, true);
+    const wanted = { filters: editor.filters(), options: optionLists() };
 
     const syncStatus = host.loadSyncStatus();
     try {
@@ -143,13 +170,25 @@ export function createManualEntryEditor(config, host) {
       await syncStatus;
     } catch (error) {
       if (host.isSupersededRequest(error) || !request.isCurrent()) return;
-      host.showError(error.message, { retry: () => editor.load() });
+      host.showError(error.message, { retry: retryOfFailedLoad(wanted) });
     } finally {
       // Same rule as runViewLoad: a load cancelled by a tab switch has no successor to enable the button again.
       if (!request.hasSuccessor()) host.setFilterLoading(filter, false);
       if (request.isCurrent()) request.finish();
     }
   };
+
+  // The rows and Save still belong to the loaded scope, so the pickers go back to it; Retry asks for what was wanted,
+  // behind the same unsaved-changes guard as a picker: something may have been typed since the failure.
+  function retryOfFailedLoad(wanted) {
+    if (!editor.loadedFilters) return () => editor.load();
+    editor.restoreFilters();
+    return () => guarded(async () => {
+      setOptionLists(wanted.options);
+      setPickers(wanted.filters);
+      await editor.load();
+    });
+  }
 
   // Someone saved the same period between our load and our save. Their value wins; what we typed
   // is not merged in, because the sum of two people's edits is nobody's intent.
@@ -210,12 +249,18 @@ export function createManualEntryEditor(config, host) {
         editor.restoreFilters();
         return;
       }
+      // Chromium reports every digit of a typed year; restoring or loading now would break the typing.
+      if (field === 'day' && isHalfTypedDay(requestedPeriod)) return;
       await guarded(async () => {
         filter[field].value = requestedPeriod;
         // The branch and worker lists depend on the period, and only a period the user kept may rebuild them.
         if ((await host.refilterForPeriod(filter)) === false) return;
         await editor.load();
       });
+    });
+    // Left unfinished, the day must not name one the rows do not belong to.
+    filter[field].addEventListener('blur', () => {
+      if (field === 'day' && isHalfTypedDay(filter.day.value)) editor.restoreFilters();
     });
     filter.branch.addEventListener('change', async () => {
       const requestedBranch = selectedValues(filter.branch);

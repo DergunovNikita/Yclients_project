@@ -1422,7 +1422,7 @@
     }
 
     .reports-toolbar {
-      grid-template-columns: minmax(220px, 1.4fr) minmax(150px, 1fr) minmax(150px, 1fr) minmax(150px, 1fr) minmax(150px, 1fr) auto auto;
+      grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(130px, 1fr)) auto auto;
     }
 
     .report-filter-row .checkline {
@@ -1512,6 +1512,22 @@
       font-size: 16px;
       line-height: 1.25;
       letter-spacing: 0;
+    }
+
+    /* The title is the card's keyboard way in; it looks like the plain heading it sits in. */
+    .report-card__open {
+      min-height: 0;
+      padding: 0;
+      border-radius: 2px;
+      background: none;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+    }
+
+    .report-card__open:focus-visible {
+      outline: 2px solid var(--brand-text);
+      outline-offset: 2px;
     }
 
     .report-card p {

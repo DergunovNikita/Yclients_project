@@ -19,6 +19,7 @@ from dashboard_filters import (
     company_scope_clause,
     factual_branch_date,
     fetch_reporting_windows,
+    financial_account_join,
     financial_appointment_match_condition,
     physical_account_condition,
     reporting_window_clause,
@@ -122,13 +123,7 @@ async def _clients_rows(
         )
         .select_from(FinancialTransaction)
         .join(Appointment, financial_appointment_match_condition())
-        .outerjoin(
-            AccountCatalog,
-            and_(
-                AccountCatalog.company_id == FinancialTransaction.company_id,
-                AccountCatalog.account_id == FinancialTransaction.account_id,
-            ),
-        )
+        .outerjoin(AccountCatalog, financial_account_join())
         .where(
             service_paid_filters(
                 start,

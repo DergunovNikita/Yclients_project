@@ -1209,7 +1209,6 @@ async def dashboard_metric_visibility(
             'role_capabilities': {
                 role: stored_capability_map(role, overrides.get(role)) for role in CONFIGURABLE_MONEY_ROLES
             },
-            'capability_defaults': {role: default_capability_map(role) for role in CONFIGURABLE_MONEY_ROLES},
         },
     }
 

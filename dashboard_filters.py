@@ -866,7 +866,7 @@ def service_revenue_union(
             select(FinancialTransaction.amount.label('amount'), *extra_columns)
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .outerjoin(AccountCatalog, _financial_account_join())
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(
                 service_paid_filters(
                     dr.start,
@@ -942,7 +942,7 @@ def _direct_revenue_stmt(
             ),
         )
         .select_from(FinancialTransaction)
-        .outerjoin(AccountCatalog, _financial_account_join())
+        .outerjoin(AccountCatalog, financial_account_join())
         .where(*filters)
     )
     if classified_only:
@@ -955,7 +955,7 @@ def service_group_key(title_expr, service_id_expr):
     return func.coalesce(func.nullif(normalized_title, ''), cast(service_id_expr, String))
 
 
-def _financial_account_join():
+def financial_account_join():
     return and_(
         AccountCatalog.company_id == FinancialTransaction.company_id,
         AccountCatalog.account_id == FinancialTransaction.account_id,

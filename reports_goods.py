@@ -14,7 +14,7 @@ from dashboard_filters import (
     appt_revenue_filters,
     coerce_date,
     factual_now,
-    _financial_account_join,
+    financial_account_join,
     financial_appointment_branches_union,
     _financial_attributed_staff_id,
     financial_appointment_match_condition,
@@ -72,7 +72,7 @@ async def fetch_paid_goods_rows(
             Staff.name.label('staff_name'),
         )
         .select_from(FinancialTransaction)
-        .outerjoin(AccountCatalog, _financial_account_join())
+        .outerjoin(AccountCatalog, financial_account_join())
         .outerjoin(
             GoodTransaction,
             financial_goods_transaction_match_condition(),
@@ -163,13 +163,7 @@ async def _goods_visits_by_day(req: ReportRequest) -> dict[date, int]:
     goods_payment_ids = (
         select(FinancialTransaction.id)
         .select_from(FinancialTransaction)
-        .outerjoin(
-            AccountCatalog,
-            and_(
-                AccountCatalog.company_id == FinancialTransaction.company_id,
-                AccountCatalog.account_id == FinancialTransaction.account_id,
-            ),
-        )
+        .outerjoin(AccountCatalog, financial_account_join())
         .where(*_goods_payment_conditions(req, by_seller=False))
         .correlate(None)
     )
@@ -203,13 +197,7 @@ async def _unlinked_goods_sales(req: ReportRequest) -> tuple[int, float]:
     stmt = (
         select(func.count(FinancialTransaction.id), func.coalesce(func.sum(FinancialTransaction.amount), 0.0))
         .select_from(FinancialTransaction)
-        .outerjoin(
-            AccountCatalog,
-            and_(
-                AccountCatalog.company_id == FinancialTransaction.company_id,
-                AccountCatalog.account_id == FinancialTransaction.account_id,
-            ),
-        )
+        .outerjoin(AccountCatalog, financial_account_join())
         .where(*_goods_payment_conditions(req, by_seller=True), ~linked_visit)
     )
     count, amount = (await req.db.execute(stmt)).one()

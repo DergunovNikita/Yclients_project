@@ -438,8 +438,6 @@ async def test_get_adds_the_matrix_and_keeps_the_money_keys(client):
     stored = data['role_capabilities']['manager']
     assert stored['plan.settings'] is True and stored['reports.team'] is False
     assert 'kpi_groups.manage' not in stored
-    assert data['capability_defaults']['manager']['plan.settings'] is False
-    assert data['capability_defaults']['manager']['reports.team'] is True
     assert set(data['role_capabilities']) == {'branch_admin', 'manager', 'admin', 'barber'}
 
 

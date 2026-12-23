@@ -56,7 +56,8 @@ function manualFactDraftSnapshot(editorEl) {
 function manualFactPayload(loadedFilters, liveFilters, editorEl, rows, invalidMessage, parse) {
   const rawByKey = new Map([...editorEl.querySelectorAll('input[data-staff-id]')].map((input) => [
     manualFactRowKey(input.dataset.companyId, input.dataset.staffId),
-    input.value,
+    // A number input hides unreadable text ("5-") behind '', which would be saved as "delete the value".
+    input.validity?.badInput ? 'unreadable' : input.value,
   ]));
   const built = buildManualFactItems(rows, rawByKey, parse);
   if (built.error) throw new Error(invalidMessage(built.error, built.row));
@@ -70,10 +71,12 @@ function manualFactDraftRows(editorEl, rows) {
   return [...editorEl.querySelectorAll('input[data-staff-id]')].map((input) => {
     const key = manualFactRowKey(input.dataset.companyId, input.dataset.staffId);
     const row = byKey.get(key);
+    const server = formatInputNumber(row?.value);
     return {
       key,
-      cells: { value: input.value.trim() },
-      server: { value: formatInputNumber(row?.value) },
+      // Unreadable text reads as '': kept as a draft it would come back as a cleared cell.
+      cells: { value: input.validity?.badInput ? server : input.value.trim() },
+      server: { value: server },
       previous: { value: row ? storedValue(row) : null },
     };
   });

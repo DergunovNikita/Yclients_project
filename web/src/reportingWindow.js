@@ -10,8 +10,14 @@
  * sent, not a second implementation of the rule. Both bounds are inclusive ISO days, which
  * compare correctly as plain strings.
  */
+// A date input reports every digit of a year being typed (0002, 0020, 0202): such a day is not a period yet.
+export function isHalfTypedDay(value) {
+  return Boolean(value) && value < '2000-01-01';
+}
+
 function branchInPeriod(branch, start, end) {
-  if (!start || !end) return true;
+  // No period, or one still being typed: filtering by it would empty the list and drop the chosen branch for good.
+  if (!start || !end || start > end || isHalfTypedDay(start) || isHalfTypedDay(end)) return true;
   const opened = branch?.reporting_start_date;
   const left = branch?.reporting_end_date;
   if (opened && opened > end) return false;

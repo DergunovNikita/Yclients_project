@@ -1196,8 +1196,7 @@ def sync_goods(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
 # --- Записи (appointments) и транзакции (услуги внутри записи) ---
 
 def _settle_empty_source_window(
-    db, company_id: str, source: str, start_date: str | None, end_date: str | None,
-    db_company_id: int,
+    db, source: str, start_date: str | None, end_date: str | None, db_company_id: int,
 ) -> bool:
     """Record that a source returned no rows for the period so the gap is not re-fetched forever.
 
@@ -1232,9 +1231,7 @@ def sync_records(api: YClientsAPI, db, company_id: str,
         return False
     if not records:
         print("  Нет записей за указанный период")
-        return _settle_empty_source_window(
-            db, company_id, APPOINTMENTS_SOURCE, start_date, end_date, db_company_id
-        )
+        return _settle_empty_source_window(db, APPOINTMENTS_SOURCE, start_date, end_date, db_company_id)
 
     print(f"  Найдено: {len(records)}")
 
@@ -1445,9 +1442,7 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
         return False
     if not txns:
         print("  Нет данных")
-        return _settle_empty_source_window(
-            db, company_id, PERSONAL_ACCOUNT_SOURCE, start_date, end_date, db_company_id,
-        )
+        return _settle_empty_source_window(db, PERSONAL_ACCOUNT_SOURCE, start_date, end_date, db_company_id)
 
     try:
         cid = db_company_id
@@ -1534,9 +1529,7 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
         return False
     if not txns:
         print("  Нет данных")
-        return _settle_empty_source_window(
-            db, company_id, GOODS_TRANSACTIONS_SOURCE, start_date, end_date, db_company_id,
-        )
+        return _settle_empty_source_window(db, GOODS_TRANSACTIONS_SOURCE, start_date, end_date, db_company_id)
 
     print(f"  Найдено: {len(txns)}")
 

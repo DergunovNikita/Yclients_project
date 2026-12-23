@@ -67,3 +67,56 @@ test('a link blocked because the branches could not be read keeps the warning th
   assert.equal(warning.hidden, false);
   assert.equal(page.requestsTo('GET /dashboard/staff').length, staff);
 });
+
+const change = (id, value) => {
+  const input = page.document.getElementById(id);
+  input.value = value;
+  input.dispatchEvent(new page.window.Event('change', { bubbles: true }));
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+async function openBranchReport() {
+  routes['GET /dashboard/branches'] = () => ({ data: [{ id: 1, title: 'Open' }] });
+  routes[DATA] = () => ({ data: { report_id: 'r1', title: 'R1', table: { columns: [], rows: [] } } });
+  page.window.history.replaceState({}, '', '/reports/r1?start_date=2026-08-01&end_date=2026-08-31&company_ids=1');
+  controller.clear();
+  await controller.loadFromLocation();
+  await settle();
+}
+
+test('a year still being typed into the report period asks the API for nothing', async () => {
+  await openBranchReport();
+  const sent = [page.requestsTo(DATA).length, page.requestsTo('GET /dashboard/staff').length];
+  change('report-start', '0002-08-01');
+  change('report-end', '0202-08-31');
+  change('report-compare-start', '0002-07-01');
+  await settle();
+  assert.deepEqual([page.requestsTo(DATA).length, page.requestsTo('GET /dashboard/staff').length], sent);
+});
+
+test('the title of a catalog card is a button, so a report opens from the keyboard', async () => {
+  await openBranchReport();
+  page.window.history.replaceState({}, '', '/reports');
+  await controller.loadFromLocation();
+  const sent = page.requestsTo(DATA).length;
+  const title = page.document.querySelector('.report-card h4 button[type="button"]');
+  assert.equal(Boolean(title), true);
+  title.click();
+  await until(() => page.requestsTo(DATA).length === sent + 1, 'the report data request');
+});
+
+test('a report snapshot names the branch its data was asked for with, not what the filter reads since', async () => {
+  await openBranchReport();
+  const branch = page.document.getElementById('report-branch');
+  const table = { id: 't', title: 'T', columns: [{ key: 'name', label: 'Name', format: 'text' }], rows: [{ name: 'x' }] };
+  routes[DATA] = () => ({ data: { report_id: 'r1', title: 'R1', tables: [table] } });
+  change('report-end', '2026-08-30');
+  await settle();
+  // Moved without a `change`: an open menu reports only when it closes.
+  branch.options[0].selected = false;
+  const scroll = page.document.querySelector('.reports-table-scroll');
+  Object.defineProperty(scroll, 'clientWidth', { value: 300 });
+  page.document.querySelector('[data-report-snapshot]').click();
+  const caption = page.document.querySelector('.table-snapshot-sheet__caption p')?.textContent || '';
+  assert.equal(caption.includes('Open'), true);
+});

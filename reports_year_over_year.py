@@ -27,7 +27,7 @@ from dashboard_filters import (
     _direct_revenue_stmt,
     factual_branch_date,
     fetch_reporting_windows,
-    _financial_account_join,
+    financial_account_join,
     financial_appointment_branches_union,
     financial_appointment_match_condition,
     physical_account_condition,
@@ -210,7 +210,7 @@ async def _yoy_revenue_facts(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .outerjoin(AccountCatalog, _financial_account_join())
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(*service_filters)
         )
     )
@@ -320,7 +320,7 @@ async def _yoy_dependencies(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, join_condition)
-            .outerjoin(AccountCatalog, _financial_account_join())
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(*dependency_filters)
         )
     )
@@ -545,13 +545,7 @@ async def _year_over_year_activity_bounds(
             )
             .select_from(FinancialTransaction)
             .join(Appointment, financial_appointment_match_condition())
-            .outerjoin(
-                AccountCatalog,
-                and_(
-                    AccountCatalog.company_id == FinancialTransaction.company_id,
-                    AccountCatalog.account_id == FinancialTransaction.account_id,
-                ),
-            )
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(*service_conditions, *earlier_than_visits)
         )
     ).one()
@@ -575,13 +569,7 @@ async def _year_over_year_activity_bounds(
                 func.min(payment_day).label('activity_start'),
             )
             .select_from(FinancialTransaction)
-            .outerjoin(
-                AccountCatalog,
-                and_(
-                    AccountCatalog.company_id == FinancialTransaction.company_id,
-                    AccountCatalog.account_id == FinancialTransaction.account_id,
-                ),
-            )
+            .outerjoin(AccountCatalog, financial_account_join())
             .where(*direct_conditions, *earlier_than_visits)
         )
     ).one()

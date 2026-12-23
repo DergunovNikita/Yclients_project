@@ -47,3 +47,9 @@ test('a branch that left the tenant is not offered for assignment unless it is a
   assert.deepEqual(branchesForAssignment(branches, [2], '2026-12-07').map((b) => b.id), [1, 2, 3, 4]);
   assert.deepEqual(branchesForAssignment(null, null, '2026-12-07'), []);
 });
+
+test('a year still being typed, or an inverted window, does not empty the list and drop the chosen branch', () => {
+  assert.deepEqual(ids('2026-12-01', '0002-12-05'), [1, 2, 3]);
+  assert.deepEqual(ids('0202-12-05', '2026-12-05'), [1, 2, 3]);
+  assert.deepEqual(ids('2026-12-05', '2026-12-01'), [1, 2, 3]);
+});

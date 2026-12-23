@@ -10,6 +10,7 @@ import dashboard_reports
 import dashboard_service
 import opz_events
 import reports_year_over_year
+from dashboard_filters import DateRange
 from models import Appointment, Company, ManualFactMetric, Staff
 from report_helpers import table_rows
 
@@ -239,6 +240,30 @@ async def test_first_visits_are_per_branch_across_a_network_scope(async_session)
 
     # Branch 1 has two first and two repeat visits in March, branch 2 one of each.
     assert (network['first_visits'], network['repeat_visits']) == (3, 3)
+
+
+@pytest.mark.asyncio
+async def test_an_older_visit_in_one_branch_does_not_decide_the_first_visit_of_another(async_session):
+    """The history is read by client id alone: losing the per-branch grouping or join would change these counts."""
+    def second_branch(id, day):
+        return Appointment(id=id, company_id=2, client_id=1, staff_id=1, date=day,
+                           datetime=datetime(day.year, day.month, day.day, 12), attendance=1,
+                           create_date=datetime(2024, 1, 1, 9))
+
+    await _seed(async_session, [
+        _visit(1, 1, date(2025, 3, 10)),
+        second_branch(201, date(2025, 2, 1)),
+        second_branch(202, date(2025, 3, 14)),
+    ])
+
+    async def first_visits(company_ids):
+        return await opz_events.first_visit_count(
+            async_session, DateRange(*MARCH), None, None, company_ids, NOW
+        )
+
+    assert await first_visits([1]) == 1
+    assert await first_visits([2]) == 0
+    assert await first_visits([1, 2]) == 1
 
 
 @pytest.mark.asyncio

@@ -228,6 +228,19 @@ def test_seed_demo_goods_transactions_carry_a_date():
         assert all(row.date is not None for row in rows)
 
 
+def test_seed_demo_goods_sales_count_as_sold_cosmetics():
+    """Readers sum the negated stock movement, so a positive seeded amount shows the demo selling a negative count."""
+    with sqlite_session_with_system() as db:
+        _, _, company_ids = provision_demo(db, demo_args(days=14, appointments_per_day_min=4,
+                                                         appointments_per_day_max=4))
+
+        sold = db.scalar(
+            select(func.sum(-GoodTransaction.amount)).where(GoodTransaction.company_id.in_(company_ids))
+        )
+
+        assert sold > 0
+
+
 def test_seed_demo_is_idempotent_for_account_user_branches_and_data():
     with sqlite_session_with_system() as db:
         first_account, first_user, first_company_ids = provision_demo(db)

@@ -456,7 +456,8 @@ def seed_activity(
                             type_id=1,
                             good_id=good.good_id,
                             storage_id=rng.choice(DEMO_STORAGE_IDS),
-                            amount=qty,
+                            # A sale is a negative stock movement, as YClients sends it.
+                            amount=-qty,
                             cost_per_unit=unit_cost,
                             cost=round(unit_cost * qty, 2),
                             discount=rng.choice([0, 0, 5, 10]),

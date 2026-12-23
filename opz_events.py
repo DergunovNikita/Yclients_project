@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, func, select, tuple_
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -90,12 +90,14 @@ def first_visit_join(dr: DateRange, company_id: Optional[int], allowed_company_i
     reporting window) still cannot count an earlier visit of a service row as a first one.
 
     Only clients with a completed visit in `dr` are grouped: the others cannot match, and the
-    history of a whole network costs more than the period's visits.
+    history of a whole network costs more than the period's visits. The history is narrowed by client
+    alone, not by (branch, client): for two branches the pair made PostgreSQL combine the branch index
+    with the client one and read a branch's whole history per client. Grouping and join stay per branch.
     """
     scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
     period_visit = aliased(Appointment)
     period_scope = company_scope_clause(period_visit.company_id, company_id, allowed_company_ids)
-    period_clients = select(period_visit.company_id, period_visit.client_id).where(
+    period_clients = select(period_visit.client_id).where(
         period_visit.attendance == COMPLETED_ATTENDANCE,
         period_visit.date >= dr.start,
         period_visit.date <= dr.end,
@@ -103,7 +105,7 @@ def first_visit_join(dr: DateRange, company_id: Optional[int], allowed_company_i
     )
     first_days = _first_visit_days(
         dr.end,
-        tuple_(Appointment.company_id, Appointment.client_id).in_(period_clients),
+        Appointment.client_id.in_(period_clients),
         *([scope] if scope is not None else []),
     ).subquery()
     return first_days, and_(

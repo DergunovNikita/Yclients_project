@@ -16,6 +16,7 @@ from dashboard_filters import (
     branch_local_moment,
     branch_timezone,
     company_timezone_names,
+    financial_account_join,
     financial_appointment_match_condition,
     physical_account_condition,
     service_paid_filters,
@@ -505,13 +506,7 @@ async def _staff_rows(
         )
         .select_from(FinancialTransaction)
         .join(Appointment, financial_appointment_match_condition())
-        .outerjoin(
-            AccountCatalog,
-            and_(
-                AccountCatalog.company_id == FinancialTransaction.company_id,
-                AccountCatalog.account_id == FinancialTransaction.account_id,
-            ),
-        )
+        .outerjoin(AccountCatalog, financial_account_join())
         .outerjoin(Staff, Staff.id == Appointment.staff_id)
         .outerjoin(Company, Company.id == Staff.company_id)
         .where(
