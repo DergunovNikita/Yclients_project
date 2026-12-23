@@ -648,6 +648,16 @@
     "overviewCompareNote": "Сравнение с {start} — {end}"
   },
   "admin": {
+    "newNetwork": "Новая сеть",
+    "newNetworkLead": "Владелец получит письмо со ссылкой, задаст пароль и сам подключит YClients.",
+    "networkName": "Название сети",
+    "networkNameRequired": "Укажите название сети",
+    "ownerEmail": "Email владельца",
+    "ownerName": "Имя владельца (необязательно)",
+    "newNetworkPasswordHint": "Письма с приглашением на этом сервере не отправляются: задайте пароль и передайте его владельцу лично.",
+    "newNetworkInvited": "Сеть «{name}» создана, приглашение отправлено на {email}.",
+    "newNetworkInviteFailed": "Сеть «{name}» создана, но письмо на {email} не отправлено. Повторите отправку в списке «Ожидающие приглашения».",
+    "newNetworkNoMail": "Сеть «{name}» создана. Передайте владельцу логин {email} и пароль лично.",
     "brandSuffix": "Пользователи",
     "backSettings": "К личному кабинету",
     "jumpTenant": "Сеть",

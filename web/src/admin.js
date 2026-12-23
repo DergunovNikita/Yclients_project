@@ -66,6 +66,17 @@ const linkStaffErrorEl = document.getElementById('link-staff-error');
 const linkStaffSuccessEl = document.getElementById('link-staff-success');
 const linkStaffLead = document.getElementById('link-staff-lead');
 const linkStaffList = document.getElementById('link-staff-list');
+const createNetworkModal = document.getElementById('create-network-modal');
+const createNetworkForm = document.getElementById('create-network-form');
+const createNetworkErrorEl = document.getElementById('create-network-error');
+const createNetworkName = document.getElementById('create-network-name');
+const createNetworkEmail = document.getElementById('create-network-email');
+const createNetworkOwner = document.getElementById('create-network-owner');
+const createNetworkPassword = document.getElementById('create-network-password');
+const createNetworkPasswordField = document.getElementById('create-network-password-field');
+const createNetworkPasswordHint = document.getElementById('create-network-password-hint');
+const createNetworkBtn = document.getElementById('create-network');
+const createNetworkLead = document.getElementById('create-network-lead');
 const deleteConfirmModal = document.getElementById('delete-confirm-modal');
 const credentialsModal = document.getElementById('credentials-modal');
 const credentialsMessage = document.getElementById('credentials-message');
@@ -160,6 +171,7 @@ let editingUserId = null;
 let editingUserRole = null;
 let pendingStaffAccountId = null;
 let linkingUser = null;
+let creatingNetwork = false;
 let pendingDelete = null;
 let initialPasswords = [];
 let yclientsCredentials = [];
@@ -474,6 +486,91 @@ function openCreateModal() {
 function closeCreateModal() {
   modals.close(createModal);
   hideFieldError(createErrorEl);
+}
+
+// Its button lives in the tenant switcher, which only a platform admin sees.
+function openCreateNetworkModal() {
+  hideFieldError(createNetworkErrorEl);
+  createNetworkForm.reset();
+  // Without mail the password is the only way into the account, so it is asked for only then.
+  const needsPassword = !invitesDeliverable();
+  createNetworkPasswordField.hidden = !needsPassword;
+  createNetworkPasswordHint.hidden = !needsPassword;
+  createNetworkLead.hidden = needsPassword;
+  createNetworkPassword.required = needsPassword;
+  watchModal(createNetworkModal, [createNetworkName, createNetworkEmail, createNetworkOwner, createNetworkPassword]);
+  modals.open(createNetworkModal);
+  createNetworkName.focus();
+}
+
+function closeCreateNetworkModal() {
+  modals.close(createNetworkModal);
+  hideFieldError(createNetworkErrorEl);
+}
+
+// The tenant header is the selected tenant, so the caller switches to the new network first.
+async function inviteNewOwner(owner, name) {
+  const values = { name, email: owner.email };
+  if (!invitesDeliverable()) return { sent: true, message: t('admin.newNetworkNoMail', values) };
+  try {
+    const payload = await authFetch('/auth/admin/distribute-credentials', {
+      method: 'POST',
+      body: JSON.stringify({ user_ids: [owner.id] }),
+    });
+    if (payload.data?.sent_count) return { sent: true, message: t('admin.newNetworkInvited', values) };
+  } catch {
+    // The network exists whatever happened to the letter; the message below says how to send it again.
+  }
+  return { sent: false, message: t('admin.newNetworkInviteFailed', values) };
+}
+
+async function createNetwork(event) {
+  event.preventDefault();
+  // A second submit while the first is under way would ask for a second network.
+  if (creatingNetwork) return;
+  hideFieldError(createNetworkErrorEl);
+  const name = createNetworkName.value.trim();
+  const email = createNetworkEmail.value.trim();
+  const problem = name ? formInputProblem(email, createNetworkPassword.value) : t('admin.networkNameRequired');
+  if (problem) {
+    showFieldError(createNetworkErrorEl, problem);
+    return;
+  }
+  creatingNetwork = true;
+  try {
+    // The new network takes the page over: unsaved edits of the one on screen are settled before anything is created.
+    if (!(await leaveGuard.run(() => {}))) return;
+    let owner;
+    try {
+      const payload = await withBusyButton(createNetworkBtn, () => authFetch('/auth/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          password: createNetworkPassword.value || null,
+          full_name: createNetworkOwner.value.trim() || null,
+          role: 'owner',
+          portal_account_id: null,
+          portal_account_label: name,
+          company_ids: [],
+        }),
+      }));
+      owner = payload.data;
+    } catch (error) {
+      if (createNetworkModal.hidden) showError(error);
+      else showFieldError(createNetworkErrorEl, error);
+      return;
+    }
+    closeCreateNetworkModal();
+    leaveTenant(String(owner.portal_account_id));
+    // A list that fails to reload must not replace the news that the network was created.
+    const listed = await loadPortalAccounts().then(() => true, () => false);
+    const outcome = await inviteNewOwner(owner, name);
+    if (listed) await reloadTenantScopedAdminData().catch(() => {});
+    if (outcome.sent) showSuccess(outcome.message);
+    else showError(outcome.message);
+  } finally {
+    creatingNetwork = false;
+  }
 }
 
 function openEditModal(user) {
@@ -799,6 +896,7 @@ const modals = createModalManager([
   { modal: linkStaffModal, close: closeLinkStaffModal },
   { modal: editModal, close: () => requestClose(editModal, closeEditModal) },
   { modal: createModal, close: () => requestClose(createModal, closeCreateModal) },
+  { modal: createNetworkModal, close: () => requestClose(createNetworkModal, closeCreateNetworkModal) },
 ], document.body);
 
 async function loadAdminMeta() {
@@ -1495,6 +1593,14 @@ yclientsCredentialsForm.addEventListener('submit', saveYclientsCredential);
 testYclientsCredentialDraftBtn.addEventListener('click', testDraftYclientsCredential);
 cancelYclientsCredentialEditBtn.addEventListener('click', resetYclientsCredentialForm);
 document.getElementById('open-create-user').addEventListener('click', openCreateModal);
+document.getElementById('open-create-network').addEventListener('click', openCreateNetworkModal);
+createNetworkForm.addEventListener('submit', createNetwork);
+document.getElementById('close-create-network').addEventListener('click', closeCreateNetworkModal);
+document.getElementById('cancel-create-network').addEventListener('click', closeCreateNetworkModal);
+createNetworkModal.querySelector('[data-close-modal="create-network"]').addEventListener(
+  'click',
+  () => requestClose(createNetworkModal, closeCreateNetworkModal),
+);
 provisionAccountsBtn.addEventListener('click', provisionAllAccounts);
 document.getElementById('close-create-user').addEventListener('click', closeCreateModal);
 saveCredentialsExcelBtn.addEventListener('click', saveCredentialsAsCsv);
@@ -1595,7 +1701,19 @@ tenantSelect.addEventListener('change', async () => {
     tenantSelect.value = previous;
     return;
   }
-  setSelectedPortalAccountId(tenantSelect.value);
+  leaveTenant(tenantSelect.value);
+  const isCurrentTenant = tenantGuard();
+  try {
+    await reloadTenantScopedAdminData();
+    if (isCurrentTenant()) showSuccess(t('admin.businessTenantSelected'));
+  } catch (error) {
+    if (isCurrentTenant()) showError(error);
+  }
+});
+
+// Makes `portalAccountId` the tenant of the page and empties everything that belonged to the previous one.
+function leaveTenant(portalAccountId) {
+  setSelectedPortalAccountId(portalAccountId);
   hideAlerts();
   // The old tenant's table must not stay clickable (or savable) under the new tenant while the new one loads or fails.
   // The same goes for every other list: rows of the old tenant could be edited or deleted under the new tenant's header.
@@ -1610,14 +1728,7 @@ tenantSelect.addEventListener('change', async () => {
   yclientsCredentialsBody.innerHTML = '';
   loadedLists.clear();
   loadEpoch += 1;
-  const isCurrentTenant = tenantGuard();
-  try {
-    await reloadTenantScopedAdminData();
-    if (isCurrentTenant()) showSuccess(t('admin.businessTenantSelected'));
-  } catch (error) {
-    if (isCurrentTenant()) showError(error);
-  }
-});
+}
 
 mountJumpNav({ getRoot: () => document.querySelector('main') });
 init();

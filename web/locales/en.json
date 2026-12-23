@@ -648,6 +648,16 @@
     "overviewCompareNote": "Compared with {start} — {end}"
   },
   "admin": {
+    "newNetwork": "New network",
+    "newNetworkLead": "The owner gets an email with a link, sets a password and connects YClients.",
+    "networkName": "Network name",
+    "networkNameRequired": "Enter the network name",
+    "ownerEmail": "Owner's email",
+    "ownerName": "Owner's name (optional)",
+    "newNetworkPasswordHint": "This server does not send invitation emails: set a password and hand it to the owner yourself.",
+    "newNetworkInvited": "Network “{name}” created, the invitation was sent to {email}.",
+    "newNetworkInviteFailed": "Network “{name}” created, but the email to {email} was not sent. Resend it from the “Pending invites” list.",
+    "newNetworkNoMail": "Network “{name}” created. Hand the login {email} and the password to the owner yourself.",
     "brandSuffix": "Users",
     "backSettings": "Back to account",
     "jumpTenant": "Network",

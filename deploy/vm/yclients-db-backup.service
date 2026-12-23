@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up the YClients BI database
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# oneshot has no timeout by default; a hung dump would keep the lock and no later night would run.
+TimeoutStartSec=3600
+Environment=APP_DIR=/opt/yclients_bi_system
+ExecStart=/opt/yclients_bi_system/deploy/vm/yclients-db-backup.sh

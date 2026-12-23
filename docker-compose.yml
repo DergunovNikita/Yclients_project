@@ -13,6 +13,8 @@ x-app-base: &app-base
     DB_PORT: 5432
     # .env's API_PORT is the host port; the container always listens on 8000 (mapping and healthcheck below).
     API_PORT: 8000
+    # `.env` also holds the backup script's storage key (host-side only): env_file must not hand it to the app.
+    BACKUP_S3_SECRET_ACCESS_KEY: ""
   volumes:
     - ./logs:/app/logs
   depends_on:

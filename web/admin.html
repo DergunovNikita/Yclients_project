@@ -45,10 +45,13 @@
           <h2 data-i18n="admin.businessNetwork">Бизнес-сеть</h2>
           <p class="admin-card__hint" data-i18n="admin.tenantHint">Для platform admin выбранная сеть определяет филиалы, credentials и данные дашборда.</p>
         </div>
-        <label class="admin-search">
-          <span class="admin-search__label">Tenant</span>
-          <select id="tenant-select"></select>
-        </label>
+        <div class="admin-card__header-actions">
+          <label class="admin-search">
+            <span class="admin-search__label">Tenant</span>
+            <select id="tenant-select"></select>
+          </label>
+          <button type="button" class="btn btn--primary" id="open-create-network" data-i18n="admin.newNetwork">Новая сеть</button>
+        </div>
       </div>
       <p class="admin-card__hint" id="tenant-meta"></p>
     </section>
@@ -190,6 +193,29 @@
         <button type="button" class="btn btn--ghost" id="distribute-credentials" data-i18n="admin.distribute">Разослать</button>
         <button type="button" class="btn btn--primary" id="close-credentials-btn" data-i18n="admin.done">Готово</button>
       </div>
+    </div>
+  </div>
+
+  <div class="admin-modal" id="create-network-modal" hidden>
+    <div class="admin-modal__backdrop" data-close-modal="create-network"></div>
+    <div class="admin-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="create-network-title">
+      <header class="admin-modal__header">
+        <h2 id="create-network-title" data-i18n="admin.newNetwork">Новая сеть</h2>
+        <button type="button" class="admin-modal__close" id="close-create-network" data-i18n-attr="aria-label:common.close" aria-label="Закрыть">×</button>
+      </header>
+      <div class="alert error" id="create-network-error" hidden></div>
+      <p class="admin-modal__confirm-text" id="create-network-lead" data-i18n="admin.newNetworkLead">Владелец получит письмо со ссылкой, задаст пароль и сам подключит YClients.</p>
+      <form class="admin-toolbar admin-toolbar--create" id="create-network-form">
+        <label><span data-i18n="admin.networkName">Название сети</span><input type="text" id="create-network-name" required maxlength="255" autocomplete="off" /></label>
+        <label><span data-i18n="admin.ownerEmail">Email владельца</span><input type="email" id="create-network-email" required autocomplete="off" placeholder="user@company.com" /></label>
+        <label><span data-i18n="admin.ownerName">Имя владельца (необязательно)</span><input type="text" id="create-network-owner" maxlength="255" autocomplete="off" placeholder="Иван Иванов" data-i18n-attr="placeholder:admin.namePlaceholder" /></label>
+        <label id="create-network-password-field" hidden><span data-i18n="admin.password">Пароль</span><input type="password" id="create-network-password" minlength="8" autocomplete="new-password" placeholder="минимум 8 символов" data-i18n-attr="placeholder:admin.passwordRequiredPlaceholder" /></label>
+        <p class="admin-modal__hint" id="create-network-password-hint" data-i18n="admin.newNetworkPasswordHint" hidden>Письма с приглашением на этом сервере не отправляются: задайте пароль и передайте его владельцу лично.</p>
+        <div class="admin-modal__actions">
+          <button type="button" class="btn btn--ghost" id="cancel-create-network" data-i18n="common.cancel">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="create-network" data-i18n="admin.create">Создать</button>
+        </div>
+      </form>
     </div>
   </div>
 

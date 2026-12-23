@@ -648,6 +648,16 @@
     "overviewCompareNote": "Confronto con {start} — {end}"
   },
   "admin": {
+    "newNetwork": "Nuova rete",
+    "newNetworkLead": "Il titolare riceve un’email con un link, imposta la password e collega YClients.",
+    "networkName": "Nome della rete",
+    "networkNameRequired": "Inserisci il nome della rete",
+    "ownerEmail": "Email del titolare",
+    "ownerName": "Nome del titolare (facoltativo)",
+    "newNetworkPasswordHint": "Questo server non invia email di invito: imposta una password e consegnala di persona al titolare.",
+    "newNetworkInvited": "Rete «{name}» creata, invito inviato a {email}.",
+    "newNetworkInviteFailed": "Rete «{name}» creata, ma l’email a {email} non è stata inviata. Ripeti l’invio dall’elenco «Inviti in attesa».",
+    "newNetworkNoMail": "Rete «{name}» creata. Consegna di persona al titolare il login {email} e la password.",
     "brandSuffix": "Utenti",
     "backSettings": "Torna all'area personale",
     "jumpTenant": "Rete",

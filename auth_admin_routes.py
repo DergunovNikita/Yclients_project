@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import func, inspect as sa_inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -116,12 +116,17 @@ class AdminStaffLinkRequest(BaseModel):
     staff_id: Int32Id
 
 
+NetworkLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
 class AdminUserCreateRequest(BaseModel):
     email: EmailStr
     password: NewPassword | None = None
     full_name: str | None = Field(default=None, max_length=255)
     role: str
     portal_account_id: Int32Id | None = None
+    # Name of the network a platform admin opens together with its owner; refused anywhere else.
+    portal_account_label: NetworkLabel | None = None
     company_ids: CompanyIds = Field(default_factory=list)
 
 
@@ -468,6 +473,11 @@ async def admin_create_user(
         # Without a password the account waits for an invite that never leaves this server: nobody could sign in.
         raise HTTPException(status_code=400, detail='A password is required for this account')
     validate_company_ids_for_role(actor.role, actor_branch_ids, body.role, body.company_ids)
+    opens_network = (
+        actor.role == PLATFORM_ADMIN_ROLE and body.role == TENANT_OWNER_ROLE and body.portal_account_id is None
+    )
+    if body.portal_account_label is not None and not opens_network:
+        raise HTTPException(status_code=400, detail='portal_account_label is only valid for the owner of a new network')
 
     portal_account_id = actor.portal_account_id
     if actor.role == PLATFORM_ADMIN_ROLE:
@@ -481,7 +491,8 @@ async def admin_create_user(
             )
             portal_account_id = body.portal_account_id
         elif body.role == TENANT_OWNER_ROLE:
-            account = PortalAccount(label=(body.full_name or body.email).strip(), created_at=utcnow())
+            label = body.portal_account_label or (body.full_name or body.email).strip()
+            account = PortalAccount(label=label, created_at=utcnow())
             db.add(account)
             await db.flush()
             portal_account_id = account.id
@@ -513,6 +524,15 @@ async def admin_create_user(
         await set_user_branches(db, user.id, body.company_ids)
     branch_ids = body.company_ids or []
     await sync_portal_user_staff(db, user, branch_ids)
+    if opens_network:
+        await log_portal_audit(
+            db,
+            actor_user_id=actor.id,
+            portal_account_id=portal_account_id,
+            action='portal_account.created',
+            target_type='portal_account',
+            target_id=portal_account_id,
+        )
     await log_portal_audit(
         db,
         actor_user_id=actor.id,

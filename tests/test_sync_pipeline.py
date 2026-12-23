@@ -2605,7 +2605,8 @@ def test_execute_sync_runs_every_step_of_a_branch_with_the_window_of_its_mode(
 
         result = execute_sync(mode=mode, end_date=date(2026, 7, 1), portal_account_id=7, progress_callback=callback)
 
-        expected_names = list(SYNC_STEP_FUNCTIONS) + (['purge_full_refresh_window'] if full_refresh else [])
+        expected_names = [name for name in SYNC_STEP_FUNCTIONS if full_refresh or name != 'sync_clients']
+        expected_names += ['purge_full_refresh_window'] if full_refresh else []
         assert sorted(Counter(name for name, _, _ in calls).items()) == sorted(Counter(expected_names).items())
         windowed_end = {
             'sync_records': '2026-08-30',
@@ -2890,3 +2891,85 @@ def test_payments_and_goods_sales_are_attributed_to_the_master_their_row_names(s
         ) is True
 
         assert {row.external_id: row.master_id for row in db.query(model)} == {1: 5, 2: None}
+
+
+# ---------- the client list is left to the runs that re-read history ----------
+
+class _VisitorsAPI(FakeSyncAPI):
+    """A visit, a payment and a goods sale, each made by its own client; counts downloads of the client list."""
+
+    last_dated_fetch_complete = True
+
+    def __init__(self, suffix=''):
+        self.suffix = suffix
+        self.client_list_reads = 0
+
+    def _card(self, client_id):
+        return {'id': client_id, 'name': f'Client {client_id}{self.suffix}', 'phone': f'+{client_id}{self.suffix}'}
+
+    def get_clients(self, company_id):
+        self.client_list_reads += 1
+        return [self._card(1)]
+
+    def get_records(self, company_id, start_date=None, end_date=None):
+        return [{'id': 100, 'date': '2026-07-01 10:00:00', 'client': self._card(1)}]
+
+    def get_financial_transactions(self, company_id, start_date=None, end_date=None):
+        return [{'id': 200, 'date': '2026-07-01 10:00:00', 'amount': 1, 'client': self._card(2)}]
+
+    def get_goods_transactions(self, company_id, start_date=None, end_date=None):
+        return [{'id': 300, 'create_date': '2026-07-01T10:00:00+0300', 'amount': -1, 'client': self._card(3)}]
+
+
+def _run_with_visitors(monkeypatch, db, api, mode):
+    credential = YClientsCredentialValue(
+        id=11, title='Tenant credential', partner_token='partner',
+        login='login', password='password', company_ids=(1,), portal_account_id=7,
+    )
+    patch_execute_sync_dependencies(monkeypatch, db, credential)
+    monkeypatch.setattr(sync_pipeline, 'build_api_for_credential', lambda _credential: api)
+    for step in (sync_clients, sync_records, sync_financial_transactions, sync_goods_transactions):
+        monkeypatch.setattr(sync_pipeline, step.__name__, step)
+    return execute_sync(mode=mode, end_date=date(2026, 7, 1), portal_account_id=7)
+
+
+_VISITOR_TABLES = TRANSACTIONAL_WINDOW_TABLES + [Transaction.__table__, Staff.__table__, Client.__table__]
+
+
+@pytest.mark.parametrize('mode, certified, reads', [
+    ('incremental', True, 0),
+    ('refresh', True, 1),
+    ('full', True, 1),
+    ('incremental', False, 1),  # a new branch: escalated to full history
+], ids=['hourly', 'nightly', 'weekly', 'new branch'])
+def test_only_a_run_that_rereads_history_downloads_the_client_list(monkeypatch, mode, certified, reads):
+    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
+    with sqlite_session_with_system(_VISITOR_TABLES) as db:
+        if certified:
+            _certified_company(db)
+        else:
+            db.add(Group(id=1, title='G1'))
+            db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7))
+            db.commit()
+        api = _VisitorsAPI()
+
+        assert _run_with_visitors(monkeypatch, db, api, mode)['success'] is True
+
+        assert api.client_list_reads == reads
+
+
+def test_an_hourly_run_creates_and_renames_clients_from_visits_payments_and_sales(monkeypatch):
+    """Without the client list, these cards are the only way a new client reaches the database before night."""
+    monkeypatch.setattr(sync_pipeline, 'SYNC_INCREMENTAL', True)
+    with sqlite_session_with_system(_VISITOR_TABLES) as db:
+        _certified_company(db)
+
+        for suffix in ('', '7'):
+            assert _run_with_visitors(monkeypatch, db, _VisitorsAPI(suffix), 'incremental')['success'] is True
+
+            clients = {c.external_id: c for c in db.query(Client)}
+            assert {key: (c.name, c.phone) for key, c in clients.items()} == {
+                n: (f'Client {n}{suffix}', f'+{n}{suffix}') for n in (1, 2, 3)
+            }
+            linked = [db.query(model).one().client_id for model in (Appointment, FinancialTransaction, GoodTransaction)]
+            assert linked == [clients[n].id for n in (1, 2, 3)]

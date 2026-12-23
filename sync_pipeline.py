@@ -1844,11 +1844,14 @@ def _company_steps(company_sd: str, ed: str, schedule_end: str, full_refresh: bo
     """
     # Each windowed source drops and reloads its own window in one transaction: a failing source keeps its old data.
     window = {'start_date': company_sd, 'end_date': ed, 'full_refresh': full_refresh}
+    # The client list is hundreds of pages, most of an hourly run. Visits, payments and goods sales bring a new
+    # client's card themselves (_prepare_client_map), so only a run that re-reads history downloads the list.
+    client_list = [("Клиенты", sync_clients, {})] if full_refresh else []
     return [
         ("Категории услуг", sync_service_categories, {}),
         ("Услуги", sync_services, {}),
         ("Сотрудники", sync_staff, {}),
-        ("Клиенты", sync_clients, {}),
+        *client_list,
         ("Кассы", sync_accounts, {}),
         ("Категории товаров", sync_good_categories, {}),
         ("Товары", sync_goods, {}),

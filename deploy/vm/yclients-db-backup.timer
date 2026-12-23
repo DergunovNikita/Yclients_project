@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly YClients BI database backup
+
+[Timer]
+# Clear of the 02:35, 05:00 and 06:35 syncs.
+OnCalendar=*-*-* 04:00:00 Europe/Moscow
+Persistent=true
+Unit=yclients-db-backup.service
+
+[Install]
+WantedBy=timers.target
