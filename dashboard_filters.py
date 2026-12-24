@@ -628,6 +628,29 @@ def appt_revenue_filters(
     return and_(*parts)
 
 
+def client_visit_filters(
+    company_id: Optional[int],
+    allowed_company_ids: Optional[list[int]],
+    factual_at: Optional[datetime],
+) -> list:
+    """Completed, attributable visits of a known client: the history the Overview and the client reports read.
+
+    No dates and no staff filter on purpose: a client's history is cut neither by the period nor by the master.
+    """
+    filters = [
+        Appointment.attendance == COMPLETED_ATTENDANCE,
+        Appointment.client_id.is_not(None),
+        business_appointment_condition(),
+        reporting_window_clause(Appointment.company_id, Appointment.date),
+    ]
+    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
+    if scope is not None:
+        filters.append(scope)
+    if factual_at is not None:
+        filters.append(appointment_factual_at_condition(factual_at))
+    return filters
+
+
 def goods_revenue_filters(
     start: date,
     end: date,

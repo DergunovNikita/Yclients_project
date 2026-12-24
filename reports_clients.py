@@ -10,19 +10,15 @@ from sqlalchemy import and_, case, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dashboard_filters import (
-    COMPLETED_ATTENDANCE,
     DateRange,
     DayShift,
     StaffSelection,
-    appointment_factual_at_condition,
-    business_appointment_condition,
-    company_scope_clause,
+    client_visit_filters,
     factual_branch_date,
     fetch_reporting_windows,
     financial_account_join,
     financial_appointment_match_condition,
     physical_account_condition,
-    reporting_window_clause,
     service_paid_filters,
     service_revenue_union,
     shift_months_back,
@@ -56,21 +52,6 @@ NOTE_STAFF_FILTER = 'Фильтр по мастеру'
 
 def _month_key(day: date) -> str:
     return f'{day.year:04d}-{day.month:02d}'
-
-
-def _visit_filters(req: ReportRequest) -> list[Any]:
-    """The Overview's rules for which completed visits belong to a client (see `_client_recency_block`)."""
-    filters = [
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        Appointment.client_id.is_not(None),
-        business_appointment_condition(),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-        appointment_factual_at_condition(req.factual_at),
-    ]
-    scope = company_scope_clause(Appointment.company_id, req.company_id, req.allowed_company_ids)
-    if scope is not None:
-        filters.append(scope)
-    return filters
 
 
 async def _branch_horizons(req: ReportRequest) -> dict[int, date]:
@@ -381,7 +362,7 @@ async def _cohort_rows(req: ReportRequest, first_from: date, first_to: date) -> 
             .label('rn'),
             func.min(Appointment.date).over(partition_by=partition).label('first_date'),
         )
-        .where(*_visit_filters(req))
+        .where(*client_visit_filters(req.company_id, req.allowed_company_ids, req.factual_at))
         .subquery()
     )
     clients = (
@@ -546,7 +527,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     cutoff_day = today - timedelta(days=CHURN_DAYS)
     month_axis = month_starts(req.start, min(req.end, cutoff_day))
     horizons = await _branch_horizons(req)
-    filters = _visit_filters(req)
+    filters = client_visit_filters(req.company_id, req.allowed_company_ids, req.factual_at)
     ranked = (
         select(
             Appointment.company_id.label('company_id'),

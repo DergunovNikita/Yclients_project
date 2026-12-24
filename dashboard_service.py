@@ -98,8 +98,8 @@ from dashboard_filters import (
     branch_window_overlap_clause,
     branches_not_yet_left,
     business_appointment_condition,
+    client_visit_filters,
     coerce_date,
-    company_scope_clause,
     company_timezone_names,
     cosmetics_goods_clause,
     _direct_payment_filters,
@@ -686,26 +686,6 @@ def _returning_bucket(count: int, total: int) -> dict[str, Any]:
     }
 
 
-def _client_scope_filters(
-    company_id: Optional[int],
-    allowed_company_ids: Optional[list[int]],
-    factual_at: Optional[datetime],
-) -> list:
-    """Completed, attributable visits of a known client: the history both client blocks read."""
-    filters = [
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        Appointment.client_id.is_not(None),
-        business_appointment_condition(),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-    ]
-    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        filters.append(scope)
-    if factual_at is not None:
-        filters.append(appointment_factual_at_condition(factual_at))
-    return filters
-
-
 async def _client_visit_frequency_block(
     db: AsyncSession,
     dr: DateRange,
@@ -721,7 +701,7 @@ async def _client_visit_frequency_block(
     almost nobody reaches four visits inside one month, so the 4+ bucket sits at
     zero while "one visit" swallows ~85% of the base.
     """
-    scope_filters = _client_scope_filters(company_id, allowed_company_ids, factual_at)
+    scope_filters = client_visit_filters(company_id, allowed_company_ids, factual_at)
 
     period_filters = [*scope_filters, Appointment.date >= dr.start, Appointment.date <= dr.end]
     if staff_id is not None:
@@ -803,7 +783,7 @@ async def _client_recency_block(
     allowed_company_ids: Optional[list[int]] = None,
     factual_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    scope_filters = _client_scope_filters(company_id, allowed_company_ids, factual_at)
+    scope_filters = client_visit_filters(company_id, allowed_company_ids, factual_at)
     current_filters = list(scope_filters)
     if staff_id is not None:
         current_filters.append(staff_match(Appointment.staff_id, staff_id))
