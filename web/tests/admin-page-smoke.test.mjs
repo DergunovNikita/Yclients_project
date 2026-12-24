@@ -34,6 +34,8 @@ const USERS = [
 ];
 
 const MATRIX_PATH = '/dashboard/metric-visibility';
+let heldUsers = null; // set by a test: the next read of the people of the given tenant waits for `release`, then fails
+let credentialsAnswer = null; // set by a test instead of the list of keys
 let heldMatrix = null; // set by a test: the next matrix read of the given tenant waits for `release`
 
 const routes = {
@@ -41,7 +43,14 @@ const routes = {
   'GET /auth/admin/meta': () => ({ data: ADMIN_META }),
   'GET /auth/portal-accounts': () => ({ data: ACCOUNTS }),
   'GET /dashboard/branches': () => ({ data: [{ id: 7, title: 'Alpha' }] }),
-  'GET /auth/admin/users': () => ({ data: USERS }),
+  'GET /auth/admin/users': async (query, request) => {
+    const hold = heldUsers;
+    if (hold && request.headers?.['X-Portal-Account-Id'] === hold.tenant) {
+      await new Promise((resolve) => { hold.release = resolve; });
+      return { status: 500, body: { detail: 'Internal server error' } };
+    }
+    return { data: USERS };
+  },
   'PATCH /auth/admin/users/10': () => ({ data: {} }),
   'PATCH /auth/admin/users/11': () => ({ data: {} }),
   'DELETE /auth/admin/users/11': () => ({ data: {} }),
@@ -49,7 +58,8 @@ const routes = {
     data: { branches: [{ company_id: 7, linked: [{ staff_id: 70, name: 'Fay', fired: true }], candidates: [] }] },
   }),
   'GET /auth/admin/initial-passwords': () => ({ data: [] }),
-  'GET /auth/admin/yclients-credentials': () => ({ data: [] }),
+  'GET /auth/admin/yclients-credentials': () => credentialsAnswer || { data: [] },
+  'POST /auth/admin/yclients-credentials': () => ({ data: {} }),
   [`GET ${MATRIX_PATH}`]: async (query, request) => {
     const hold = heldMatrix;
     if (hold && request.headers?.['X-Portal-Account-Id'] === hold.tenant) {
@@ -78,6 +88,8 @@ const fire = (element, type) => element.dispatchEvent(new page.window.Event(type
 const tick = () => { const box = firstBox(); box.checked = !box.checked; fire(box, 'change'); };
 const dialog = () => byId('unsaved-changes-dialog');
 const floatingSaveShown = () => !byId('floating-editor-save').hidden;
+// Lets an answer that was just released run through the page.
+const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
 const count = (key) => page.requestsTo(key).length;
 const pathname = () => page.window.location.pathname;
 // The browser asks before closing the tab exactly when the event is cancelled.
@@ -298,6 +310,39 @@ test('a dismissed account of a role that takes no link still opens the link wind
   await until(() => Boolean(doc.querySelector('#link-staff-list [data-unlink-staff="70"]')), 'the linked row to be offered');
   assert.equal(byId('link-staff-modal').hidden, false);
   click(byId('close-link-staff'));
+});
+
+test('a list that failed for the tenant switched away from is not reported over the new one', async () => {
+  const select = byId('tenant-select');
+  const here = select.value;
+  heldUsers = { tenant: here };
+  click(doc.querySelector('[data-edit-user="11"]'));
+  fire(byId('edit-user-form'), 'submit');
+  await until(() => heldUsers.release, 'the slow reread of the first tenant');
+  const { release } = heldUsers;
+  heldUsers = null;
+  select.value = here === '1' ? '2' : '1';
+  fire(select, 'change');
+  const readFor = () => page.requestsTo('GET /auth/admin/users').at(-1).headers['X-Portal-Account-Id'];
+  await until(() => readFor() !== here && !byId('success').hidden, 'the new tenant');
+
+  release();
+  await settle();
+  assert.equal(byId('error').hidden, true);
+});
+
+test('the keys are saved but their list is not reread: it does not read as a refused save, or they would be entered twice', async () => {
+  credentialsAnswer = { status: 500, body: { detail: 'Internal server error' } };
+  byId('yclients-credential-title').value = 'Main';
+  byId('yclients-credential-partner-token').value = 'partner';
+  byId('yclients-credential-login').value = 'login';
+  byId('yclients-credential-password').value = 'password';
+  fire(byId('yclients-credentials-form'), 'submit');
+  await until(() => !byId('error').hidden || !byId('yclients-credentials-error').hidden, 'the failed reread');
+  assert.equal(count('POST /auth/admin/yclients-credentials'), 1);
+  assert.equal(byId('success').hidden, false);
+  assert.equal(byId('yclients-credentials-error').hidden, true, 'the error next to the form is for a refused save');
+  credentialsAnswer = null;
 });
 
 test('every request the page made was one the test knew', () => {

@@ -1097,7 +1097,7 @@ async function resendInvite(userId, button) {
       } else {
         showSuccess(t('admin.sentEmailsCount', { count: sentCount || 0 }));
       }
-      await rereadPeople([loadInitialPasswords]);
+      await reread(loadInitialPasswords);
     });
   } catch (error) {
     showError(error);
@@ -1237,13 +1237,16 @@ async function loadUsers() {
 
 // After a change that is already saved: a failed reread is told next to the success message, not instead of it (nor in
 // the window that has closed), or the person would do the same thing again.
-async function rereadPeople(lists = [loadUsers, loadInitialPasswords]) {
+async function reread(...lists) {
+  const isCurrentTenant = tenantGuard();
   try {
     await Promise.all(lists.map((load) => load()));
   } catch (error) {
-    renderAlert(errorEl, error);
+    if (isCurrentTenant()) renderAlert(errorEl, error);
   }
 }
+
+const rereadPeople = () => reread(loadUsers, loadInitialPasswords);
 
 async function provisionAllAccounts() {
   if (!canManageUsers() || !invitesDeliverable()) return;
@@ -1448,7 +1451,8 @@ editForm.addEventListener('submit', async (event) => {
       await rereadPeople();
     });
   } catch (error) {
-    showFieldError(editErrorEl, error);
+    if (editModal.hidden) showError(error);
+    else showFieldError(editErrorEl, error);
   }
 });
 
@@ -1512,7 +1516,7 @@ async function saveYclientsCredential(event) {
       });
       resetYclientsCredentialForm();
       showSuccess(editedCredentialId ? t('admin.credentialsUpdated') : t('admin.credentialsSaved'));
-      await loadYclientsCredentials();
+      await reread(loadYclientsCredentials);
     });
   } catch (error) {
     showYclientsCredentialsError(error);
@@ -1548,7 +1552,7 @@ yclientsCredentialsBody.addEventListener('click', async (event) => {
           method: 'DELETE',
         });
         showSuccess(t('admin.credentialsDeleted'));
-        await loadYclientsCredentials();
+        await reread(loadYclientsCredentials);
       });
     } catch (error) {
       showYclientsCredentialsError(error);
@@ -1585,7 +1589,8 @@ createForm.addEventListener('submit', async (event) => {
       await rereadPeople();
     });
   } catch (error) {
-    showFieldError(createErrorEl, error);
+    if (createModal.hidden) showError(error);
+    else showFieldError(createErrorEl, error);
   }
 });
 
