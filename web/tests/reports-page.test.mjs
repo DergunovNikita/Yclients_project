@@ -21,11 +21,18 @@ const routes = {
 let page;
 let controller;
 const errors = [];
+const retries = []; // the «Retry» action each error came with
 
 before(async () => {
   page = createPage({ routes, url: 'http://localhost/reports/r1?start_date=2026-08-01&end_date=2026-08-31&company_ids=2' });
   const { initReports } = await import('../src/reports/index.js');
-  controller = initReports({ clearError: () => {}, showError: (message) => errors.push(message) });
+  controller = initReports({
+    clearError: () => {},
+    showError: (message, options) => {
+      errors.push(message);
+      retries.push(options?.retry);
+    },
+  });
 });
 
 after(async () => {
@@ -205,4 +212,110 @@ test('Retry after a failed employee list keeps the employee chosen since', async
   retry().click();
   await until(() => page.document.getElementById('reports-filter-warning').hidden, 'the warning to go');
   assert.deepEqual(chosenStaff(), ['12']);
+});
+
+// --- what the viewer holds: a report or a message --------------------------------------------------------------------
+
+const rowsTable = (mark) => ({
+  id: 't', title: 'T', columns: [{ key: 'name', label: 'Name', format: 'text' }], rows: [{ name: mark }],
+});
+const reportAnswer = (id) => ({
+  data: { report_id: id, title: `Title of ${id}`, period: { start: '2026-08-01', end: '2026-08-31' }, tables: [rowsTable(`row-of-${id}`)] },
+});
+const DATA_DOWN = { status: 500, body: { detail: 'data-down' } };
+let dataOf = {}; // by report id: an answer, or a function returning one (a promise holds it)
+const refreshButton = () => page.document.getElementById('report-refresh');
+// What a person reads: whose title is up and whose rows are under it.
+const onScreen = () => {
+  const content = page.document.getElementById('reports-report-content').textContent;
+  return {
+    title: page.document.getElementById('reports-viewer-title').textContent,
+    rows: ['ra', 'rb'].filter((id) => content.includes(`row-of-${id}`)),
+    blank: content.trim() === '',
+  };
+};
+
+function openTwoReports() {
+  const card = (id) => ({ id, title: `Card ${id}`, description: '', group: 'g', themes: [], roles: [], filters: { date_range: true } });
+  routes['GET /dashboard/reports'] = () => ({ data: [card('ra'), card('rb')] });
+  routes['GET /dashboard/branches'] = () => ({ data: [{ id: 1, title: 'Open' }] });
+  routes['GET /dashboard/staff'] = () => ({ data: [] });
+  dataOf = { ra: reportAnswer('ra'), rb: reportAnswer('rb') };
+  routes[DATA] = (query) => (typeof dataOf[query.report_id] === 'function' ? dataOf[query.report_id]() : dataOf[query.report_id]);
+  controller.clear();
+}
+
+// `end` tells loads apart: the viewer remembers an answer by everything it was asked with.
+async function go(reportId, end = '2026-08-31') {
+  page.window.history.replaceState({}, '', `/reports/${reportId}?start_date=2026-08-01&end_date=${end}&company_ids=1`);
+  await controller.loadFromLocation();
+  await settle();
+}
+
+function hold(reportId) {
+  const held = {};
+  dataOf[reportId] = () => new Promise((resolve) => { held.release = () => resolve(reportAnswer(reportId)); });
+  return held;
+}
+
+test('a report that never loaded and fails shows a message, not an empty page, and Retry loads it', async () => {
+  openTwoReports();
+  dataOf.ra = DATA_DOWN;
+  const told = errors.length;
+  await go('ra', '2026-08-20');
+  assert.equal(errors.length, told + 1);
+  assert.deepEqual([onScreen().rows, onScreen().blank, refreshButton().disabled], [[], false, false]);
+
+  dataOf.ra = reportAnswer('ra');
+  retries.at(-1)();
+  await settle();
+  assert.deepEqual([onScreen().title, onScreen().rows], ['Title of ra', ['ra']]);
+});
+
+test('an answer for a report the person has left does not replace the report opened since', async () => {
+  openTwoReports();
+  const held = hold('ra');
+  go('ra');
+  await until(() => held.release, 'the data of the first report to be asked for');
+  await go('rb');
+  assert.deepEqual([onScreen().title, onScreen().rows], ['Title of rb', ['rb']]);
+
+  held.release();
+  await settle();
+  assert.deepEqual([onScreen().title, onScreen().rows], ['Title of rb', ['rb']]);
+  assert.equal(refreshButton().disabled, false);
+});
+
+test('a reload that fails leaves the report that was on screen, says so and leaves Refresh usable', async () => {
+  openTwoReports();
+  await go('ra');
+  dataOf.ra = DATA_DOWN;
+  const told = errors.length;
+  refreshButton().click();
+  await until(() => errors.length > told && !refreshButton().disabled, 'the failed reload to be told');
+  assert.deepEqual(onScreen().rows, ['ra']);
+});
+
+test('a report held in memory is shown at once on the way back, before the server answers', async () => {
+  openTwoReports();
+  await go('ra');
+  await go('rb');
+  const held = hold('ra');
+  go('ra');
+  await until(() => held.release, 'the data of the report to be asked for again');
+  assert.deepEqual(onScreen().rows, ['ra']);
+
+  held.release();
+  await settle();
+  assert.deepEqual([onScreen().title, onScreen().rows], ['Title of ra', ['ra']]);
+});
+
+test('a period whose start is after its end asks for nothing and takes the previous numbers off the screen', async () => {
+  openTwoReports();
+  await go('ra');
+  const sent = page.requestsTo(DATA).length;
+  change('report-start', '2026-09-15');
+  await settle();
+  assert.equal(page.requestsTo(DATA).length, sent);
+  assert.deepEqual([onScreen().rows, onScreen().blank, refreshButton().disabled], [[], false, false]);
 });
