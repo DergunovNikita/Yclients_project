@@ -112,5 +112,7 @@ def hide_staff_leaderboard_financials(
 
     payload['tables'] = [table for table in tables if table.get('id') not in hidden_table_ids]
     if hidden_codes:
+        # The ratings build no comparison today; should the registry turn it on, its amounts would pass uncleaned.
+        payload.pop('comparison', None)
         payload['financials_hidden'] = True
     return payload

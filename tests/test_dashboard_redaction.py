@@ -5,6 +5,8 @@ The endpoint tests prove a role gets the right codes; these prove what each code
 
 from copy import deepcopy
 
+import pytest
+
 from dashboard_redaction import (
     REVENUE_BLOCK_COUNT_FIELDS,
     hide_plan_fact_financials,
@@ -160,6 +162,15 @@ def test_hiding_the_cosmetics_sum_drops_the_cosmetics_tables_and_keeps_the_rest(
 
     assert [table['id'] for table in shown['tables']] == ['revenue_barber', 'extra_services', 'reviews_admin']
     assert shown['cards'] == _ratings()['cards']
+
+
+@pytest.mark.parametrize('hidden', sorted(PAYLOAD_MONEY_CODES))
+def test_ratings_with_any_money_hidden_lose_the_comparison_block(hidden):
+    """The ratings build no comparison today; one registry flag would, and nothing else here cleans its amounts."""
+    report = {**_ratings(), 'comparison': {'cards': [{'value': 900.0}]}}
+
+    assert 'comparison' not in hide_staff_leaderboard_financials(report, frozenset({hidden}))
+    assert hide_staff_leaderboard_financials(report, frozenset())['comparison'] == report['comparison']
 
 
 def test_ratings_of_a_role_that_hides_nothing_arrive_as_they_were_without_the_flag():
