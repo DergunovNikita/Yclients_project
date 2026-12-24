@@ -1151,3 +1151,30 @@ async def test_a_target_user_is_checked_in_the_same_order_on_every_route(
         'same tenant, above the actor': (403, 'Cannot manage this user'),
     }
     assert await users() == before
+
+
+@pytest.mark.asyncio
+async def test_a_branch_admin_cannot_mail_a_sign_in_link_to_the_owner(auth_db, client, monkeypatch):
+    """The link signs its holder in as the recipient, so inviting somebody above you is a way into their account."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(PortalUser(
+        id=40, portal_account_id=1, email='own-barber@example.com', password_hash=hash_password('Barber12345!'),
+        role='barber', is_active=True, email_verified_at=utcnow(), created_at=utcnow(),
+    ))
+    auth_db.add(PortalUserBranch(user_id=40, company_id=1))
+    await auth_db.commit()
+    sent = []
+
+    async def send(db, user):
+        sent.append(user.id)
+
+    monkeypatch.setattr('auth_admin_routes.send_account_invite_email', send)
+    response = await client.post(
+        '/auth/admin/distribute-credentials',
+        headers={'Authorization': f"Bearer {await issue_access_token(auth_db, 3, 'branch_admin')}"},
+        json={'user_ids': [1, 40]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert sent == [40]
+    assert [(item['user_id'], item['reason']) for item in response.json()['data']['errors']] == [(1, 'Access denied')]

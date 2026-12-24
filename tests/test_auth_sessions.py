@@ -46,6 +46,25 @@ async def test_login_and_me(auth_db, monkeypatch, client):
 
 
 @pytest.mark.asyncio
+async def test_a_disabled_account_is_told_so_and_gets_no_session(auth_db, client):
+    """Without the check the login answers 200 and the next request 401: the person is thrown back to the form."""
+    user = await auth_db.get(PortalUser, 2)
+    user.is_active = False
+    await auth_db.commit()
+
+    refused = await client.post('/auth/login', json={'email': 'manager@example.com', 'password': 'Manager12345!'})
+    wrong_password = await client.post('/auth/login', json={'email': 'manager@example.com', 'password': 'Guess12345!'})
+
+    assert (refused.status_code, refused.json()['detail']) == (403, 'Account disabled')
+    # Only the owner of the password learns that the account exists and is disabled.
+    assert wrong_password.status_code == 401
+    assert refused.headers.get_list('set-cookie') == []
+    assert await auth_db.scalar(select(func.count()).select_from(PortalRefreshToken)) == 0
+    await auth_db.refresh(user)
+    assert user.last_login_at is None
+
+
+@pytest.mark.asyncio
 async def test_refresh_keeps_cookie_session_without_returning_access_token(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
 

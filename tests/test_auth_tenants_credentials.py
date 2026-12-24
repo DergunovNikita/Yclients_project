@@ -11,7 +11,7 @@ from clock import utcnow
 from auth_service import hash_password
 from conftest import issue_access_token
 from report_helpers import get_summary
-from yclients_credentials import new_credential
+from yclients_credentials import decrypt_secret, new_credential
 from models import (
     Company,
     PortalAccount,
@@ -1046,3 +1046,62 @@ async def test_branch_admin_cannot_manage_yclients_credentials(auth_db, monkeypa
 
     listed = await client.get('/auth/admin/yclients-credentials', headers={'Authorization': f'Bearer {token}'})
     assert listed.status_code == 403
+
+
+@pytest_asyncio.fixture
+async def broken_credential(auth_db, monkeypatch):
+    """A saved credential YClients refused: the sync skips it until somebody enters working keys."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    credential = new_credential(
+        portal_account_id=1, title='Main', partner_token='partner-1', login='login-1', password='password-1'
+    )
+    credential.needs_reauth = True
+    credential.last_error = 'YClients authentication failed'
+    credential.last_error_at = utcnow()
+    auth_db.add(credential)
+    await auth_db.commit()
+    return credential
+
+
+def _keys(credential) -> tuple[str, str, str]:
+    return (
+        decrypt_secret(credential.partner_token_encrypted),
+        decrypt_secret(credential.login_encrypted),
+        decrypt_secret(credential.password_encrypted),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('changes', 'keys'), [
+    ({'password': ' new pass '}, ('partner-1', 'login-1', ' new pass ')),
+    ({'partner_token': ' partner-2 ', 'login': ' login-2 '}, ('partner-2', 'login-2', 'password-1')),
+], ids=['password as typed', 'token and login trimmed'])
+async def test_new_keys_replace_only_what_was_sent_and_let_the_sync_try_again(
+    auth_db, broken_credential, client, changes, keys
+):
+    response = await client.patch(
+        f'/auth/admin/yclients-credentials/{broken_credential.id}', headers=await _bearer(auth_db, 1, 'owner'),
+        json=changes,
+    )
+
+    assert response.status_code == 200, response.text
+    await auth_db.refresh(broken_credential)
+    assert _keys(broken_credential) == keys
+    assert (broken_credential.needs_reauth, broken_credential.last_error, broken_credential.last_error_at) == (
+        False, None, None
+    )
+
+
+@pytest.mark.asyncio
+async def test_renaming_a_credential_does_not_claim_its_keys_work_again(auth_db, broken_credential, client):
+    response = await client.patch(
+        f'/auth/admin/yclients-credentials/{broken_credential.id}', headers=await _bearer(auth_db, 1, 'owner'),
+        json={'title': 'Renamed'},
+    )
+
+    assert response.status_code == 200, response.text
+    await auth_db.refresh(broken_credential)
+    assert broken_credential.title == 'Renamed'
+    assert _keys(broken_credential) == ('partner-1', 'login-1', 'password-1')
+    assert broken_credential.needs_reauth is True
+    assert broken_credential.last_error == 'YClients authentication failed'

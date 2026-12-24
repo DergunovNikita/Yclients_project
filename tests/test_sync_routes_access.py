@@ -11,7 +11,7 @@ import api
 import auth_deps
 from conftest import issue_access_token
 from helpers import cached_password_hash
-from models import PORTAL_ROLES, PortalUser, SyncJob
+from models import PORTAL_ROLES, PortalAccount, PortalUser, SyncJob
 
 SYNC_TOKEN = 'test-sync-token'
 API_KEY = 'automation-api-key'
@@ -90,6 +90,48 @@ async def test_the_owner_queues_a_sync_for_their_own_tenant_and_reads_its_status
     assert triggered.json()['portal_account_id'] == 1
     assert status.status_code == 200, status.text
     assert await _queued_jobs(sync_ready) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('company_ids', [[3], [1, 3]], ids=['foreign only', 'own and foreign'])
+async def test_an_owner_cannot_queue_a_sync_for_a_branch_of_another_tenant(sync_ready, client, company_ids):
+    headers = await _as(sync_ready, 'owner')
+
+    response = await client.post(
+        '/sync/trigger', json={'mode': 'incremental', 'company_ids': company_ids}, headers=headers
+    )
+
+    assert response.status_code == 403, response.text
+    assert await _queued_jobs(sync_ready) == 0
+
+
+@pytest.mark.asyncio
+async def test_an_owner_queues_a_sync_for_exactly_the_branch_they_name(sync_ready, client):
+    response = await client.post(
+        '/sync/trigger', json={'mode': 'incremental', 'company_ids': [1]}, headers=await _as(sync_ready, 'owner')
+    )
+
+    assert response.status_code == 200, response.text
+    assert (await sync_ready.scalars(select(SyncJob))).one().company_ids == [1]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_without_branches_queues_nothing(sync_ready, client):
+    """An empty scope must not reach the job as «no branch filter», which the worker reads as every branch."""
+    sync_ready.add(PortalAccount(id=4, label='Just registered', created_at=utcnow()))
+    sync_ready.add(PortalUser(
+        id=60, portal_account_id=4, email='new-owner@example.com', password_hash=cached_password_hash('Password123!'),
+        role='owner', is_active=True, email_verified_at=utcnow(), created_at=utcnow(),
+    ))
+    await sync_ready.commit()
+    headers = {
+        'Authorization': f"Bearer {await issue_access_token(sync_ready, 60, 'owner')}", 'X-Sync-Token': SYNC_TOKEN
+    }
+
+    response = await client.post('/sync/trigger', json={'mode': 'incremental'}, headers=headers)
+
+    assert response.status_code == 403, response.text
+    assert await _queued_jobs(sync_ready) == 0
 
 
 @pytest.mark.asyncio
