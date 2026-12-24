@@ -73,6 +73,7 @@ class _Taken:
 def _checked_staff_email(staff: Staff, taken: _Taken, preferred: str | None = None) -> str:
     email = normalize_email(preferred or staff.email or '')
     if not email or not is_deliverable_portal_email(email):
+        # The Team page counts these by how the message starts (NO_EMAIL_REFUSAL in web/src/admin.js).
         raise ValueError(f'Real email is required for staff {staff.id}')
     if email in taken.emails:
         raise ProvisionConflict(f'Email already registered: {email}')

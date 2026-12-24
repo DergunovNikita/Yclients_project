@@ -174,6 +174,8 @@ let linkingUser = null;
 let creatingNetwork = false;
 let pendingDelete = null;
 let initialPasswords = [];
+// How the server's refusal of a staff row without an e-mail starts (`_checked_staff_email`).
+const NO_EMAIL_REFUSAL = 'Real email is required';
 // Users whose invite is being sent: a search or a sort redraws the rows, and the new button must stay busy.
 const pendingInvites = new Set();
 let yclientsCredentials = [];
@@ -1110,7 +1112,7 @@ async function resendInvite(userId, button) {
       } else {
         showSuccess(t('admin.sentEmailsCount', { count: sentCount || 0 }));
       }
-      await loadInitialPasswords();
+      await rereadPeople([loadInitialPasswords]);
     });
   } catch (error) {
     showError(error);
@@ -1248,6 +1250,16 @@ async function loadUsers() {
   });
 }
 
+// After a change that is already saved: a failed reread is told next to the success message, not instead of it (nor in
+// the window that has closed), or the person would do the same thing again.
+async function rereadPeople(lists = [loadUsers, loadInitialPasswords]) {
+  try {
+    await Promise.all(lists.map((load) => load()));
+  } catch (error) {
+    renderAlert(errorEl, error);
+  }
+}
+
 async function provisionAllAccounts() {
   if (!canManageUsers() || !invitesDeliverable()) return;
   hideAlerts();
@@ -1258,9 +1270,12 @@ async function provisionAllAccounts() {
       if (created?.length) {
         showCredentialsModal(created);
       }
-      const skippedCount = errors?.length || 0;
+      // A network has dozens of people without an e-mail in YClients: they are a number, any other reason is told as it is.
+      const refusals = (errors || []).filter((reason) => !reason.startsWith(NO_EMAIL_REFUSAL));
+      const skippedCount = (errors?.length || 0) - refusals.length;
       showSuccess(t('admin.accountsCreated', { count: count || 0, skipped: skippedCount ? t('admin.skippedNoRealEmail', { count: skippedCount }) : '' }));
-      await Promise.all([loadUsers(), loadInitialPasswords()]);
+      if (refusals.length) renderAlert(errorEl, refusals.join('; '));
+      await rereadPeople();
     });
   } catch (error) {
     showError(error);
@@ -1290,7 +1305,7 @@ async function createStaffAccount(staffId, button, { email = null, role, company
       closeCreateStaffAccountModal();
       showCredentialsModal([payload.data]);
       showSuccess(t('admin.accountForCreated', { name: selected.full_name }));
-      await Promise.all([loadUsers(), loadInitialPasswords()]);
+      await rereadPeople();
     });
   } catch (error) {
     if (!createStaffAccountModal.hidden) {
@@ -1309,7 +1324,7 @@ async function deleteUser(userId) {
   try {
     await authFetch(`/auth/admin/users/${userId}`, { method: 'DELETE' });
     showSuccess(t('admin.userDeleted', { email: selected.email }));
-    await Promise.all([loadUsers(), loadInitialPasswords()]);
+    await rereadPeople();
   } catch (error) {
     showError(error);
   }
@@ -1445,7 +1460,7 @@ editForm.addEventListener('submit', async (event) => {
       });
       closeEditModal();
       showSuccess(t('admin.changesSaved'));
-      await Promise.all([loadUsers(), loadInitialPasswords()]);
+      await rereadPeople();
     });
   } catch (error) {
     showFieldError(editErrorEl, error);
@@ -1582,7 +1597,7 @@ createForm.addEventListener('submit', async (event) => {
       closeCreateModal();
       showCredentialsModal([payload.data]);
       showSuccess(t('admin.userCreated', { email: payload.data.email }));
-      await Promise.all([loadUsers(), loadInitialPasswords()]);
+      await rereadPeople();
     });
   } catch (error) {
     showFieldError(createErrorEl, error);
