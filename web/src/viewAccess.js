@@ -1,14 +1,12 @@
 // Which dashboard view a person may open and where a link or the tab lands. Pure: the page hands in the context
 // `{ user, hasApiKey, today }` (today as `YYYY-MM-DD`, the branch day) and builds it on every call, because the
 // day moves under an open tab and picks the Yandex Pay editor.
-import { USER_ADMIN_ROLES } from './auth.js';
 import { canViewBranchPayments } from './branchPaymentsAccess.js';
 import { canEnterManualFacts } from './manualFactAccess.js';
 import { holdsPermission } from './permissions.js';
 import { canEnterYandexPay, defaultYandexPayMode } from './yandexPayAccess.js';
 
-// Each settings view needs its own server-sent permission (the owner configures them per role on the Team page);
-// `USER_ADMIN_ROLES` is the rule they had before and still applies when the server sends no `permissions`.
+// Each settings view needs its own server-sent permission (the owner configures them per role on the Team page).
 const SETTINGS_VIEW_PERMISSIONS = { planSettings: 'plan.settings', serviceManagement: 'services.manage' };
 export const SETTINGS_VIEWS = new Set(Object.keys(SETTINGS_VIEW_PERMISSIONS));
 // Manual facts are not settings: a staff member enters their own value and the branch
@@ -33,7 +31,7 @@ export function canAccessView(view, ctx) {
   if (YANDEX_PAY_VIEWS.has(view)) return canEnterYandexPay(ctx.user, ctx);
   if (BRANCH_PAYMENT_VIEWS.has(view)) return canViewBranchPayments(ctx.user, ctx);
   const permission = SETTINGS_VIEW_PERMISSIONS[view];
-  return !permission || holdsPermission(ctx.user, ctx.hasApiKey, permission, USER_ADMIN_ROLES);
+  return !permission || holdsPermission(ctx.user, ctx.hasApiKey, permission);
 }
 
 export function defaultYandexPayView(ctx) {

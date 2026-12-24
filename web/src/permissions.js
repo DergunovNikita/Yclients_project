@@ -1,20 +1,15 @@
 // Effective capabilities the server sends in `/auth/me` (`permissions`). Pure.
 
 /**
- * Whether the person holds `code`. The API-key session (a key and no user) keeps full access; when the server sent no
- * `permissions` list (an older release during a rollout) the role rule it had before decides: `fallbackRoles`.
+ * Whether the person holds `code`. No list means no permission: an answer without one must close views, not open them.
+ * The API-key session (a key and no user, dev builds only) keeps full access.
  */
-export function holdsPermission(user, hasApiKey, code, fallbackRoles) {
+export function holdsPermission(user, hasApiKey, code) {
   if (hasApiKey && !user) return true;
-  if (Array.isArray(user?.permissions)) return user.permissions.includes(code);
-  return fallbackRoles.includes(user?.role);
+  return Array.isArray(user?.permissions) && user.permissions.includes(code);
 }
 
-/**
- * Whether a report group's reports open for the person (`reports.<group>`). Unlike `holdsPermission` there is no role
- * rule to fall back on: without a `permissions` list (an older server) every group opens, as it did.
- */
+/** Whether a report group's reports open for the person (`reports.<group>`). */
 export function canOpenReportGroup(user, hasApiKey, group) {
-  if (hasApiKey && !user) return true;
-  return !Array.isArray(user?.permissions) || user.permissions.includes(`reports.${group}`);
+  return holdsPermission(user, hasApiKey, `reports.${group}`);
 }

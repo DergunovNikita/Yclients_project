@@ -9,13 +9,11 @@ const INT32_MAX = 2147483647;
 const UNREVIEWED_VALUE = 'unreviewed';
 const NO_GROUP_VALUE = 'none';
 
-// The owner configures who edits groups (`kpi_groups.manage`); the roles are the rule from before `permissions` existed.
-const KPI_GROUP_EDIT_ROLES = ['platform_admin', 'owner'];
-
+// The owner configures who edits groups (`kpi_groups.manage`).
 export function canEditKpiGroups({ role, permissions, hasApiKey = false, isDemo = false } = {}) {
   if (isDemo) return false;
   const user = role || permissions ? { role, permissions } : null;
-  return holdsPermission(user, hasApiKey, 'kpi_groups.manage', KPI_GROUP_EDIT_ROLES);
+  return holdsPermission(user, hasApiKey, 'kpi_groups.manage');
 }
 
 export function sortedGroups(groups = []) {

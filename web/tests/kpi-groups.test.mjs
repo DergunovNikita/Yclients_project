@@ -38,14 +38,11 @@ test('with a permissions list only kpi_groups.manage edits groups, whatever the 
   assert.equal(canEditKpiGroups({ hasApiKey: true, permissions: undefined }), true);
 });
 
-test('without a permissions list (an older server) only the owner, the platform admin and the API key edit groups', () => {
-  assert.equal(canEditKpiGroups({ role: 'owner' }), true);
-  assert.equal(canEditKpiGroups({ role: 'platform_admin' }), true);
-  assert.equal(canEditKpiGroups({ role: 'branch_admin' }), false);
-  assert.equal(canEditKpiGroups({ role: 'manager' }), false);
+test('without a permissions list nobody but the API key edits groups', () => {
+  assert.equal(canEditKpiGroups({ role: 'owner' }), false);
+  assert.equal(canEditKpiGroups({ role: 'platform_admin' }), false);
   assert.equal(canEditKpiGroups({ hasApiKey: true }), true);
   assert.equal(canEditKpiGroups({}), false);
-  assert.equal(canEditKpiGroups({ role: 'owner', isDemo: true }), false);
 });
 
 test('select options: active groups by order, archived assigned group disabled, placeholder for unreviewed', () => {

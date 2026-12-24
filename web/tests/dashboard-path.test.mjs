@@ -5,7 +5,14 @@ import { dashboardPath } from '../src/dashboardHistory.js';
 import { viewFromLocation } from '../src/viewAccess.js';
 
 const OWNER = {
-  user: { role: 'owner', manual_fact_scope: 'branch', yandex_pay_scope: 'branch', branch_payments_access: true, yandex_pay_daily_from: '2026-11-01' },
+  user: {
+    role: 'owner',
+    permissions: ['plan.settings', 'services.manage'],
+    manual_fact_scope: 'branch',
+    yandex_pay_scope: 'branch',
+    branch_payments_access: true,
+    yandex_pay_daily_from: '2026-11-01',
+  },
   hasApiKey: false,
   today: '2026-12-08',
 };
