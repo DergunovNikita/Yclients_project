@@ -1254,52 +1254,79 @@ def test_one_day_incremental_window_drops_nothing():
         assert {row.external_id for row in db.query(GoodTransaction).all()} == {55, 56}
 
 
-def test_failed_reload_rolls_back_its_own_purge(monkeypatch):
+WINDOW_RELOADS = {
+    # source: (step, fake API with the reload, model, name in sync_pipeline that runs after the old rows are deleted)
+    'payments': (
+        sync_financial_transactions,
+        FakeFinancialTransactionsAPI([{'id': 501, 'date': '2025-01-11 12:00:00', 'amount': 200.0}]),
+        FinancialTransaction,
+        'mark_sync_source_coverage',
+    ),
+    'visits': (
+        sync_records,
+        FakeRecordsAPI([{'id': 501, 'date': '2025-01-11 12:00:00', 'attendance': 1, 'services': []}]),
+        Appointment,
+        'mark_sync_source_coverage',
+    ),
+    'goods': (
+        sync_goods_transactions,
+        FakeGoodsTransactionsAPI([{'id': 501, 'date': '2025-01-11 12:00:00'}]),
+        GoodTransaction,
+        'mark_sync_source_coverage',
+    ),
+    # Comments own no coverage row, so their reload is broken at the staff lookup.
+    'comments': (
+        sync_comments,
+        FakeCommentsAPI([{'id': 501, 'date': '2025-01-11 12:00:00', 'text': 'New'}]),
+        Comment,
+        '_load_staff_map',
+    ),
+}
+
+
+@pytest.mark.parametrize('source', WINDOW_RELOADS)
+def test_failed_reload_rolls_back_its_own_purge(monkeypatch, source):
     """A source that cannot finish its reload keeps the rows it was about to replace.
 
     This is the regression that emptied every branch's financial history: the purge
     was committed on its own, then the reload aborted on an id past int4.
     """
+    step, fake_api, model, late_call = WINDOW_RELOADS[source]
+
+    def reload(db):
+        return step(
+            fake_api, db, '10', start_date='2025-01-01', end_date='2025-01-31', full_refresh=True, db_company_id=1
+        )
+
+    def external_ids(db):
+        return [row.external_id for row in db.query(model).order_by(model.external_id)]
+
     with sqlite_session_with_system(
-        [
-            Group.__table__,
-            Company.__table__,
-            Client.__table__,
-            Staff.__table__,
-            FinancialTransaction.__table__,
-            SyncSourceState.__table__,
-        ]
+        TRANSACTIONAL_WINDOW_TABLES + [Client.__table__, Staff.__table__, Transaction.__table__]
     ) as db:
         db.add(Group(id=1, title='G1'))
-        db.add(Company(id=1, title='Salon', group_id=1))
-        db.add(FinancialTransaction(
-            id=500,
-            external_id=500,
-            company_id=1,
-            date=datetime(2025, 1, 10, 12),
-            amount=100.0,
-        ))
+        db.add(Company(id=1, title='Salon', group_id=1, external_id=10))
+        day = date(2025, 1, 10) if model is Appointment else datetime(2025, 1, 10, 12)
+        db.add(model(id=500, external_id=500, company_id=1, date=day))
+        db.flush()
+        if model is Appointment:
+            db.add(Transaction(id=1, appointment_id=500, company_id=1, service_title='Haircut', cost=100.0))
         db.commit()
 
-        def explode(*_args, **_kwargs):
-            raise RuntimeError('reload failed after the window was dropped')
+        with monkeypatch.context() as broken:
+            def explode(*_args, **_kwargs):
+                raise RuntimeError('reload failed after the window was dropped')
 
-        monkeypatch.setattr(sync_pipeline, 'mark_sync_source_coverage', explode)
+            broken.setattr(sync_pipeline, late_call, explode)
+            assert reload(db) is False
 
-        assert sync_financial_transactions(
-            FakeFinancialTransactionsAPI([
-                {'id': 501, 'date': '2025-01-11 12:00:00', 'amount': 200.0},
-            ]),
-            db,
-            '1',
-            start_date='2025-01-01',
-            end_date='2025-01-31',
-            full_refresh=True,
-            db_company_id=1,
-        ) is False
+        assert external_ids(db) == [500]
+        if model is Appointment:
+            assert [row.appointment_id for row in db.query(Transaction)] == [500]
 
-        surviving = db.query(FinancialTransaction).all()
-        assert [(row.id, row.amount) for row in surviving] == [(500, 100.0)]
+        # The same reload unbroken does replace the row: without this the test would also pass if nothing were purged.
+        assert reload(db) is True
+        assert external_ids(db) == [501]
 
 
 def test_sync_records_tolerates_a_record_repeated_across_pages():
