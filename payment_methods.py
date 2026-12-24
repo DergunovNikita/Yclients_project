@@ -620,15 +620,6 @@ async def fetch_payment_breakdown(
             if day not in entered_days and window_covers_day(branch_id, day)
         ]
         through = {month_value(month_start): entry[1].isoformat() for month_start, entry in counted.items()}
-        reason: Optional[str] = None
-        if blocked:
-            reason = (
-                REASON_STARTS_MID_MONTH
-                if any(item['reason'] == REASON_STARTS_MID_MONTH for item in blocked)
-                else REASON_BEYOND_PERIOD
-            )
-        # ISO dates sort like dates.
-        beyond_through = max((item['data_through'] for item in blocked if item['data_through']), default=None)
         result.append({
             'company_id': branch_id,
             'title': branch['title'],
@@ -643,8 +634,6 @@ async def fetch_payment_breakdown(
             'yandex_pay_missing_days': missing_days,
             'yandex_pay_data_through': through,
             'yandex_pay_applied': not blocked,
-            'yandex_pay_unapplied_reason': reason,
-            'yandex_pay_unapplied_data_through': beyond_through,
             'yandex_pay_unapplied_months': blocked,
         })
     monthly = []
@@ -680,7 +669,6 @@ async def fetch_payment_breakdown(
             'other': round(other, 2),
         })
     return {
-        'yandex_pay_applied': all(branch['yandex_pay_applied'] for branch in result),
         'branches': result,
         'monthly': monthly,
     }

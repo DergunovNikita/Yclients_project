@@ -218,6 +218,14 @@ def _by_company(breakdown):
     return {branch['company_id']: branch for branch in breakdown['branches']}
 
 
+def _all_applied(breakdown):
+    return all(branch['yandex_pay_applied'] for branch in breakdown['branches'])
+
+
+def _beyond_period(month, data_through):
+    return {'month': month, 'reason': 'value_beyond_period', 'data_through': data_through}
+
+
 # --- revenue reconciliation -------------------------------------------------------------
 
 
@@ -287,7 +295,7 @@ async def test_yandex_pay_is_carved_out_of_cashless_for_whole_months(client, see
     assert beta['yandex_pay'] is None and beta['cashless'] == 700.0
     assert beta['yandex_pay_missing_months'] == ['2026-08']
     assert alpha['yandex_pay_missing_months'] == []
-    assert breakdown['yandex_pay_applied'] is True
+    assert _all_applied(breakdown)
     assert [note['kind'] for note in payload['notes']].count('warning') == 1
     shares = {row['metric']: row for row in _table(payload, 'payment_shares')['rows']}
     assert shares['Яндекс Пэй']['company_1'] == pytest.approx(600.5 / 4000.0 * 100, abs=0.01)
@@ -303,13 +311,11 @@ async def test_partial_period_leaves_yandex_pay_unknown(client, seeded):
     payload = (await _report(client, end=date(2026, 8, 15))).json()['data']
     breakdown = await _breakdown(seeded, end=date(2026, 8, 15))
     alpha = _by_company(breakdown)[1]
-    assert breakdown['yandex_pay_applied'] is False
     assert alpha['yandex_pay'] is None
     assert alpha['cashless'] == alpha['cashless_yclients']
     assert alpha['yandex_pay_missing_months'] == []
     assert alpha['yandex_pay_applied'] is False
-    assert alpha['yandex_pay_unapplied_reason'] == 'value_beyond_period'
-    assert alpha['yandex_pay_unapplied_data_through'] == '2026-08-31'
+    assert alpha['yandex_pay_unapplied_months'] == [_beyond_period('2026-08', '2026-08-31')]
     # Beta has no value: nothing blocks it, it is simply not entered.
     assert _by_company(breakdown)[2]['yandex_pay_applied'] is True
     # One warning for the blocked branch, one for the month beta lacks; the reasons are asserted above.
@@ -324,7 +330,7 @@ async def test_month_to_date_counts_the_current_month(client, seeded):
     await _store(seeded, 1, 90.0, month=9, through=date(2026, 9, 14))
     payload = (await _report(client, start=date(2026, 9, 1), end=date(2026, 9, 15), company_id=1)).json()['data']
     breakdown = await _breakdown(seeded, date(2026, 9, 1), date(2026, 9, 15), company_id=1)
-    assert breakdown['yandex_pay_applied'] is True
+    assert _all_applied(breakdown)
     assert _by_company(breakdown)[1]['yandex_pay'] == 90.0
     assert _by_company(breakdown)[1]['yandex_pay_data_through'] == {'2026-09': '2026-09-14'}
     assert [note['kind'] for note in notes_titled(payload, NOTE_PARTIAL_MONTH)] == ['info']
@@ -945,7 +951,7 @@ async def test_monthly_rows_sum_to_the_branch_table_and_apply_yandex_pay_per_mon
         sum(branch['cashless_yclients'] for branch in breakdown['branches'])
     )
     assert july['revenue'] == pytest.approx(12470.0) and august['revenue'] == pytest.approx(5300.0)
-    assert breakdown['yandex_pay_applied'] is True
+    assert _all_applied(breakdown)
 
 
 @pytest.mark.asyncio
@@ -958,9 +964,8 @@ async def test_a_partial_edge_month_gets_no_yandex_pay_while_the_others_do(seede
     )
     july, august = breakdown['monthly']
     # Table and trend decide value by value: July's 50 is cut, August's 600 counts in both.
-    assert breakdown['yandex_pay_applied'] is False
     alpha = _by_company(breakdown)[1]
-    assert alpha['yandex_pay'] == 600.0
+    assert alpha['yandex_pay'] == 600.0 and alpha['yandex_pay_applied'] is False
     assert alpha['yandex_pay_unapplied_months'] == [
         {'month': '2026-07', 'reason': 'period_starts_mid_month', 'data_through': None}
     ]
@@ -1229,8 +1234,7 @@ async def test_a_total_through_the_middle_of_a_month_counts_from_the_first_to_th
     # A period that ends before the total's last day cannot carry it.
     alpha = _by_company(await _breakdown(seeded, end=date(2026, 8, 14), company_id=1))[1]
     assert alpha['yandex_pay'] is None and alpha['yandex_pay_applied'] is False
-    assert alpha['yandex_pay_unapplied_reason'] == 'value_beyond_period'
-    assert alpha['yandex_pay_unapplied_data_through'] == '2026-08-15'
+    assert alpha['yandex_pay_unapplied_months'] == [_beyond_period('2026-08', '2026-08-15')]
     assert alpha['yandex_pay_data_through'] == {}
 
 
@@ -1240,14 +1244,15 @@ async def test_a_period_starting_after_the_first_blocks_only_the_value_it_cuts(c
     payload = (await _report(client, start=date(2026, 8, 2))).json()['data']
     breakdown = await _breakdown(seeded, start=date(2026, 8, 2))
     branches = _by_company(breakdown)
-    assert branches[1]['yandex_pay'] is None
-    assert branches[1]['yandex_pay_unapplied_reason'] == 'period_starts_mid_month'
+    assert branches[1]['yandex_pay'] is None and branches[1]['yandex_pay_applied'] is False
+    assert branches[1]['yandex_pay_unapplied_months'] == [
+        {'month': '2026-08', 'reason': 'period_starts_mid_month', 'data_through': None}
+    ]
     # Beta has no value for August: nothing to block, it is a missing month.
     assert branches[2]['yandex_pay'] is None and branches[2]['yandex_pay_applied'] is True
     assert branches[2]['yandex_pay_missing_months'] == ['2026-08']
     # Gamma left on 20.08: August is not its month to count, so nothing about it is blocked.
     assert branches[3]['yandex_pay_applied'] is True
-    assert breakdown['yandex_pay_applied'] is False
     assert NOTE_NOT_COUNTED in note_titles(payload)
 
 
@@ -1260,7 +1265,7 @@ async def test_a_blocked_branch_does_not_block_its_neighbours(client, seeded):
     assert alpha['yandex_pay'] is None and beta['yandex_pay'] == 100.0
     assert beta['cashless'] == pytest.approx(700.0 - 100.0)
     assert alpha['cashless'] == alpha['cashless_yclients']
-    assert alpha['yandex_pay_unapplied_reason'] == 'value_beyond_period'
+    assert alpha['yandex_pay_unapplied_months'] == [_beyond_period('2026-08', '2026-08-31')]
     assert beta['yandex_pay_applied'] is True
 
 

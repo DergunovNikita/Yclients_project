@@ -664,7 +664,6 @@ async def test_a_blocked_legacy_month_blocks_only_itself_and_the_daily_rows_stil
 
     # The period starts mid-October, which has no honest monthly figure; the days from the cutover are unaffected.
     assert branch['yandex_pay'] == 35.0 and branch['yandex_pay_applied'] is False
-    assert branch['yandex_pay_unapplied_reason'] == payment_methods.REASON_STARTS_MID_MONTH
     assert branch['yandex_pay_unapplied_months'] == [
         {'month': '2026-10', 'reason': payment_methods.REASON_STARTS_MID_MONTH, 'data_through': None}
     ]
@@ -681,8 +680,6 @@ async def test_of_two_legacy_months_only_the_covered_one_counts(seeded):
     month, branch = await _breakdown(seeded, date(2026, 9, 1), date(2026, 10, 20))
 
     assert branch['yandex_pay'] == 300.0 and branch['yandex_pay_applied'] is False
-    assert branch['yandex_pay_unapplied_reason'] == payment_methods.REASON_BEYOND_PERIOD
-    assert branch['yandex_pay_unapplied_data_through'] == '2026-10-31'
     assert branch['yandex_pay_unapplied_months'] == [
         {'month': '2026-10', 'reason': payment_methods.REASON_BEYOND_PERIOD, 'data_through': '2026-10-31'}
     ]
