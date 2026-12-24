@@ -237,10 +237,18 @@ test('Retry of a failed list on a link naming nobody keeps the employee picked s
   await settle();
   assert.equal(lastStaffAsked(), '12');
 
-  const sent = page.requestsTo(DATA).length;
   await retryTheStaffList();
   assert.deepEqual([chosenStaff(), lastStaffAsked()], [['12'], '12']);
-  assert.equal(page.requestsTo(DATA).length, sent, 'nothing changed, so nothing is asked for again');
+});
+
+test('Retry of a failed list keeps the level picked since, as it keeps a person', async () => {
+  await openOverAFailedStaffList('');
+  choose('report-level', '102');
+  await settle();
+  assert.equal(lastAsked('staff_position_ids'), '102');
+
+  await retryTheStaffList();
+  assert.deepEqual([chosen('report-level'), lastAsked('staff_position_ids')], [['102'], '102']);
 });
 
 test('Retry of a failed list on a link naming a level brings the level back and loads the report for it', async () => {
@@ -255,6 +263,36 @@ test('Retry of a failed list on a link naming a level brings the level back and 
 
   await retryTheStaffList();
   assert.deepEqual([chosen('report-level'), lastAsked('staff_position_ids'), lastAsked('end_date')], [['102'], '102', '2026-08-28']);
+});
+
+test('Retry of a failed list does not open a link the filters refused: it would be opened for everyone', async () => {
+  // Bob is on screen from the link before; the next link names Ann, and the list that would confirm her is down.
+  await openStaffReport('&staff_ids=12');
+  routes['GET /dashboard/staff'] = () => ({ status: 500, body: { detail: 'staff-down' } });
+  page.window.history.replaceState({}, '', '/reports/r1?start_date=2026-08-01&end_date=2026-08-27&company_ids=1&staff_ids=11');
+  await controller.loadFromLocation();
+  await settle();
+  const sent = page.requestsTo(DATA).length;
+  const reopenTheLink = retries.at(-1);
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
+
+  await retryTheStaffList();
+  assert.deepEqual(
+    [page.requestsTo(DATA).length, onScreen().blank, page.window.location.search.includes('staff_ids=11')],
+    [sent, false, true],
+  );
+
+  // The link is opened by the error's own Retry, for the person it names; from then on the report follows the
+  // filter again.
+  await reopenTheLink();
+  await settle();
+  assert.deepEqual([chosenStaff(), lastStaffAsked(), lastAsked('end_date')], [['11'], '11', '2026-08-27']);
+  routes['GET /dashboard/staff'] = () => ({ status: 500, body: { detail: 'staff-down' } });
+  change('report-end', '2026-08-26');
+  await settle();
+  routes['GET /dashboard/staff'] = () => ({ data: [PEOPLE[1]] });
+  await retryTheStaffList();
+  assert.deepEqual([chosenStaff(), lastStaffAsked(), lastAsked('end_date')], [[], undefined, '2026-08-26']);
 });
 
 test('Retry that changes who is chosen reloads the report, or the numbers would stay for someone the filter no longer names', async () => {

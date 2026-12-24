@@ -160,6 +160,9 @@ export function initReports({
     reports: [],
     branches: [],
     activeReportId: '',
+    // The active report came from a link whose branches or people the filters could not confirm: it is opened by the
+    // person (a filter, Refresh, the error's Retry), never by a list that arrives later. Read only with `activeReportId`.
+    linkBlocked: false,
     // The report whose data is in `els.content` right now; empty when the area shows nothing or a message.
     renderedReportId: '',
     // The branches, people and levels that data was requested with, for the snapshot.
@@ -462,11 +465,11 @@ export function initReports({
     els.levelField.hidden = !visible;
   }
 
-  // Without arguments the choice on screen is kept, and it is read only once the list is here: a person chosen while it
-  // was loading has already reloaded the report. An empty array is a choice too: nobody.
   // Who the report is filtered to, as one comparable value: the chosen people and the chosen levels.
   const filterChoice = () => JSON.stringify([selectedValues(els.staff), chosenLevels(els.level)]);
 
+  // Without arguments the choice on screen is kept, and it is read only once the list is here: a person chosen while it
+  // was loading has already reloaded the report. An empty array is a choice too: nobody.
   async function loadStaff(desiredStaffIds, desiredLevels) {
     const wantedStaffIds = () => desiredStaffIds ?? selectedValues(els.staff);
     const wantedLevels = () => desiredLevels ?? chosenLevels(els.level);
@@ -510,14 +513,15 @@ export function initReports({
       return 'ready';
     } catch (error) {
       if (isSupersededRequest(error) || !request.isCurrent()) return 'superseded';
-      // Retry asks again for what this load was asked for (the people a link names), unless the person has picked
-      // since: the report was already reloaded for that pick. If the list that arrives changes who is chosen, the
-      // report follows, or its numbers would stay for someone the filter no longer names.
+      // Retry asks again for what this load was asked for (the people or level a link names), unless the person has
+      // picked since: that pick stays. The report is then asked again, because the list that arrives can change who is
+      // chosen and the numbers have to follow the filter. A link that was not opened stays closed: loading it from here
+      // would widen it to everyone.
       const failedWith = filterChoice();
       showFilterWarning(error.message, async () => {
-        const before = filterChoice();
-        const status = await (before === failedWith ? loadStaff(desiredStaffIds, desiredLevels) : loadStaff());
-        if (status === 'ready' && filterChoice() !== before) reloadActiveReport();
+        const pickedSince = filterChoice() !== failedWith;
+        const status = await (pickedSince ? loadStaff() : loadStaff(desiredStaffIds, desiredLevels));
+        if (status === 'ready' && !state.linkBlocked) reloadActiveReport();
       });
       return 'failed';
     } finally {
@@ -695,6 +699,7 @@ export function initReports({
     const reportId = route.id;
     const meta = state.reports.find((report) => report.id === reportId);
     state.activeReportId = reportId;
+    state.linkBlocked = false;
     if (route.renamed) {
       showRouteNote(t('reports.renamedReport', { title: meta.title }), { transient: true });
     } else {
@@ -831,6 +836,7 @@ export function initReports({
       const meta = state.reports.find((report) => report.id === reportId);
       if (meta) {
         state.activeReportId = reportId;
+        state.linkBlocked = true;
         loader.stop();
         // The aborted request skips its finally, which is what re-enables Refresh.
         els.refresh.disabled = false;
