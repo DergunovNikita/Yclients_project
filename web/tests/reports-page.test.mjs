@@ -121,22 +121,32 @@ test('a report snapshot names the branch its data was asked for with, not what t
   assert.equal(caption.includes('Open'), true);
 });
 
-const PEOPLE = [
-  { id: 11, name: 'Ann', category: 'barber', company_id: 1, company_title: 'Open' },
-  { id: 12, name: 'Bob', category: 'barber', company_id: 1, company_title: 'Open' },
-];
-const staffSelect = () => page.document.getElementById('report-staff');
-const chosenStaff = () => Array.from(staffSelect().options).filter((option) => option.selected).map((option) => option.value);
-const chooseStaff = (id) => {
-  Array.from(staffSelect().options).forEach((option) => { option.selected = option.value === id; });
-  staffSelect().dispatchEvent(new page.window.Event('change', { bubbles: true }));
+const person = (id, name, positionId, level) => ({
+  id, name, category: 'barber', company_id: 1, company_title: 'Open', position_id: positionId, level: { key: level, title: level },
+});
+const PEOPLE = [person(11, 'Ann', 101, 'top'), person(12, 'Bob', 102, 'premium')];
+const chosen = (selectId) => Array.from(page.document.getElementById(selectId).options)
+  .filter((option) => option.selected).map((option) => option.value);
+const choose = (selectId, value) => {
+  const select = page.document.getElementById(selectId);
+  Array.from(select.options).forEach((option) => { option.selected = option.value === value; });
+  select.dispatchEvent(new page.window.Event('change', { bubbles: true }));
 };
-const lastStaffAsked = () => page.requestsTo(DATA).at(-1).query.staff_ids;
+const chosenStaff = () => chosen('report-staff');
+const chooseStaff = (id) => choose('report-staff', id);
+const lastAsked = (param) => page.requestsTo(DATA).at(-1).query[param];
+const lastStaffAsked = () => lastAsked('staff_ids');
 
 async function openStaffReport(search = '&staff_ids=11') {
   routes['GET /dashboard/reports'] = () => ({
     data: [{
-      id: 'r1', title: 'R1', description: '', group: 'g', themes: [], roles: [], filters: { date_range: true, staff: true },
+      id: 'r1',
+      title: 'R1',
+      description: '',
+      group: 'g',
+      themes: [],
+      roles: [],
+      filters: { date_range: true, staff: true, staff_level: true },
     }],
   });
   routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
@@ -146,18 +156,28 @@ async function openStaffReport(search = '&staff_ids=11') {
   await settle();
 }
 
-test('an employee chosen while the list of a new period is loading stays chosen when it arrives', async () => {
-  await openStaffReport();
-  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['11'], '11']);
-
+async function chooseWhileTheListLoads(selectId, value) {
   let release;
   routes['GET /dashboard/staff'] = () => new Promise((resolve) => { release = () => resolve({ data: PEOPLE }); });
   change('report-end', '2026-08-30');
   await until(() => release, 'the employee list to be asked for');
-  chooseStaff('12');
+  choose(selectId, value);
   release();
   await settle();
+}
+
+test('an employee chosen while the list of a new period is loading stays chosen when it arrives', async () => {
+  await openStaffReport();
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['11'], '11']);
+
+  await chooseWhileTheListLoads('report-staff', '12');
   assert.deepEqual([chosenStaff(), lastStaffAsked()], [['12'], '12']);
+});
+
+test('a level chosen while the list of a new period is loading stays chosen when it arrives', async () => {
+  await openStaffReport('');
+  await chooseWhileTheListLoads('report-level', '102');
+  assert.deepEqual([chosen('report-level'), lastAsked('staff_position_ids')], [['102'], '102']);
 });
 
 test('a link naming nobody clears the employee chosen before, over the same list and over a new one', async () => {

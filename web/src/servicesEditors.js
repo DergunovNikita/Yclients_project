@@ -305,13 +305,18 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
     serviceFilterDropdowns.forEach((dropdown) => dropdown.refresh());
   }
 
+  // The controls name what the rows on screen were loaded for: an edit goes to these rows.
+  function restoreServiceFilters() {
+    if (serviceManagementLoadedParams) setServiceFilters(serviceManagementLoadedParams);
+  }
+
   // Every way of asking for another list (a filter, «Обновить», Enter in the search, «Показать») ends up here:
-  // unsaved edits are asked about first, and after «stay» or a failed load the controls go back to what the rows were
-  // loaded for: an edit goes to these rows. While a load is still out the controls belong to it.
+  // unsaved edits are asked about first, and without a new list the controls go back. While a load is still out they
+  // belong to it.
   async function reloadServiceManagement() {
     let loaded = false;
     await protectedChangesGuard.run(async () => { loaded = await loadServiceManagement(); });
-    if (!loaded && !serviceManagementLoading && serviceManagementLoadedParams) setServiceFilters(serviceManagementLoadedParams);
+    if (!loaded && !serviceManagementLoading) restoreServiceFilters();
   }
 
   function updateServiceManagementControls() {
@@ -369,6 +374,7 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
       return true;
     } catch (error) {
       if (isSupersededRequest(error) || !request.isCurrent()) return false;
+      restoreServiceFilters();
       showError(error.message, { retry });
       return false;
     } finally {

@@ -410,6 +410,13 @@ test('a failed load puts the filters back on what the rows were loaded for, and 
   await tick();
   assert.equal(page.els.serviceFilterBranch.value, '7', 'the rows on screen are still those of the first branch');
 
+  page.pick(101, '2');
+  env.confirmAnswer = false;
+  await retry();
+  assert.equal(page.els.serviceFilterBranch.value, '7', 'staying with the edits keeps the filter of their rows');
+  assert.equal(page.select(101).value, '2');
+  page.editor.discard();
+
   env.script(GET_SERVICES, env.hold);
   env.script(GET_GROUPS, groupsResponse());
   retry();
@@ -424,6 +431,14 @@ test('a failed load puts the filters back on what the rows were loaded for, and 
   const reads = env.calls('fetchJson').filter((call) => call[1] === SERVICES).map((call) => call[2].company_id);
   assert.deepEqual(reads, ['7', '8', '8']);
   assert.equal(page.els.serviceFilterBranch.value, '8');
+});
+
+test('a tab reopened with a search typed but never asked for, whose load fails, shows the search of its rows', async () => {
+  const page = setup();
+  await page.load();
+  page.els.serviceFilterQuery.value = 'cut';
+  await page.load(fail('Server error', 500));
+  assert.equal(page.els.serviceFilterQuery.value, '');
 });
 
 test('Save is named as saving while a save is out, not while the list loads', async () => {
