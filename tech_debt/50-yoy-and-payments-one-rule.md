@@ -17,7 +17,7 @@
 
 1. **Одна маска**: `_mask_unknown_metrics(row, missing_sources, opz_missing)` проходит по полям, **которые есть в строке** (`if metric in row`), и ставит `None`. `_monthly_yoy_rows` сначала считает строку как обычно, потом маскирует. Месяц вне периода активности — отдельная ветка: все метрики `None`, статус `partial`, источники пусты.
 2. **Один расчёт вычета**: в цикле по филиалам копить `netted[month_start] += amount` для засчитанных месячных сумм и для дней (`day.replace(day=1)`); график берёт `netted.get(month)`.
-3. **Удалить непрочитанные поля** (`yandex_pay_unapplied_reason`, `yandex_pay_unapplied_data_through`, верхний `yandex_pay_applied`) вместе с `beyond_through` и свёрткой `reason`; тесты перевести на `yandex_pay_unapplied_months`; поправить `docs/manual-facts-and-payments.md`.
+3. ✅ Сделано в задаче 46 п. 5 (24.12.2026). **Удалить непрочитанные поля** (`yandex_pay_unapplied_reason`, `yandex_pay_unapplied_data_through`, верхний `yandex_pay_applied`) вместе с `beyond_through` и свёрткой `reason`; тесты перевести на `yandex_pay_unapplied_months`; поправить `docs/manual-facts-and-payments.md`.
 
 ## Тесты (сначала)
 
