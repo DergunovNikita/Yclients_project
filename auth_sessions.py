@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request, Response, status
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -214,15 +214,24 @@ async def rotate_session(
 
 
 async def revoke_refresh(db: AsyncSession, raw_refresh: str) -> None:
-    """Delete a single refresh token. Silently no-op if unknown."""
+    """Delete the session of a refresh token, also when another tab has just rotated it. No-op if unknown."""
     token_hash = hash_token(raw_refresh)
+    # A logout that carries the token from before a rotation must still end the session: otherwise the rotation's
+    # response would hand the browser a live session after the user pressed «Выйти». A DELETE that waits on the
+    # rotating row re-checks the new version, so the concurrent case matches too.
     await db.execute(
-        delete(PortalRefreshToken).where(PortalRefreshToken.token_hash == token_hash)
+        delete(PortalRefreshToken).where(
+            or_(PortalRefreshToken.token_hash == token_hash, PortalRefreshToken.previous_token_hash == token_hash)
+        )
     )
 
 
 async def revoke_user_sessions(db: AsyncSession, user_id: int) -> None:
-    """Delete all refresh tokens for a user. Used by logout-all and password change."""
+    """Delete all refresh tokens for a user. Used by logout-all, password change and admin edits."""
+    # A login past its password check holds this row until its session is committed (see `login`): waiting here lets
+    # the DELETE see that session instead of leaving it alive. FOR NO KEY UPDATE, so that rows that only reference
+    # the user (an audit entry's actor) do not wait: two admins ending each other's sessions would deadlock.
+    await db.execute(select(PortalUser.id).where(PortalUser.id == user_id).with_for_update(key_share=True))
     await db.execute(delete(PortalRefreshToken).where(PortalRefreshToken.user_id == user_id))
 
 

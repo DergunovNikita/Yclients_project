@@ -182,6 +182,9 @@ async def detach_portal_user_staff(db: AsyncSession, portal_user_id: int) -> Non
     The CRM row (linked, not a mirror) belongs to YClients, so it stays, but its link
     must go: left pointing at a dead id it would be hidden from the unlinked list and refuse a new account.
     """
+    # A link to this account holds the same lock (`portal_staff_link._lock_user`) until it commits; without the wait
+    # the release below would miss the row it is claiming.
+    await db.execute(select(PortalUser.id).where(PortalUser.id == portal_user_id).with_for_update())
     await db.execute(
         update(Staff)
         .where(_portal_owned_staff_clause(portal_user_id))

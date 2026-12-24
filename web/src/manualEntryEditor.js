@@ -39,6 +39,7 @@ export function createManualEntryEditor(config, host) {
     editable: true,
     dirty: false,
     saving: false,
+    loading: false,
     loadedFilters: null,
     savedData: null,
     savedSnapshot: '',
@@ -86,9 +87,28 @@ export function createManualEntryEditor(config, host) {
 
   editor.setDirty = (isDirty) => {
     editor.dirty = isDirty;
-    config.saveButton.disabled = editor.saving || !editor.rows.length || !editor.editable;
+    config.saveButton.disabled = editor.saving || editor.loading || !editor.rows.length || !editor.editable;
     host.updateFloatingEditorSave();
   };
+
+  // From a picker change until its load settles the rows still belong to the old scope while the pickers name the
+  // new one: a value typed then would be saved into the old day or month. Loads overlap, so they are counted.
+  let pendingLoads = 0;
+  const lockRows = () => { config.editorEl.inert = editor.saving || editor.loading; };
+  async function whileLoading(action) {
+    pendingLoads += 1;
+    editor.loading = true;
+    lockRows();
+    editor.setDirty(editor.dirty);
+    try {
+      return await action();
+    } finally {
+      pendingLoads -= 1;
+      editor.loading = pendingLoads > 0;
+      lockRows();
+      editor.setDirty(editor.dirty);
+    }
+  }
 
   editor.updateDirtyFromForm = () => {
     editor.setDirty(config.draftSnapshot() !== editor.savedSnapshot);
@@ -155,7 +175,9 @@ export function createManualEntryEditor(config, host) {
     if (restore) restoreDraft();
   };
 
-  editor.load = async () => {
+  editor.load = () => whileLoading(loadScope);
+
+  async function loadScope() {
     const request = host.beginViewRequest(config.view);
     host.clearError();
     host.setFilterLoading(filter, true);
@@ -176,7 +198,7 @@ export function createManualEntryEditor(config, host) {
       if (!request.hasSuccessor()) host.setFilterLoading(filter, false);
       if (request.isCurrent()) request.finish();
     }
-  };
+  }
 
   // The rows and Save still belong to the loaded scope, so the pickers go back to it; Retry asks for what was wanted,
   // behind the same unsaved-changes guard as a picker: something may have been typed since the failure.
@@ -203,7 +225,7 @@ export function createManualEntryEditor(config, host) {
   }
 
   editor.save = async () => {
-    if (editor.saving || !editor.rows.length || !editor.editable) return;
+    if (editor.saving || editor.loading || !editor.rows.length || !editor.editable) return;
     let refused = null;
     if (config.precheck) {
       refused = config.precheck();
@@ -228,7 +250,7 @@ export function createManualEntryEditor(config, host) {
       else host.showError(error.message, { retry: () => editor.save() });
     } finally {
       editor.saving = false;
-      config.editorEl.inert = false;
+      lockRows();
       config.saveButton.textContent = t('dash.saveFact');
       editor.setDirty(editor.dirty);
     }
@@ -236,7 +258,7 @@ export function createManualEntryEditor(config, host) {
 
   // Every picker change goes through the guard; declining puts the pickers back where the rows came from.
   async function guarded(action) {
-    const changed = await host.guard.run(action);
+    const changed = await host.guard.run(() => whileLoading(action));
     if (!changed) editor.restoreFilters();
   }
 

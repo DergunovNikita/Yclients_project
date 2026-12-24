@@ -15,6 +15,9 @@ export function createBranchOrderEditor({ els, host }) {
 
   let branchOrderSaved = [];
   let branchOrderWorking = [];
+  // From the click until the reload has drawn the stored order: a move then would be dropped by the reload, a second
+  // Save or a Reset would send another PUT.
+  let saving = false;
 
   const branchOrderUnsaved = () => branchOrderChanged(branchOrderSaved, branchOrderWorking);
 
@@ -27,14 +30,14 @@ export function createBranchOrderEditor({ els, host }) {
           `<span class="branch-order-item__title">${escapeHtml(branch.title)}</span>` +
           '<span class="branch-order-item__buttons">' +
           `<button type="button" class="btn btn--ghost btn--sm" data-bo-move="-1" data-bo-index="${index}"` +
-          ` aria-label="${escapeHtml(t('settings.branchOrderUp'))}"${index === 0 ? ' disabled' : ''}>↑</button>` +
+          ` aria-label="${escapeHtml(t('settings.branchOrderUp'))}"${saving || index === 0 ? ' disabled' : ''}>↑</button>` +
           `<button type="button" class="btn btn--ghost btn--sm" data-bo-move="1" data-bo-index="${index}"` +
-          ` aria-label="${escapeHtml(t('settings.branchOrderDown'))}"${index === last ? ' disabled' : ''}>↓</button>` +
+          ` aria-label="${escapeHtml(t('settings.branchOrderDown'))}"${saving || index === last ? ' disabled' : ''}>↓</button>` +
           '</span></li>',
       )
       .join('');
-    branchOrderSave.disabled = !branchOrderChanged(branchOrderSaved, branchOrderWorking);
-    branchOrderReset.disabled = !branchOrderSaved.some((branch) => branch.sort_order !== null);
+    branchOrderSave.disabled = saving || !branchOrderChanged(branchOrderSaved, branchOrderWorking);
+    branchOrderReset.disabled = saving || !branchOrderSaved.some((branch) => branch.sort_order !== null);
   }
 
   function setBranchOrderTenantMissing(missing) {
@@ -68,10 +71,12 @@ export function createBranchOrderEditor({ els, host }) {
   }
 
   async function saveBranchOrder(button, companyIds, successKey = 'settings.branchOrderSaved') {
+    if (saving) return;
+    saving = true;
+    renderBranchOrder();
     clearAlert(branchOrderError);
     clearAlert(branchOrderSuccess);
     try {
-      // Only the request is busy: the reload below re-renders the buttons with their own disabled state.
       await withBusyButton(button, () =>
         authFetch('/dashboard/branch-order', {
           method: 'PUT',
@@ -87,13 +92,16 @@ export function createBranchOrderEditor({ els, host }) {
       if (error.status === 400) await loadBranchOrder();
       const known = { 400: 'settings.branchOrderStale', 403: 'settings.branchOrderForbidden' }[error.status];
       showError(branchOrderError, known ? t(known) : error.message);
+    } finally {
+      saving = false;
+      renderBranchOrder();
     }
   }
 
   function bind() {
     branchOrderList.addEventListener('click', (event) => {
       const button = event.target.closest('[data-bo-move]');
-      if (!button) return;
+      if (!button || saving) return;
       branchOrderWorking = moveBranch(branchOrderWorking, Number(button.dataset.boIndex), Number(button.dataset.boMove));
       renderBranchOrder();
     });

@@ -264,6 +264,31 @@ test('the clicked button is locked while the request is in flight and the reload
   assert.equal(q.els.branchOrderReset.disabled, false);
 });
 
+test('while a save is in flight a move changes nothing and neither Save nor Reset sends a second PUT', async () => {
+  const p = setup();
+  await p.load(branches(true));
+  p.move(0, 1);
+  p.script({ hold: true });
+  p.click(p.els.branchOrderSave);
+  await settle();
+
+  p.move(0, 1);
+  p.click(p.els.branchOrderSave);
+  p.click(p.els.branchOrderReset);
+  await settle();
+  assert.equal(p.puts().length, 1);
+  assert.deepEqual(p.titles(), ['Beta', 'Alpha', 'Gamma']);
+  assert.equal(p.els.branchOrderSave.disabled, true);
+  assert.equal(p.els.branchOrderReset.disabled, true);
+
+  p.script(ok([branches(true)[1], branches(true)[0], branches(true)[2]]));
+  p.release({});
+  await settle();
+  assert.equal(p.puts().length, 1);
+  p.move(0, 1);
+  assert.deepEqual(p.titles(), ['Alpha', 'Beta', 'Gamma'], 'moves work again once the stored order is drawn');
+});
+
 test('a platform admin without a tenant gets the pick-a-tenant hint instead of an error, and the editor is empty and clean', async () => {
   const p = setup({ role: 'platform_admin' });
   p.script(fail('Tenant required', 400));

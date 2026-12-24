@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass
 from clock import utcnow
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -137,7 +137,13 @@ async def _provision(
         raise RuntimeError(f'Portal user id mismatch: expected {staff.id}, got {user.id}')
 
     await set_user_branches(db, user.id, company_ids or [staff.company_id])
-    staff.portal_user_id = user.id
+    # Someone may have linked the person to an existing account since `staff` was read: taking the row over would move
+    # that link, and the history it carried, to this new account.
+    claimed = await db.execute(
+        update(Staff).where(Staff.id == staff.id, Staff.portal_user_id.is_(None)).values(portal_user_id=user.id)
+    )
+    if claimed.rowcount != 1:
+        raise ProvisionConflict(f'Staff {staff.id} already has a portal account')
 
     return ProvisionedAccount(
         staff_id=staff.id,
