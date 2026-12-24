@@ -21,14 +21,6 @@ function apiUrl(path, params = {}) {
   return apiBase ? `${apiBase.replace(/\/$/, '')}${normalizedPath}` : normalizedPath;
 }
 
-function apiUrlCandidates(path, params = {}) {
-  const primary = apiUrl(path, params);
-  const candidates = [primary];
-  if (apiBase.includes('127.0.0.1')) candidates.push(primary.replace('127.0.0.1', 'localhost'));
-  if (apiBase.includes('localhost')) candidates.push(primary.replace('localhost', '127.0.0.1'));
-  return [...new Set(candidates)];
-}
-
 function requestHeaders(method, extra = {}) {
   const headers = { ...extra };
   if (apiKey) headers['X-API-Key'] = apiKey;
@@ -55,6 +47,12 @@ function supersededError() {
   const error = new Error('Request superseded');
   error.name = 'AbortError';
   error.apiStatus = 'superseded';
+  return error;
+}
+
+function connectionError() {
+  const error = new Error(userDataLoadErrorMessage());
+  error.retryable = true;
   return error;
 }
 
@@ -99,77 +97,66 @@ export async function requestJson(path, {
 } = {}) {
   const normalizedMethod = String(method || 'GET').toUpperCase();
   const timing = timedSignal(signal, { slowState, onSlow, retry, timeoutMs, slowMs });
-  const connectionErrors = [];
+  const url = apiUrl(path, params);
   try {
-    for (const url of apiUrlCandidates(path, params)) {
-      let response;
-      try {
-        response = await requestWithReauthImpl(
-          url,
-          { method: normalizedMethod, body, signal: timing.signal },
-          (_path, options = {}) => {
-            const { __retried, body: requestBody = null, ...fetchOptions } = options;
-            return fetchImpl(url, {
-              ...fetchOptions,
-              credentials: 'include',
-              headers: requestHeaders(normalizedMethod, fetchOptions.headers || {}),
-              body: requestBody === null ? undefined : JSON.stringify(requestBody),
-            });
-          },
-          async () => {
-            timing.pauseTimeout();
-            try {
-              return await reauthImpl();
-            } finally {
-              timing.resumeTimeout();
-            }
-          },
-        );
-      } catch (error) {
-        const abortError = error?.name === 'AbortError' ? timing.abortError() : null;
-        if (abortError) throw abortError;
-        connectionErrors.push(`${url}\n${error?.message || error}`);
-        continue;
-      }
-
-      let payload = {};
-      let payloadParseFailed = false;
-      try {
-        payload = await response.json();
-      } catch (error) {
-        if (timing.signal.aborted) {
-          const abortError = timing.abortError();
-          if (abortError) throw abortError;
-        }
-        payloadParseFailed = true;
-        payload = {};
-      }
-      if (!response.ok) {
-        console.error('Dashboard API request failed', { status: response.status, url });
-        throw apiErrorForResponse(response, payload);
-      }
-      if (
-        payloadParseFailed
-        || payload === null
-        || typeof payload !== 'object'
-        || Array.isArray(payload)
-      ) {
-        throw invalidJsonResponseError(response);
-      }
-      if (payload.success === false) {
-        const error = new Error(userDataLoadErrorMessage());
-        throw error;
-      }
-      return payload;
+    let response;
+    try {
+      response = await requestWithReauthImpl(
+        url,
+        { method: normalizedMethod, body, signal: timing.signal },
+        (_path, options = {}) => {
+          const { __retried, body: requestBody = null, ...fetchOptions } = options;
+          return fetchImpl(url, {
+            ...fetchOptions,
+            credentials: 'include',
+            headers: requestHeaders(normalizedMethod, fetchOptions.headers || {}),
+            body: requestBody === null ? undefined : JSON.stringify(requestBody),
+          });
+        },
+        async () => {
+          timing.pauseTimeout();
+          try {
+            return await reauthImpl();
+          } finally {
+            timing.resumeTimeout();
+          }
+        },
+      );
+    } catch (error) {
+      const abortError = error?.name === 'AbortError' ? timing.abortError() : null;
+      if (abortError) throw abortError;
+      console.error('Dashboard API connection failed', { url, message: error?.message || String(error) });
+      throw connectionError();
     }
+
+    let payload = {};
+    let payloadParseFailed = false;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      if (timing.signal.aborted) {
+        const abortError = timing.abortError();
+        if (abortError) throw abortError;
+      }
+      payloadParseFailed = true;
+      payload = {};
+    }
+    if (!response.ok) {
+      console.error('Dashboard API request failed', { status: response.status, url });
+      throw apiErrorForResponse(response, payload);
+    }
+    if (
+      payloadParseFailed
+      || payload === null
+      || typeof payload !== 'object'
+      || Array.isArray(payload)
+    ) {
+      throw invalidJsonResponseError(response);
+    }
+    return payload;
   } finally {
     timing.cleanup();
   }
-
-  console.error('Dashboard API connection failed', connectionErrors);
-  const error = new Error(userDataLoadErrorMessage());
-  error.retryable = true;
-  throw error;
 }
 
 export function fetchJson(path, params = {}, options = {}) {

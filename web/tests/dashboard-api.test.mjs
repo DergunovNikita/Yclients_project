@@ -266,23 +266,20 @@ test('shared dashboard API handles transport, errors, retries and mutations', as
     });
   });
 
-  await t.test('falls back from 127.0.0.1 to localhost after a connection error', async () => {
+  await t.test('a write whose connection broke is not sent again: the server may already have taken it', async () => {
     const urls = [];
-    const payload = await api.requestJson('/dashboard/test', {
-      slowState: false,
-      requestWithReauthImpl: passThroughReauth,
-      fetchImpl: async (url) => {
-        urls.push(url);
-        if (url.includes('127.0.0.1')) throw new Error('connection refused');
-        return jsonResponse({ success: true, data: { fallback: true } });
-      },
-    });
-
-    assert.deepEqual(urls, [
-      'http://127.0.0.1:9999/dashboard/test',
-      'http://localhost:9999/dashboard/test',
-    ]);
-    assert.deepEqual(payload.data, { fallback: true });
+    await assert.rejects(
+      api.postJson('/dashboard/save', { value: 1 }, {
+        slowState: false,
+        requestWithReauthImpl: passThroughReauth,
+        fetchImpl: async (url) => {
+          urls.push(url);
+          throw new TypeError('Failed to fetch');
+        },
+      }),
+      (error) => error.retryable === true,
+    );
+    assert.deepEqual(urls, ['http://127.0.0.1:9999/dashboard/save']);
   });
 });
 
