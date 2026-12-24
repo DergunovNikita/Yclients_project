@@ -509,10 +509,10 @@ async def fetch_payment_breakdown(
 
     Months before `DAILY_ENTRY_FROM` carry a monthly Yandex Pay value that covers its month from the 1st through
     its "data through" day, so it counts into a period only when `start <= 1st of its month` and
-    `end >= data through`. That is decided per stored value (`_unapplied_reason`), the same way in the table and
-    in `monthly`: a blocked month adds nothing and is listed in `yandex_pay_unapplied_months` with its reason (its
-    cashless stays whole), while the other months and every daily row of the period still count. A month without a
-    stored value never blocks; it is a missing month.
+    `end >= data through`. That is decided once per stored value (`_unapplied_reason`), and both the table and
+    `monthly` read that decision: a blocked month adds nothing and is listed in `yandex_pay_unapplied_months` with
+    its reason (its cashless stays whole), while the other months and every daily row of the period still count. A
+    month without a stored value never blocks; it is a missing month.
     From `DAILY_ENTRY_FROM` the figure is the sum of the stored daily rows of the period, which any period
     boundary cuts cleanly; days with cashless revenue and no row are reported (`yandex_pay_missing_days`).
     So a branch's `yandex_pay` equals the sum of the non-empty `monthly` values.
@@ -578,6 +578,9 @@ async def fetch_payment_breakdown(
         window = windows.get(branch_id)
         return window is None or window.covers(day)
 
+    # Yandex Pay that counts, by month. The table below decides it per stored value, and the trend reads the same
+    # decisions: a month with nothing counted has no key, which is a gap in the line and not a zero.
+    netted: dict[date, Decimal] = {}
     result = []
     for branch in branches:
         branch_id = int(branch['id'])
@@ -609,11 +612,13 @@ async def fetch_payment_breakdown(
             if month_start not in entries and month_start <= today.replace(day=1)
         ]
         entered_days = daily_by_branch.get(branch_id, {})
-        yandex_pay: Optional[float] = None
-        if counted or entered_days:
-            yandex_pay = float(
-                sum((amount for amount, _ in counted.values()), Decimal(0)) + sum(entered_days.values(), Decimal(0))
-            )
+        applied = [
+            *((month_start, amount) for month_start, (amount, _) in counted.items()),
+            *((day.replace(day=1), amount) for day, amount in entered_days.items()),
+        ]
+        for month_start, amount in applied:
+            netted[month_start] = netted.get(month_start, Decimal(0)) + amount
+        yandex_pay = float(sum((amount for _, amount in applied), Decimal(0))) if applied else None
         missing_days = [
             day.isoformat()
             for day in sorted(cashless_days.get(branch_id, ()))
@@ -645,21 +650,7 @@ async def fetch_payment_breakdown(
         cash = sums[ACCOUNT_TYPE_BUCKETS[0]]
         cashless_yclients = sums[ACCOUNT_TYPE_BUCKETS[1]]
         other = sums[OTHER_ACCOUNT_BUCKET]
-        # The table's own rule, asked of each value on its own.
-        entered = []
-        if month_start >= DAILY_ENTRY_FROM:
-            entered = [
-                amount
-                for branch_days in daily_by_branch.values()
-                for day, amount in branch_days.items()
-                if day.replace(day=1) == month_start
-            ]
-        else:
-            for branch in branches:
-                entry = stored.get((int(branch['id']), month_start))
-                if entry is not None and _unapplied_reason(start, end, month_start, entry[1])[0] is None:
-                    entered.append(entry[0])
-        yandex_pay = float(sum(entered, Decimal(0))) if entered else None
+        yandex_pay = float(netted[month_start]) if month_start in netted else None
         monthly.append({
             'month': month_value(month_start),
             'revenue': round(cash + cashless_yclients + other, 2),
