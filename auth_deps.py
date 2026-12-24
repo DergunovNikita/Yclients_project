@@ -23,7 +23,7 @@ from config import API_KEY, AUTH_REQUIRE_LOGIN
 from database import get_async_db
 from open_paths import OPEN_PATHS
 from models import PortalMetricVisibility, PortalRefreshToken, PortalUser
-from plan_config import ALL_MONEY_CODES, CONFIGURABLE_MONEY_ROLES, default_money_codes_for_role
+from plan_config import CONFIGURABLE_MONEY_ROLES, stored_money_codes
 from portal_staff_sync import can_be_dismissed, dismissed_in_yclients
 from role_capabilities import effective_capabilities
 from sync_security import secure_equals
@@ -123,8 +123,7 @@ async def _resolve_role_access(
 
     One select serves both, so a request pays no extra query; roles that cannot be configured skip it.
     """
-    money = default_money_codes_for_role(role)
-    overrides = None
+    visible_codes = overrides = None
     if role in CONFIGURABLE_MONEY_ROLES and portal_account_id is not None:
         stored = (
             await db.execute(
@@ -136,7 +135,7 @@ async def _resolve_role_access(
         ).one_or_none()
         if stored is not None:
             visible_codes, overrides = stored
-            money = frozenset(code for code in visible_codes if code in ALL_MONEY_CODES)
+    money = stored_money_codes(visible_codes, role)
     return money, effective_capabilities(role, overrides, money)
 
 

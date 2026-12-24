@@ -219,6 +219,8 @@ assigned`; KPI-групп у нового тенанта нет, их завод
 Хранится в той же строке: колонка `capability_overrides` (JSON `{код: bool}`, `NULL` = умолчания; миграция `0067`), читается тем же запросом
 и тем же резолвером (`auth_deps._resolve_role_access`: деньги и возможности — один select на запрос, роли без настройки его пропускают),
 кладётся в `AccessContext.capabilities`; проверка — `has_capability(ctx, код)` (ключ API держит всё).
+«Сохранённые денежные коды или умолчание роли» — одна функция `plan_config.stored_money_codes` и для резолвера, и для матрицы
+`GET /dashboard/metric-visibility`: строки нет — умолчание роли, пустой список — выбор владельца (все галочки сняты), устаревший код отбрасывается.
 
 - **Каталог — код, не данные** (`role_capabilities.py`, `CAPABILITIES`): `reports.<группа>` по каждой группе отчётов, кроме `diagnostics`
   (`finance`, `services`, `team`, `operations`, `clients`, `goods`; сверка с `REPORT_GROUP_ORDER` — при импорте `dashboard_reports`, новая группа без
