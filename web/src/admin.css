@@ -199,11 +199,6 @@
   .admin-toolbar {
     grid-template-columns: 1fr 1fr;
   }
-
-  .admin-toolbar label:nth-child(3),
-  .admin-toolbar #save-user {
-    grid-column: auto;
-  }
 }
 
 .admin-toolbar label {
@@ -276,12 +271,6 @@
   outline: none;
   border-color: var(--brand-text);
   box-shadow: 0 0 0 4px var(--brand-glow);
-}
-
-.admin-toolbar input[readonly] {
-  background: var(--surface-muted);
-  color: var(--muted);
-  cursor: default;
 }
 
 .admin-table-wrap {

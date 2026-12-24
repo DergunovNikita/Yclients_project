@@ -60,7 +60,6 @@ const loadedAuthModules = [];
 let loadCounter = 0;
 
 async function loadAuthModule({
-  localValues = {},
   pathname = '/',
   reuseGlobals = false,
   locks = undefined,
@@ -75,7 +74,6 @@ async function loadAuthModule({
     }
     globalThis.localStorage = new MemoryStorage();
     globalThis.sessionStorage = new MemoryStorage();
-    Object.entries(localValues).forEach(([key, value]) => localStorage.setItem(key, value));
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
       value: { language: 'en-US', languages: ['en-US'], locks },
@@ -188,9 +186,7 @@ test('admin CSV export quotes cells and prefixes spreadsheet formulas', () => {
 });
 
 test('portal tenant selection is tab-scoped and only platform admins send it', async () => {
-  const { auth } = await loadAuthModule({
-    localValues: { portal_account_id: 'legacy-tenant' },
-  });
+  const { auth } = await loadAuthModule();
 
   globalThis.fetch = async () => new Response(JSON.stringify({
     success: true,
@@ -308,7 +304,8 @@ test('authFetch uses cookie credentials and CSRF for mutating browser requests',
 test('logout posts cookie logout, clears local auth state, and redirects after request failure', async () => {
   const { auth } = await loadAuthModule();
 
-  localStorage.setItem('portal_account_id', '42');
+  sessionStorage.setItem('portal_account_id', '42');
+  localStorage.setItem('portal_user_email', 'owner@example.com');
   let captured;
   globalThis.fetch = async (url, options) => {
     captured = { url, options };
@@ -322,7 +319,8 @@ test('logout posts cookie logout, clears local auth state, and redirects after r
   assert.equal(captured.options.credentials, 'include');
   assert.equal(captured.options.headers.Authorization, undefined);
   assert.equal(captured.options.headers['X-CSRF-Token'], 'csrf-runtime-token');
-  assert.equal(localStorage.getItem('portal_account_id'), null);
+  assert.equal(sessionStorage.getItem('portal_account_id'), null);
+  assert.equal(localStorage.getItem('portal_user_email'), null);
   assert.equal(window.location.href, '/login.html?logged_out=1');
 });
 

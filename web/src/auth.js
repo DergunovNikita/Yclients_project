@@ -325,15 +325,11 @@ export function redirectToLogin(loginPath = '/login.html') {
   window.location.href = loginPathWithReturnTo(loginPath);
 }
 
-function clearLocalAuthState({ clearPortalAccount = true, clearEmail = false } = {}) {
-  safeLocalStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
-  if (clearPortalAccount) {
-    safeSessionStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
-  }
-  if (clearEmail) safeLocalStorage()?.removeItem(USER_EMAIL_KEY);
+function clearLocalAuthState() {
+  safeSessionStorage()?.removeItem(PORTAL_ACCOUNT_KEY);
+  safeLocalStorage()?.removeItem(USER_EMAIL_KEY);
 }
 
-clearLocalAuthState({ clearPortalAccount: false });
 ensureSessionCoordination();
 
 function resolveApiPath(path) {
@@ -347,7 +343,7 @@ export function clearLocalSession() {
   stopIdleMonitoring();
   activeSessionUser = null;
   activeSessionFingerprint = '';
-  clearLocalAuthState({ clearEmail: true });
+  clearLocalAuthState();
   publishAuthEvent('session-ended', { reason: 'logout' });
   clearSensitivePage('logout');
 }
@@ -392,7 +388,7 @@ async function logoutForInactivity() {
   }
   activeSessionUser = null;
   activeSessionFingerprint = '';
-  clearLocalAuthState({ clearEmail: true });
+  clearLocalAuthState();
   publishAuthEvent('session-ended', { reason: 'idle' });
   window.location.href = loginPathWithReturnTo('/login.html', returnTo);
 }
