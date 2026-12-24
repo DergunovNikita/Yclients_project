@@ -12,6 +12,7 @@ import dashboard_service
 from dashboard_service import fetch_plan_fact
 from report_helpers import _yoy_source_states, table_rows
 from kpi_group_admin import fetch_dashboard_services
+from sync_control import STAFF_SCHEDULE_SOURCE
 from models import (
     AccountCatalog,
     Appointment,
@@ -1443,7 +1444,7 @@ async def test_schedule_coverage_uses_first_appointment_when_reporting_start_is_
     ])
     source = SyncSourceState(
         company_id=1,
-        source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+        source=STAFF_SCHEDULE_SOURCE,
         period_start=date(2025, 1, 9),
         period_end=date(2025, 1, 31),
     )

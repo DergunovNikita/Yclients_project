@@ -141,8 +141,8 @@ class DateRange:
 # `staff_id` parameter annotated `Optional[StaffSelection]` takes either, so it must never be passed to `int()` or
 # compared with `==`: use `staff_match` (SQL) / `staff_in` (rows in memory). `is not None` still means "a staff
 # filter is active", and an EMPTY group is a filter that matches nobody, never "no filter". The administrator
-# paths keep `Optional[int]`: a group never reaches them (`_administrator_service_scope` answers "not an
-# administrator" for a group). Plan/fact and the reports take a group too (several chosen people).
+# paths keep `Optional[int]`: a group never reaches them (`admin_attribution.administrator_service_scope` answers
+# "not an administrator" for a group). Plan/fact and the reports take a group too (several chosen people).
 StaffSelection = int | frozenset[int]
 
 

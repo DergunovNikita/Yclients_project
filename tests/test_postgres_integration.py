@@ -10,6 +10,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+import admin_attribution
 import branches
 import dashboard_filters
 import dashboard_service
@@ -20,7 +21,7 @@ import sync_orchestrator
 import sync_worker
 from database import Database
 from scripts.bootstrap_db import bootstrap_database
-from sync_control import SyncControlService
+from sync_control import STAFF_SCHEDULE_SOURCE, SyncControlService
 from sync_jobs import SyncJobService
 from kpi_helpers import extra_service
 from models import (
@@ -503,7 +504,7 @@ async def test_postgres_administrator_attribution_uses_local_shifts_and_role_per
                 ),
                 SyncSourceState(
                     company_id=1,
-                    source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+                    source=STAFF_SCHEDULE_SOURCE,
                     period_start=date(2024, 12, 31),
                     period_end=date(2025, 12, 31),
                 ),
@@ -1235,7 +1236,7 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
                 via_sql = set((await db.execute(
                     select(Appointment.id).where(
                         Appointment.company_id == company,
-                        dashboard_service._postgres_administrator_schedule_condition(staff, zone_name),
+                        admin_attribution._postgres_administrator_schedule_condition(staff, zone_name),
                     )
                 )).scalars())
                 visits = (await db.execute(
@@ -1245,7 +1246,7 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
                     select(StaffSchedule.staff_id, StaffSchedule.date, StaffSchedule.slot_from, StaffSchedule.slot_to)
                     .where(StaffSchedule.company_id == company, StaffSchedule.staff_id == staff)
                 )).all()
-                mirrored = dashboard_service._scheduled_staff_ids_by_appointment(
+                mirrored = admin_attribution._scheduled_staff_ids_by_appointment(
                     visits, shift_rows, ZoneInfo(zone_name), date(2025, 3, 1), date(2025, 3, 31)
                 )
                 via_python = {visit for visit, staff_ids in mirrored.items() if staff in staff_ids}

@@ -10,6 +10,7 @@ import reports_year_over_year
 from dashboard_service import fetch_plan_fact
 from report_helpers import REPORT_NOW_2026, _opz_appointments, _opz_client_fixtures, table_rows
 from kpi_helpers import extra_service
+from sync_control import STAFF_SCHEDULE_SOURCE
 from models import (
     Appointment,
     Client,
@@ -361,7 +362,7 @@ async def test_admin_extra_services_go_to_the_one_administrator_the_visit_is_cre
         StaffSchedule(staff_id=3, company_id=1, date=date(2025, 1, 10), slot_from=time(10), slot_to=time(16)),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),
@@ -421,7 +422,7 @@ async def test_admin_extra_services_include_early_moscow_visit_before_utc_day_ro
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2025, 1, 1),
             period_end=date(2025, 1, 2),
         ),
@@ -491,7 +492,7 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),
@@ -692,7 +693,7 @@ async def test_administrator_service_scope_fails_closed_without_schedule_coverag
     )
 
     assert summary['source_status'] == 'partial'
-    assert summary['missing_sources'] == [dashboard_service.STAFF_SCHEDULE_SOURCE]
+    assert summary['missing_sources'] == [STAFF_SCHEDULE_SOURCE]
     assert summary['revenue']['extra_service_count'] is None
     assert summary['visit_metrics']['extra_services_per_appointment_pct'] is None
     assert report['source_status'] == 'ready'
@@ -764,7 +765,7 @@ async def test_administrator_service_scope_follows_monthly_role_transitions(
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 2, 28),
         ),
@@ -900,7 +901,7 @@ async def test_opz_uses_branch_local_date_for_year_and_role_transition(async_ses
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 11, 30),
             period_end=date(2025, 1, 31),
         ),
@@ -968,7 +969,7 @@ async def test_administrator_service_scope_fails_closed_without_appointment_time
         Transaction(id=1, appointment_id=1, company_id=1, service_id=10, service_title='Care', amount=2),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),
@@ -1278,7 +1279,7 @@ async def test_plan_fact_admin_barber_clients_check_passes_when_creators_match(a
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),
@@ -1367,7 +1368,7 @@ async def test_plan_fact_admin_clients_include_visits_booked_by_an_unknown_creat
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),
@@ -1472,7 +1473,7 @@ async def test_plan_fact_admin_clients_do_not_duplicate_overlapping_shifts(async
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),

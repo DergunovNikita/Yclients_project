@@ -3,7 +3,8 @@
 From `DAILY_ENTRY_FROM` every administrator types their own Yandex Pay sum for a day (like reviews), and the
 metric is that sum against the cashless YClients revenue of their shifts.
 
-Shift attribution of cashless payments (not `_admin_event_assignments`: a payment has no creator to prefer).
+Shift attribution of cashless payments (not `admin_attribution._admin_event_assignments`: a payment has no creator
+to prefer).
 Each cashless payment of a branch goes to
 1. the administrators (by their role in the payment's day) whose shift slot covers the payment's local moment,
    split equally; else

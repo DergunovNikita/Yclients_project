@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import and_, case, extract, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from branches import appointment_company_ids
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
     SERVICE_SOLD_ITEM_TYPE,
@@ -35,7 +36,7 @@ from dashboard_filters import (
     service_paid_filters,
     staff_match,
 )
-from dashboard_service import _appointment_company_ids, _opz_split_fields, _pct_change
+from dashboard_service import _opz_split_fields, _pct_change
 from manual_fact_values import manual_opz_by_month
 from opz_events import OpzEvent, first_visit_join, scope_opz_events
 from kpi_groups import ACTIVE_GROUP_LINK, IS_EXTRA_GROUP, group_timeline, transaction_group_on
@@ -436,7 +437,7 @@ async def fetch_opz_year_facts(
     `monthly_appointment_dependencies` is the same per event month, as
     `{year: {month: {company_id: (first, last)}}}`.
     """
-    company_ids = await _appointment_company_ids(
+    company_ids = await appointment_company_ids(
         db, company_id, staff_id, allowed_company_ids
     )
     counts: dict[int, float] = defaultdict(float)
