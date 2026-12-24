@@ -203,6 +203,17 @@ def _upsert_catalog(db, model, company_id: int, rows: list[dict], key_column, ro
             _apply_fields(obj, fields)
 
 
+def _abort_step(db, exc: Exception, label: str = 'Ошибка') -> bool:
+    """Undo what the step wrote and say why it failed; call it from the `except` block, the step returns its False.
+
+    The traceback is printed because the message alone (`'id'` for a KeyError) does not lead to the line.
+    """
+    db.rollback()
+    print(f"  ✗ {label}: {exc}")
+    traceback.print_exc()
+    return False
+
+
 def _sync_catalog(db, company_id: int, title: str, *, fetch, model, key_column, row_key, to_fields) -> bool:
     """Shared body of the catalog steps: header, fetch, upsert and commit, one log shape for all of them.
 
@@ -224,10 +235,8 @@ def _sync_catalog(db, company_id: int, title: str, *, fetch, model, key_column, 
         print(f"  ✓ {title} сохранены ({len(rows)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 def _step_api(args, kwargs):
@@ -582,10 +591,8 @@ def purge_full_refresh_window(db, company_id: int, start_date: str, end_date: st
         db.commit()
         print("  ✓ Full refresh: покрытие источников сброшено")
         return True
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка очистки перед full refresh: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc, 'Ошибка очистки перед full refresh')
 
 
 def invalidate_sync_source_coverage(
@@ -852,10 +859,8 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
         print("  ✓ Сети и компании сохранены")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Категории услуг ---
@@ -882,6 +887,10 @@ def sync_services(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
     if services is None:
         print("  Источник недоступен")
         return False
+    if not services:
+        # An empty answer looks like a failed one, and everything not listed below is hidden from the Services tab.
+        print("  Нет данных")
+        return False
 
     print(f"  Найдено: {len(services)}")
 
@@ -898,7 +907,7 @@ def sync_services(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         ):
             raise ValueError('invalid services snapshot')
         category_by_service_id = {}
-        if services and not any(service.get('category') for service in services):
+        if not any(service.get('category') for service in services):
             category_rows = db.query(ServiceCategoryCatalog).filter(
                 ServiceCategoryCatalog.company_id == cid,
             ).all()
@@ -953,10 +962,8 @@ def sync_services(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         print(f"  ✓ Услуги сохранены ({len(services)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Сотрудники ---
@@ -1078,10 +1085,8 @@ def sync_staff(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         print(f"  ✓ Сотрудники сохранены ({len(staff_list)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Клиенты ---
@@ -1134,10 +1139,8 @@ def sync_clients(api: YClientsAPI, db, company_id: str, *, db_company_id: int):
         print(f"  ✓ Клиенты сохранены ({len(clients)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Кассы ---
@@ -1214,10 +1217,8 @@ def _settle_empty_source_window(
         mark_sync_source_coverage(db, db_company_id, source, start_date, end_date)
         db.commit()
         return True
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 def sync_records(api: YClientsAPI, db, company_id: str,
@@ -1330,10 +1331,8 @@ def sync_records(api: YClientsAPI, db, company_id: str,
         )
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Финансовые транзакции ---
@@ -1508,10 +1507,8 @@ def sync_financial_transactions(api: YClientsAPI, db, company_id: str,
         print(f"  ✓ Финансовые транзакции сохранены ({len(txns)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Товарные транзакции ---
@@ -1600,10 +1597,8 @@ def sync_goods_transactions(api: YClientsAPI, db, company_id: str,
         print(f"  ✓ Товарные транзакции сохранены ({len(txns)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Комментарии / отзывы ---
@@ -1676,10 +1671,8 @@ def sync_comments(api: YClientsAPI, db, company_id: str,
         print(f"  ✓ Комментарии сохранены ({len(comments)} шт.)")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Графики работы сотрудников ---
@@ -1794,10 +1787,8 @@ def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
         print(f"  ✓ Графики сохранены ({len(parsed_slots)} слотов), удалено старых: {deleted_slots}")
         return True
 
-    except Exception as e:
-        db.rollback()
-        print(f"  ✗ Ошибка: {e}")
-        return False
+    except Exception as exc:
+        return _abort_step(db, exc)
 
 
 # --- Основная функция ---

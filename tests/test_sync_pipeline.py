@@ -1329,6 +1329,20 @@ def test_failed_reload_rolls_back_its_own_purge(monkeypatch, source):
         assert external_ids(db) == [501]
 
 
+def test_a_step_that_fails_inside_logs_where_it_failed(capsys):
+    """A `KeyError` message is one word: the log has to lead to the line, and keep the ✗ the summary looks for."""
+    with sqlite_session_with_system([Group.__table__, Company.__table__, GoodCatalog.__table__]) as db:
+        class BrokenApi:
+            def get_goods(self, company_id):
+                return ['not a dict']
+
+        assert sync_goods(BrokenApi(), db, '1', db_company_id=1) is False
+
+    captured = capsys.readouterr()
+    assert '✗' in captured.out
+    assert 'Traceback' in captured.err and 'AttributeError' in captured.err
+
+
 def test_sync_records_tolerates_a_record_repeated_across_pages():
     """A long paginated fetch can return the same record twice as upstream rows shift."""
     with sqlite_session_with_system(
@@ -2097,10 +2111,10 @@ def test_sync_services_marks_only_current_yclients_catalog_rows_active():
         db.refresh(current)
         assert current.is_active is True
 
-        assert sync_services(FakeServicesAPI([]), db, '1', db_company_id=1) is True
+        # An empty list looks like a failure; hiding the whole catalog on it would empty the Services tab.
+        assert sync_services(FakeServicesAPI([]), db, '1', db_company_id=1) is False
         db.refresh(current)
-        assert current.is_active is False
-        assert archived.is_active is False
+        assert current.is_active is True
 
 
 def test_refresh_window_uses_the_branch_reporting_start(monkeypatch):
