@@ -289,7 +289,7 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
     serviceManagementLoading = isLoading;
     updateServiceManagementControls();
     els.serviceFilterLoad.textContent = isLoading ? t('common.loadingShort') : t('dash.refresh');
-    els.serviceManagementSave.textContent = isLoading ? t('common.saving') : t('dash.save');
+    els.serviceManagementSave.textContent = serviceManagementMutationPending ? t('common.saving') : t('dash.save');
   }
 
   function setServiceManagementMutationLoading(isLoading) {
@@ -297,9 +297,7 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
     setServiceManagementLoading(isLoading);
   }
 
-  function restoreServiceFilters() {
-    const params = serviceManagementLoadedParams;
-    if (!params) return;
+  function setServiceFilters(params) {
     els.serviceFilterBranch.value = params.company_id;
     els.serviceFilterCategory.value = params.category;
     els.serviceFilterQuery.value = params.q;
@@ -308,10 +306,12 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
   }
 
   // Every way of asking for another list (a filter, «Обновить», Enter in the search, «Показать») ends up here:
-  // unsaved edits are asked about first, and on «stay» the controls go back to what the rows were loaded for.
+  // unsaved edits are asked about first, and after «stay» or a failed load the controls go back to what the rows were
+  // loaded for: an edit goes to these rows. While a load is still out the controls belong to it.
   async function reloadServiceManagement() {
-    const loaded = await protectedChangesGuard.run(() => loadServiceManagement());
-    if (!loaded) restoreServiceFilters();
+    let loaded = false;
+    await protectedChangesGuard.run(async () => { loaded = await loadServiceManagement(); });
+    if (!loaded && !serviceManagementLoading && serviceManagementLoadedParams) setServiceFilters(serviceManagementLoadedParams);
   }
 
   function updateServiceManagementControls() {
@@ -341,32 +341,36 @@ export function createServicesEditors({ els, host, filterDropdowns: serviceFilte
     updateFloatingEditorSave();
   }
 
+  /** Resolves true only when the rows on screen are now those the filters ask for. */
   async function loadServiceManagement() {
     if (!serviceManagementLoadAllowed({
       loading: serviceManagementLoading,
       dirty: serviceManagementDirty,
       groupsDirty: kpiGroupsDirty || kpiGroupsBusy,
-    })) return;
+    })) return false;
     const request = beginViewRequest('serviceManagement');
     clearError();
     setServiceManagementLoading(true);
     void loadKpiGroups();
     const params = serviceManagementParams();
+    const retry = () => {
+      setServiceFilters(params);
+      return reloadServiceManagement();
+    };
     try {
-      const payload = await fetchJson('/dashboard/services', params, {
-        retry: () => loadServiceManagement(),
-        signal: request.signal,
-      });
-      if (!request.isCurrent()) return;
+      const payload = await fetchJson('/dashboard/services', params, { retry, signal: request.signal });
+      if (!request.isCurrent()) return false;
       renderServiceManagement(payload.data);
       serviceManagementLoadedParams = params;
       restoreServiceManagementDraft();
       markViewLoaded('serviceManagement');
       clearError();
       void loadSyncStatus();
+      return true;
     } catch (error) {
-      if (isSupersededRequest(error) || !request.isCurrent()) return;
-      showError(error.message, { retry: () => loadServiceManagement() });
+      if (isSupersededRequest(error) || !request.isCurrent()) return false;
+      showError(error.message, { retry });
+      return false;
     } finally {
       settleServiceManagementLoad(request, setServiceManagementLoading);
     }

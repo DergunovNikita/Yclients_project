@@ -276,7 +276,7 @@ export function createPlanSettingsEditor({ els, host }) {
     els.planSettingsSave.disabled = isLoading || !planSettingsData;
     els.planSettingsReset.disabled = isLoading || !planSettingsDirty || !planSettingsSavedData;
     els.planSettingsLoad.textContent = isLoading ? t('common.loadingShort') : t('dash.load');
-    els.planSettingsSave.textContent = isLoading ? t('common.saving') : t('dash.save');
+    els.planSettingsSave.textContent = planSettingsSaving ? t('common.saving') : t('dash.save');
     updateFloatingEditorSave();
   }
 

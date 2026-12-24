@@ -158,6 +158,26 @@ test('the form is locked while a save is out and unlocked again after a failed s
   assert.equal(env.calls('showError')[0][2].retry, true, 'an ordinary failure offers the retry');
 });
 
+test('Save is named as saving while a save is out, not while a month loads', async () => {
+  const page = setup();
+  const idle = page.els.planSettingsSave.textContent;
+  env.script(GET, env.hold);
+  const loading = page.editor.load({ month: '2026-12' });
+  await tick();
+  assert.equal(page.els.planSettingsSave.textContent, idle);
+  env.release(GET, ok(monthData('2026-12')));
+  await loading;
+
+  page.type(page.branchCell('cosmo_pct'), '60');
+  env.script(POST, env.hold);
+  const saving = page.editor.save();
+  await tick();
+  assert.notEqual(page.els.planSettingsSave.textContent, idle);
+  env.release(POST, fail('boom', 500));
+  await saving;
+  assert.equal(page.els.planSettingsSave.textContent, idle);
+});
+
 test('a draft typed before a reload comes back dirty over the same server state, and is dropped over changed state',
   async () => {
     const first = setup();

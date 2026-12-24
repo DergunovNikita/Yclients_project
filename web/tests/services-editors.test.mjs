@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 
 const { SERVICES_IDS, createEnv, elementsById, fail, ok, tick, typeInto } = await import('./helpers/dom-env.mjs');
+const { until } = await import('./helpers/page-env.mjs');
 const { createServicesEditors } = await import('../src/servicesEditors.js');
 const { enhanceSelect } = await import('../src/customSelect.js');
 
@@ -385,6 +386,66 @@ test('changing a filter with unsaved edits asks the guard, staying puts the filt
     assert.equal(page.editor.dirty, false, 'leaving discards the edits');
     assert.equal(env.calls('fetchJson').filter((call) => call[1] === SERVICES).at(-1)[2].q, 'cut');
   });
+
+test('a failed load puts the filters back on what the rows were loaded for, and Retry asks for the choice again', async () => {
+  let retry = null;
+  const page = setup({
+    branches: [{ id: 7, title: 'Alpha' }, { id: 8, title: 'Beta' }],
+    hostOverrides: {
+      showError: (message, options) => { retry = options?.retry; },
+      fillBranchSelect: (select, branches) => {
+        select.innerHTML = `<option value=""></option>${branches.map(({ id }) => `<option value="${id}"></option>`).join('')}`;
+      },
+    },
+  });
+  page.servicesEditors.renderBranchOptions();
+  page.els.serviceFilterBranch.value = '7';
+  await page.load();
+
+  env.script(GET_SERVICES, fail('Server error', 500));
+  env.script(GET_GROUPS, groupsResponse());
+  page.els.serviceFilterBranch.value = '8';
+  page.fire(page.els.serviceFilterBranch, 'change');
+  await until(() => retry, 'the error with a retry');
+  await tick();
+  assert.equal(page.els.serviceFilterBranch.value, '7', 'the rows on screen are still those of the first branch');
+
+  env.script(GET_SERVICES, env.hold);
+  env.script(GET_GROUPS, groupsResponse());
+  retry();
+  await tick();
+  assert.equal(page.els.serviceFilterBranch.value, '8');
+  retry();
+  await tick();
+  assert.equal(page.els.serviceFilterBranch.value, '8', 'a second press while the list loads changes nothing');
+  env.release(GET_SERVICES, servicesResponse());
+  await tick();
+  await tick();
+  const reads = env.calls('fetchJson').filter((call) => call[1] === SERVICES).map((call) => call[2].company_id);
+  assert.deepEqual(reads, ['7', '8', '8']);
+  assert.equal(page.els.serviceFilterBranch.value, '8');
+});
+
+test('Save is named as saving while a save is out, not while the list loads', async () => {
+  const page = setup();
+  const idle = page.els.serviceManagementSave.textContent;
+  env.script(GET_SERVICES, env.hold);
+  env.script(GET_GROUPS, groupsResponse());
+  const loading = page.servicesEditors.load();
+  await tick();
+  assert.equal(page.els.serviceManagementSave.textContent, idle);
+  env.release(GET_SERVICES, servicesResponse());
+  await loading;
+
+  page.pick(101, '2');
+  env.script(PATCH_SERVICES, env.hold);
+  const saving = page.editor.save();
+  await tick();
+  assert.notEqual(page.els.serviceManagementSave.textContent, idle);
+  env.release(PATCH_SERVICES, fail('Server error', 500));
+  await saving;
+  assert.equal(page.els.serviceManagementSave.textContent, idle);
+});
 
 test('the loading flag and the controls are released after a failed catalog load', async () => {
   const page = setup();
