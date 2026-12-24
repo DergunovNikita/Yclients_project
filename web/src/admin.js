@@ -49,6 +49,7 @@ import { branchesForAssignment } from './reportingWindow.js';
 import { mountSortHeaders } from './tableSort.js';
 import { formatBranchDateTime, parseServerInstant } from './timestamps.js';
 import { askUnsavedLeave, createUnsavedChangesGuard } from './unsavedChanges.js';
+import { createYclientsCredentialsEditor } from './yclientsCredentialsEditor.js';
 
 initAppPage();
 
@@ -179,8 +180,6 @@ let initialPasswords = [];
 const NO_EMAIL_REFUSAL = 'Real email is required';
 // Users whose invite is being sent: a search or a sort redraws the rows, and the new button must stay busy.
 const pendingInvites = new Set();
-let yclientsCredentials = [];
-let editingYclientsCredentialId = null;
 let currentCredentialsItems = [];
 let portalAccounts = [];
 let portalAccountsLoaded = false;
@@ -426,9 +425,8 @@ function applyAdminMeta() {
   openCreateUserBtn.hidden = !canManage;
   // Bulk creation sends an invite to each address; with mail that never leaves it would only create accounts nobody can open.
   provisionAccountsBtn.hidden = !canManage || !invitesDeliverable();
-  yclientsCredentialsSection.hidden = !canManageYclientsCredentials();
   metricVisibilitySection.hidden = !canManageMetricVisibility();
-  renderBranchOptions(yclientsCredentialBranchSelect, yclientsCredentialBranchDropdown);
+  yclientsCredentialsEditor.refresh();
   if (users.length) {
     renderUsers();
   }
@@ -453,13 +451,13 @@ function loadTenantScopedLists() {
   return Promise.all([
     loadUsers(),
     loadInitialPasswords(),
-    loadYclientsCredentials(),
+    yclientsCredentialsEditor.load(),
     accessMatrixEditor.load(),
   ]);
 }
 
 async function reloadTenantScopedAdminData() {
-  resetYclientsCredentialForm();
+  yclientsCredentialsEditor.discard();
   await loadBranches();
   await loadTenantScopedLists();
 }
@@ -1107,59 +1105,6 @@ async function resendInvite(userId, button) {
   }
 }
 
-function hideYclientsCredentialsError() {
-  if (yclientsCredentialsError) {
-    yclientsCredentialsError.hidden = true;
-  }
-}
-
-function showYclientsCredentialsError(source) {
-  renderAlert(yclientsCredentialsError, source);
-}
-
-function renderYclientsCredentialsTable() {
-  if (!canManageYclientsCredentials()) {
-    yclientsCredentialsSection.hidden = true;
-    return;
-  }
-  yclientsCredentialsSection.hidden = false;
-  yclientsCredentialsBody.innerHTML = yclientsCredentials.length
-    ? yclientsCredentials
-        .map((credential) => {
-          const secretStatus = [
-            credential.has_partner_token ? 'token' : null,
-            credential.has_login ? 'login' : null,
-            credential.has_password ? 'password' : null,
-          ].filter(Boolean).join(', ');
-          return `
-      <tr>
-        <td>${credential.id}</td>
-        <td>${escapeHtml(credential.title)}</td>
-        <td><span class="status-dot ${credential.is_active ? 'ok' : ''}">${credential.is_active ? t('admin.activeStatus') : t('admin.disabledStatus')}</span></td>
-        <td>${escapeHtml(branchTitles(credential.company_ids))}</td>
-        <td>${escapeHtml(secretStatus || '—')}</td>
-        <td class="admin-table__cell-actions">
-          <button type="button" class="btn btn--ghost btn--sm" data-edit-yclients-credential="${credential.id}">${t('admin.edit')}</button>
-          <button type="button" class="btn btn--ghost btn--sm" data-test-yclients-credential="${credential.id}">${t('admin.test')}</button>
-          <button type="button" class="btn btn--ghost btn--sm" data-delete-yclients-credential="${credential.id}">${t('admin.delete')}</button>
-        </td>
-      </tr>`;
-        })
-        .join('')
-    : `<tr><td colspan="6" class="admin-table__empty">${t('admin.noCredentials')}</td></tr>`;
-}
-
-async function loadYclientsCredentials() {
-  if (!canManageYclientsCredentials()) return;
-  await withLoader('yclients-credentials', async () => {
-    const isCurrentTenant = tenantGuard();
-    const payload = await authFetch('/auth/admin/yclients-credentials');
-    if (!isCurrentTenant()) return;
-    yclientsCredentials = payload.data || [];
-    renderYclientsCredentialsTable();
-  });
-}
-
 const accessMatrixEditor = createAccessMatrixEditor({
   els: {
     metricVisibilitySection,
@@ -1185,45 +1130,39 @@ const accessMatrixEditor = createAccessMatrixEditor({
 
 accessMatrixEditor.bind();
 
-const yclientsCredentialFields = [
-  yclientsCredentialTitle,
-  yclientsCredentialPartnerToken,
-  yclientsCredentialLogin,
-  yclientsCredentialPassword,
-  yclientsCredentialBranchSelect,
-  yclientsCredentialActive,
-];
-let yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
+const yclientsCredentialsEditor = createYclientsCredentialsEditor({
+  els: {
+    section: yclientsCredentialsSection,
+    body: yclientsCredentialsBody,
+    error: yclientsCredentialsError,
+    form: yclientsCredentialsForm,
+    title: yclientsCredentialTitle,
+    partnerToken: yclientsCredentialPartnerToken,
+    login: yclientsCredentialLogin,
+    password: yclientsCredentialPassword,
+    branchSelect: yclientsCredentialBranchSelect,
+    branchDropdown: yclientsCredentialBranchDropdown,
+    active: yclientsCredentialActive,
+    testDraftBtn: testYclientsCredentialDraftBtn,
+    cancelEditBtn: cancelYclientsCredentialEditBtn,
+    saveBtn: saveYclientsCredentialBtn,
+  },
+  host: {
+    authFetch,
+    withLoader,
+    tenantGuard,
+    reread,
+    canManage: canManageYclientsCredentials,
+    branchTitles,
+    renderBranchOptions,
+    selectedPortalAccountId,
+    isPlatformAdmin,
+    showSuccess,
+    confirmLeave,
+  },
+});
 
-// Typed but not saved: the form differs from how it was filled when it was reset or opened for a credential.
-const isYclientsCredentialDirty = () => fieldsSnapshot(yclientsCredentialFields) !== yclientsCredentialBaseline;
-
-function resetYclientsCredentialForm() {
-  editingYclientsCredentialId = null;
-  yclientsCredentialsForm.reset();
-  yclientsCredentialActive.checked = true;
-  renderBranchOptions(yclientsCredentialBranchSelect, yclientsCredentialBranchDropdown);
-  cancelYclientsCredentialEditBtn.hidden = true;
-  saveYclientsCredentialBtn.textContent = t('admin.save');
-  yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
-}
-
-function editYclientsCredential(credentialId) {
-  const credential = yclientsCredentials.find((item) => item.id === credentialId);
-  if (!credential) return;
-  editingYclientsCredentialId = credentialId;
-  hideYclientsCredentialsError();
-  yclientsCredentialTitle.value = credential.title || '';
-  yclientsCredentialPartnerToken.value = '';
-  yclientsCredentialLogin.value = '';
-  yclientsCredentialPassword.value = '';
-  yclientsCredentialActive.checked = Boolean(credential.is_active);
-  renderBranchOptions(yclientsCredentialBranchSelect, yclientsCredentialBranchDropdown, credential.company_ids || []);
-  cancelYclientsCredentialEditBtn.hidden = false;
-  saveYclientsCredentialBtn.textContent = t('admin.update');
-  yclientsCredentialBaseline = fieldsSnapshot(yclientsCredentialFields);
-  yclientsCredentialTitle.focus();
-}
+yclientsCredentialsEditor.bind();
 
 async function loadUsers() {
   await withLoader('users', async () => {
@@ -1456,110 +1395,6 @@ editForm.addEventListener('submit', async (event) => {
   }
 });
 
-async function testDraftYclientsCredential() {
-  hideYclientsCredentialsError();
-  try {
-    await withBusyButton(testYclientsCredentialDraftBtn, async () => {
-      await authFetch('/auth/admin/yclients-credentials/test', {
-        method: 'POST',
-        body: JSON.stringify({
-          partner_token: yclientsCredentialPartnerToken.value.trim(),
-          login: yclientsCredentialLogin.value.trim(),
-          password: yclientsCredentialPassword.value,
-        }),
-      });
-      showSuccess(t('admin.credentialsValid'));
-    });
-  } catch (error) {
-    showYclientsCredentialsError(error);
-  }
-}
-
-async function saveYclientsCredential(event) {
-  event.preventDefault();
-  hideYclientsCredentialsError();
-  try {
-    await withBusyButton(saveYclientsCredentialBtn, async () => {
-      const company_ids = Array.from(yclientsCredentialBranchSelect.selectedOptions)
-        .map((option) => Number(option.value));
-      const body = {
-        title: yclientsCredentialTitle.value.trim(),
-        is_active: yclientsCredentialActive.checked,
-        company_ids,
-      };
-      if (isPlatformAdmin()) {
-        const portalAccountId = selectedPortalAccountId();
-        if (!portalAccountId) {
-          throw new Error(t('admin.selectTenantForCredentials'));
-        }
-        body.portal_account_id = Number(portalAccountId);
-      }
-      if (yclientsCredentialPartnerToken.value.trim()) {
-        body.partner_token = yclientsCredentialPartnerToken.value.trim();
-      }
-      if (yclientsCredentialLogin.value.trim()) {
-        body.login = yclientsCredentialLogin.value.trim();
-      }
-      if (yclientsCredentialPassword.value) {
-        body.password = yclientsCredentialPassword.value;
-      }
-      if (!editingYclientsCredentialId && (!body.partner_token || !body.login || !body.password)) {
-        throw new Error(t('admin.newCredentialsRequired'));
-      }
-      const editedCredentialId = editingYclientsCredentialId;
-      const url = editedCredentialId
-        ? `/auth/admin/yclients-credentials/${editedCredentialId}`
-        : '/auth/admin/yclients-credentials';
-      await authFetch(url, {
-        method: editedCredentialId ? 'PATCH' : 'POST',
-        body: JSON.stringify(body),
-      });
-      resetYclientsCredentialForm();
-      showSuccess(editedCredentialId ? t('admin.credentialsUpdated') : t('admin.credentialsSaved'));
-      await reread(loadYclientsCredentials);
-    });
-  } catch (error) {
-    showYclientsCredentialsError(error);
-  }
-}
-
-yclientsCredentialsBody.addEventListener('click', async (event) => {
-  const editBtn = event.target.closest('[data-edit-yclients-credential]');
-  const testBtn = event.target.closest('[data-test-yclients-credential]');
-  const deleteBtn = event.target.closest('[data-delete-yclients-credential]');
-  if (editBtn) {
-    credentialFormGuard.run(() => editYclientsCredential(Number(editBtn.dataset.editYclientsCredential)));
-    return;
-  }
-  if (testBtn) {
-    hideYclientsCredentialsError();
-    try {
-      await withBusyButton(testBtn, async () => {
-        await authFetch(`/auth/admin/yclients-credentials/${testBtn.dataset.testYclientsCredential}/test`, {
-          method: 'POST',
-        });
-        showSuccess(t('admin.credentialsValid'));
-      });
-    } catch (error) {
-      showYclientsCredentialsError(error);
-    }
-  }
-  if (deleteBtn && confirm(t('settings.credDeleteConfirm'))) {
-    hideYclientsCredentialsError();
-    try {
-      await withBusyButton(deleteBtn, async () => {
-        await authFetch(`/auth/admin/yclients-credentials/${deleteBtn.dataset.deleteYclientsCredential}`, {
-          method: 'DELETE',
-        });
-        showSuccess(t('admin.credentialsDeleted'));
-        await reread(loadYclientsCredentials);
-      });
-    } catch (error) {
-      showYclientsCredentialsError(error);
-    }
-  }
-});
-
 createForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   hideFieldError(createErrorEl);
@@ -1601,9 +1436,6 @@ initialPasswordsBody.addEventListener('click', (event) => {
   resendInvite(Number(button.dataset.resendInvite), button);
 });
 usersSearch.addEventListener('input', renderUsers);
-yclientsCredentialsForm.addEventListener('submit', saveYclientsCredential);
-testYclientsCredentialDraftBtn.addEventListener('click', testDraftYclientsCredential);
-cancelYclientsCredentialEditBtn.addEventListener('click', resetYclientsCredentialForm);
 document.getElementById('open-create-user').addEventListener('click', openCreateModal);
 document.getElementById('open-create-network').addEventListener('click', openCreateNetworkModal);
 createNetworkForm.addEventListener('submit', createNetwork);
@@ -1651,23 +1483,16 @@ document.addEventListener('keydown', (event) => {
 
 // What the page holds that is not on the server yet: the metric table and the credentials form. Leaving (back, another
 // tenant) asks first; the session layer and the tab-close prompt see the same state.
-const hasUnsavedEdits = () => accessMatrixEditor.dirty || accessMatrixEditor.saving || isYclientsCredentialDirty();
+const hasUnsavedEdits = () => accessMatrixEditor.dirty || accessMatrixEditor.saving || yclientsCredentialsEditor.dirty;
 
 const leaveGuard = createUnsavedChangesGuard({
-  isDirty: () => accessMatrixEditor.dirty || isYclientsCredentialDirty(),
+  isDirty: () => accessMatrixEditor.dirty || yclientsCredentialsEditor.dirty,
   isBlocked: () => accessMatrixEditor.saving,
   confirmLeave,
   onDiscard: () => {
     accessMatrixEditor.discard();
-    resetYclientsCredentialForm();
+    yclientsCredentialsEditor.discard();
   },
-});
-
-// Opening another credential overwrites the form, so only the form's own typing is at stake.
-const credentialFormGuard = createUnsavedChangesGuard({
-  isDirty: isYclientsCredentialDirty,
-  confirmLeave,
-  onDiscard: () => {},
 });
 
 guardUnsavedPage(hasUnsavedEdits);
@@ -1732,12 +1557,11 @@ function leaveTenant(portalAccountId) {
   accessMatrixEditor.reset();
   users = [];
   initialPasswords = [];
-  yclientsCredentials = [];
   branches = [];
+  yclientsCredentialsEditor.reset();
   // Blank bodies, not the empty-state rows: «no users» would claim something the new tenant has not answered yet.
   tableBody.innerHTML = '';
   initialPasswordsBody.innerHTML = '';
-  yclientsCredentialsBody.innerHTML = '';
   loadedLists.clear();
   loadEpoch += 1;
 }

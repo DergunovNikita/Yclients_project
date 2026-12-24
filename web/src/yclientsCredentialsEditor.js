@@ -1,0 +1,271 @@
+// The YClients keys of the Team page: the list, the form that creates or edits a key, the connection check and the
+// deletion. admin.js owns the page; this module owns the editor and reaches the page only through `host`. The owner's
+// «Sources» tab in the settings is a second surface on purpose and shares no code with this one.
+import { fieldsSnapshot } from './adminPage.js';
+import { renderAlert } from './errorDetails.js';
+import { withBusyButton } from './formHelpers.js';
+import { escapeHtml } from './html.js';
+import { t } from './i18n.js';
+import { createUnsavedChangesGuard } from './unsavedChanges.js';
+
+const KEYS_PATH = '/auth/admin/yclients-credentials';
+
+/**
+ * @param els   the elements of the section: section, body, error, form, title, partnerToken, login, password,
+ *              branchSelect, branchDropdown (the enhanced select), active, testDraftBtn, cancelEditBtn, saveBtn
+ * @param host  the page services: authFetch, withLoader, tenantGuard, reread, canManage, branchTitles,
+ *              renderBranchOptions, selectedPortalAccountId, isPlatformAdmin, showSuccess, confirmLeave
+ */
+export function createYclientsCredentialsEditor({ els, host }) {
+  const {
+    section,
+    body,
+    error,
+    form,
+    title,
+    partnerToken,
+    login,
+    password,
+    branchSelect,
+    branchDropdown,
+    active,
+    testDraftBtn,
+    cancelEditBtn,
+    saveBtn,
+  } = els;
+  const {
+    authFetch,
+    withLoader,
+    tenantGuard,
+    reread,
+    canManage,
+    branchTitles,
+    renderBranchOptions,
+    selectedPortalAccountId,
+    isPlatformAdmin,
+    showSuccess,
+    confirmLeave,
+  } = host;
+
+  let credentials = [];
+  let editingId = null;
+
+  function hideError() {
+    error.hidden = true;
+  }
+
+  function showError(source) {
+    renderAlert(error, source);
+  }
+
+  function render() {
+    if (!canManage()) {
+      section.hidden = true;
+      return;
+    }
+    section.hidden = false;
+    body.innerHTML = credentials.length
+      ? credentials
+          .map((credential) => {
+            const secretStatus = [
+              credential.has_partner_token ? 'token' : null,
+              credential.has_login ? 'login' : null,
+              credential.has_password ? 'password' : null,
+            ].filter(Boolean).join(', ');
+            return `
+      <tr>
+        <td>${credential.id}</td>
+        <td>${escapeHtml(credential.title)}</td>
+        <td><span class="status-dot ${credential.is_active ? 'ok' : ''}">${credential.is_active ? t('admin.activeStatus') : t('admin.disabledStatus')}</span></td>
+        <td>${escapeHtml(branchTitles(credential.company_ids))}</td>
+        <td>${escapeHtml(secretStatus || '—')}</td>
+        <td class="admin-table__cell-actions">
+          <button type="button" class="btn btn--ghost btn--sm" data-edit-yclients-credential="${credential.id}">${t('admin.edit')}</button>
+          <button type="button" class="btn btn--ghost btn--sm" data-test-yclients-credential="${credential.id}">${t('admin.test')}</button>
+          <button type="button" class="btn btn--ghost btn--sm" data-delete-yclients-credential="${credential.id}">${t('admin.delete')}</button>
+        </td>
+      </tr>`;
+          })
+          .join('')
+      : `<tr><td colspan="6" class="admin-table__empty">${t('admin.noCredentials')}</td></tr>`;
+  }
+
+  async function load() {
+    if (!canManage()) return;
+    await withLoader('yclients-credentials', async () => {
+      const isCurrentTenant = tenantGuard();
+      const payload = await authFetch(KEYS_PATH);
+      if (!isCurrentTenant()) return;
+      credentials = payload.data || [];
+      render();
+    });
+  }
+
+  const fields = [title, partnerToken, login, password, branchSelect, active];
+  let baseline = fieldsSnapshot(fields);
+
+  // Typed but not saved: the form differs from how it was filled when it was emptied or opened for a key.
+  const isDirty = () => fieldsSnapshot(fields) !== baseline;
+
+  // Back to the empty form of a new key. The snapshot is taken after the branch options are drawn: taken before, an
+  // untouched form would read as changed and leaving the page would ask about nothing.
+  function discard() {
+    editingId = null;
+    form.reset();
+    active.checked = true;
+    renderBranchOptions(branchSelect, branchDropdown);
+    cancelEditBtn.hidden = true;
+    saveBtn.textContent = t('admin.save');
+    baseline = fieldsSnapshot(fields);
+  }
+
+  // The secrets are never shown: the three fields open empty, and an empty one is not sent (see `save`).
+  function edit(credentialId) {
+    const credential = credentials.find((item) => item.id === credentialId);
+    if (!credential) return;
+    editingId = credentialId;
+    hideError();
+    title.value = credential.title || '';
+    partnerToken.value = '';
+    login.value = '';
+    password.value = '';
+    active.checked = Boolean(credential.is_active);
+    renderBranchOptions(branchSelect, branchDropdown, credential.company_ids || []);
+    cancelEditBtn.hidden = false;
+    saveBtn.textContent = t('admin.update');
+    baseline = fieldsSnapshot(fields);
+    title.focus();
+  }
+
+  async function testDraft() {
+    hideError();
+    try {
+      await withBusyButton(testDraftBtn, async () => {
+        await authFetch(`${KEYS_PATH}/test`, {
+          method: 'POST',
+          body: JSON.stringify({
+            partner_token: partnerToken.value.trim(),
+            login: login.value.trim(),
+            password: password.value,
+          }),
+        });
+        showSuccess(t('admin.credentialsValid'));
+      });
+    } catch (failure) {
+      showError(failure);
+    }
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    hideError();
+    try {
+      await withBusyButton(saveBtn, async () => {
+        const company_ids = Array.from(branchSelect.selectedOptions).map((option) => Number(option.value));
+        const payload = {
+          title: title.value.trim(),
+          is_active: active.checked,
+          company_ids,
+        };
+        if (isPlatformAdmin()) {
+          const portalAccountId = selectedPortalAccountId();
+          if (!portalAccountId) {
+            throw new Error(t('admin.selectTenantForCredentials'));
+          }
+          payload.portal_account_id = Number(portalAccountId);
+        }
+        // A secret left empty is left out: sent as an empty string it would wipe the stored one. The password is not
+        // trimmed, a space can be part of it.
+        if (partnerToken.value.trim()) {
+          payload.partner_token = partnerToken.value.trim();
+        }
+        if (login.value.trim()) {
+          payload.login = login.value.trim();
+        }
+        if (password.value) {
+          payload.password = password.value;
+        }
+        if (!editingId && (!payload.partner_token || !payload.login || !payload.password)) {
+          throw new Error(t('admin.newCredentialsRequired'));
+        }
+        const editedId = editingId;
+        await authFetch(editedId ? `${KEYS_PATH}/${editedId}` : KEYS_PATH, {
+          method: editedId ? 'PATCH' : 'POST',
+          body: JSON.stringify(payload),
+        });
+        discard();
+        showSuccess(editedId ? t('admin.credentialsUpdated') : t('admin.credentialsSaved'));
+        await reread(load);
+      });
+    } catch (failure) {
+      showError(failure);
+    }
+  }
+
+  // Opening another key overwrites the form, so only the form's own typing is at stake.
+  const formGuard = createUnsavedChangesGuard({ isDirty, confirmLeave, onDiscard: () => {} });
+
+  async function onRowClick(event) {
+    const editBtn = event.target.closest('[data-edit-yclients-credential]');
+    const testBtn = event.target.closest('[data-test-yclients-credential]');
+    const deleteBtn = event.target.closest('[data-delete-yclients-credential]');
+    if (editBtn) {
+      formGuard.run(() => edit(Number(editBtn.dataset.editYclientsCredential)));
+      return;
+    }
+    if (testBtn) {
+      hideError();
+      try {
+        await withBusyButton(testBtn, async () => {
+          await authFetch(`${KEYS_PATH}/${testBtn.dataset.testYclientsCredential}/test`, { method: 'POST' });
+          showSuccess(t('admin.credentialsValid'));
+        });
+      } catch (failure) {
+        showError(failure);
+      }
+    }
+    if (deleteBtn && confirm(t('settings.credDeleteConfirm'))) {
+      hideError();
+      try {
+        await withBusyButton(deleteBtn, async () => {
+          await authFetch(`${KEYS_PATH}/${deleteBtn.dataset.deleteYclientsCredential}`, { method: 'DELETE' });
+          showSuccess(t('admin.credentialsDeleted'));
+          await reread(load);
+        });
+      } catch (failure) {
+        showError(failure);
+      }
+    }
+  }
+
+  // The page learned who is signed in or which branches the tenant has: the section is for whoever may manage the
+  // keys, and the form offers the tenant's branches.
+  function refresh() {
+    section.hidden = !canManage();
+    renderBranchOptions(branchSelect, branchDropdown);
+  }
+
+  // The tenant changed: its keys must not stay clickable under the new one, nor a form typed (or a key opened) for it.
+  // A blank body, not the empty-state row: «no keys» would claim something the new tenant has not answered yet.
+  function reset() {
+    credentials = [];
+    body.innerHTML = '';
+    discard();
+  }
+
+  function bind() {
+    body.addEventListener('click', onRowClick);
+    form.addEventListener('submit', save);
+    testDraftBtn.addEventListener('click', testDraft);
+    cancelEditBtn.addEventListener('click', discard);
+  }
+
+  return {
+    get dirty() { return isDirty(); },
+    load,
+    discard,
+    refresh,
+    reset,
+    bind,
+  };
+}

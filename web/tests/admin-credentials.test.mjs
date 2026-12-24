@@ -21,11 +21,13 @@ let heldKeys = null; // set by a test: the next read of the keys of the given te
 let deleteAnswer = null; // set by a test instead of an accepted deletion
 let confirmAnswer = true; // what the person answers to «delete?»
 let confirmAsked = 0;
+let accountsAnswer = null; // set by a test instead of the list of networks
+let createAnswer = null; // set by a test instead of a created network
 
 const routes = {
   'GET /auth/me': () => ({ data: ME }),
   'GET /auth/admin/meta': () => ({ data: ADMIN_META }),
-  'GET /auth/portal-accounts': () => ({ data: ACCOUNTS }),
+  'GET /auth/portal-accounts': () => accountsAnswer || { data: ACCOUNTS },
   'GET /dashboard/branches': () => ({ data: [{ id: 7, title: 'Alpha' }, { id: 8, title: 'Second' }] }),
   'GET /auth/admin/users': () => ({ data: [] }),
   'GET /auth/admin/initial-passwords': () => ({ data: [] }),
@@ -39,6 +41,9 @@ const routes = {
     return { data: keysOf[tenant] };
   },
   [`POST ${KEYS_PATH}`]: () => ({ data: {} }),
+  'POST /auth/admin/users': (query, request) => createAnswer
+    || { data: { id: 60, email: request.body.email, role: 'owner', portal_account_id: 3 } },
+  'POST /auth/admin/distribute-credentials': () => ({ data: { sent_count: 1, errors: [] } }),
   [`POST ${KEYS_PATH}/test`]: () => ({ data: {} }),
   [`PATCH ${KEYS_PATH}/5`]: () => ({ data: {} }),
   [`DELETE ${KEYS_PATH}/5`]: () => deleteAnswer,
@@ -82,6 +87,13 @@ async function switchTenant(tenant) {
   const select = byId('tenant-select');
   select.value = tenant;
   fire(select, 'change');
+}
+
+function createNetwork(name, email) {
+  click(byId('open-create-network'));
+  byId('create-network-name').value = name;
+  byId('create-network-email').value = email;
+  fire(byId('create-network-form'), 'submit');
 }
 
 before(async () => {
@@ -181,15 +193,16 @@ test('a refused deletion keeps the key on screen and says so', async () => {
   deleteAnswer = null;
 });
 
-test('opening a key over a started form asks first; staying keeps what was typed', async () => {
-  type({ title: 'Half typed', login: 'half' });
+test('opening a key over a started form asks first; staying keeps what was typed, leaving carries no typed secret over', async () => {
+  const started = { title: 'Half typed', token: 'half-partner', login: 'half', password: 'half-secret' };
+  type(started);
   assert.equal(tabCloseIsPrevented(), true);
 
   click(rowButton('edit', 5));
   await until(() => dialog().open, 'the unsaved-changes dialog');
   dialog().close('stay');
   await until(() => !dialog().open, 'the dialog to close');
-  assert.deepEqual(typed(), { ...EMPTY, title: 'Half typed', login: 'half' });
+  assert.deepEqual(typed(), started);
   assert.equal(editing(), false);
 
   click(rowButton('edit', 5));
@@ -221,6 +234,35 @@ test('after a tenant switch the form is empty and a late answer of the previous 
   await settle();
   assert.deepEqual(listed(), [5]);
   assert.equal(page.requestsTo(`GET ${KEYS_PATH}`).at(-1).headers['X-Portal-Account-Id'], '1');
+});
+
+test('typing the person agreed to drop is dropped, even when the leave then does not happen', async () => {
+  type({ title: 'Typed', token: 'typed-partner' });
+  createAnswer = { status: 409, body: { detail: 'Email already registered' } };
+  createNetwork('Delta', 'taken@example.test');
+  await until(() => dialog().open, 'the unsaved-changes dialog');
+  dialog().close('leave');
+  await until(() => !byId('create-network-error').hidden, 'the refused creation');
+
+  assert.deepEqual(typed(), EMPTY);
+  assert.deepEqual(listed(), [5], 'the network on screen is still the one it was');
+  createAnswer = null;
+  click(byId('close-create-network'));
+});
+
+test('a key left open is closed when a new network takes the page over, even if the page cannot reload', async () => {
+  // Saved under the new network's header, the open key would move to that network.
+  click(rowButton('edit', 5));
+  assert.equal(editing(), true);
+  accountsAnswer = { status: 500, body: { detail: 'Internal server error' } };
+
+  createNetwork('Gamma', 'gamma@example.test');
+  await until(() => count('POST /auth/admin/distribute-credentials') === 1, 'the new network and its invite');
+  await settle();
+
+  assert.equal(editing(), false);
+  assert.deepEqual(listed(), []);
+  accountsAnswer = null;
 });
 
 test('every request the page made was one the test knew', () => {
