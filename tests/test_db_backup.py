@@ -6,12 +6,15 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+import auth_service
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'deploy' / 'vm' / 'yclients-db-backup.sh'
@@ -272,6 +275,37 @@ def test_a_failing_alert_does_not_hide_the_exit_code_of_the_failure(host):
     result = host.run(FAKE_CURL_EXIT='22', FAKE_MAIL_EXIT='1')
 
     assert result.returncode == 22
+
+
+def _alert_code():
+    """The Python the script feeds to the api container; the fake `docker` above never executes it."""
+    [code] = re.findall(r"<<'PY'[^\n]*\n(.*?)^PY$", SCRIPT.read_text(), flags=re.DOTALL | re.MULTILINE)
+    return compile(code, 'alert', 'exec')
+
+
+def test_the_alert_mail_is_sent_by_the_applications_own_mail_code(monkeypatch):
+    """Catches a rename in `auth_service`: the alert would fail for good, noted only in a journal nobody reads."""
+    sent = []
+    monkeypatch.setattr(auth_service, 'email_is_deliverable', lambda: True)
+    monkeypatch.setattr(auth_service, 'send_auth_email', lambda *message: sent.append(message))
+    monkeypatch.setattr(sys, 'argv', ['-', 'owner@example.test', 'disk is full'])
+
+    exec(_alert_code(), {})
+
+    [(recipient, _subject, body)] = sent
+    assert recipient == 'owner@example.test'
+    assert 'disk is full' in body
+
+
+def test_the_alert_does_not_pretend_to_be_sent_when_mail_goes_nowhere(monkeypatch):
+    monkeypatch.setattr(auth_service, 'email_is_deliverable', lambda: False)
+    monkeypatch.setattr(auth_service, 'send_auth_email', lambda *message: pytest.fail('nothing would be delivered'))
+    monkeypatch.setattr(sys, 'argv', ['-', 'owner@example.test', 'disk is full'])
+
+    with pytest.raises(SystemExit) as stopped:
+        exec(_alert_code(), {})
+
+    assert stopped.value.code not in (0, None)
 
 
 def test_a_second_run_does_nothing_while_the_first_holds_the_lock(host):

@@ -520,6 +520,49 @@ def test_the_top_up_changes_no_row_of_a_real_tenant():
         assert real_rows() == before
 
 
+@pytest.mark.parametrize(('of_demo_tenant', 'source_type'), [(True, 'yclients'), (False, 'demo')], ids=[
+    'a synced branch of the demo tenant', 'a demo-marked branch of a real tenant',
+])
+def test_the_top_up_needs_both_the_tenant_and_the_branch_to_be_demo(of_demo_tenant, source_type):
+    """Catches a selection that lost one of its two conditions: the worker runs this delete in production daily.
+
+    The branch under test differs from a demo one by a single sign; the demo branch beside it proves the run trims.
+    """
+    old = datetime.combine(TODAY - timedelta(days=300), datetime.min.time())
+    old_models = (Appointment, FinancialTransaction, StaffSchedule)
+
+    def add_old_rows(company_id, row_id, row_source):
+        synced = {'id': row_id, 'external_id': row_id, 'source_type': row_source, 'company_id': company_id}
+        db.add_all([
+            Appointment(**synced, date=old.date()),
+            FinancialTransaction(**synced, date=old),
+            StaffSchedule(id=row_id, company_id=company_id, staff_id=1, date=old.date()),
+        ])
+
+    def old_row_counts(company_id):
+        return [
+            db.query(model).filter(model.company_id == company_id, model.id.in_([700, 701])).count()
+            for model in old_models
+        ]
+
+    with sqlite_session_with_system() as db:
+        demo_account, (demo_company_id,) = demo_dataset(db)
+        db.add(PortalAccount(id=50, label='Real', is_demo=False, created_at=utcnow()))
+        db.add(Company(
+            id=700, external_id=700, title='Not a demo branch', source_type=source_type, group_id=1,
+            portal_account_id=demo_account.id if of_demo_tenant else 50,
+        ))
+        add_old_rows(700, 700, source_type)
+        add_old_rows(demo_company_id, 701, 'demo')
+        db.commit()
+
+        demo_activity.top_up_demo(db, TODAY + timedelta(days=1), window_days=70, visits=(4, 6))
+
+        assert old_row_counts(700) == [1, 1, 1]
+        assert db.scalar(select(Company.title).where(Company.id == 700)) == 'Not a demo branch'
+        assert old_row_counts(demo_company_id) == [0, 0, 0]
+
+
 def test_the_top_up_refuses_a_demo_company_that_a_real_account_holds():
     """Catches the top-up rewriting a branch that someone linked to a real tenant."""
     with sqlite_session_with_system() as db:
