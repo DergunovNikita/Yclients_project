@@ -595,9 +595,7 @@ VISIT_METRICS = ('appointments', 'extra_service_count', 'unique_clients', 'visit
 OPZ_METRICS = ('opz_qty', 'opz_pct', *OPZ_SPLIT_METRICS)
 REVENUE_METRICS = ('revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'avg_check')
 # A month carries fewer metrics than a year, and the mask only touches the ones a row has.
-MONTH_METRICS = (
-    'revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'appointments', 'avg_check', *OPZ_METRICS,
-)
+MONTH_METRICS = (*REVENUE_METRICS, 'appointments', *OPZ_METRICS)
 
 
 def _mask_unknown_metrics(row: dict[str, Any], missing_sources: list[str], opz_missing: list[str]) -> None:

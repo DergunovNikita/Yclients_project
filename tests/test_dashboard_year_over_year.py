@@ -2067,8 +2067,9 @@ async def test_year_over_year_hides_the_same_metrics_in_a_year_and_in_its_months
     year, months = await _year_and_its_months(async_session, 2025)
 
     assert _hidden_by_the_gap(year, covered_year) == hidden_in_the_year
-    for month in months_in_the_gap:
-        known_before = {metric for metric in hidden_in_the_year if covered_months[month].get(metric) is not None}
+    for month in range(1, 13):
+        reached = hidden_in_the_year if month in months_in_the_gap else set()
+        known_before = {metric for metric in reached if covered_months[month].get(metric) is not None}
         assert _hidden_by_the_gap(months[month], covered_months[month]) == known_before, month
 
 
@@ -2108,6 +2109,8 @@ async def test_year_over_year_month_outside_the_history_has_no_figures_and_names
     for outside in ((2025, 1), (2025, 2), (2026, 9), (2026, 12)):
         row = months[outside]
         assert {key for key, value in row.items() if key not in not_figures and value is not None} == set(), outside
+        # The same columns as a month with figures: an empty month must not drop one of them.
+        assert set(row) == set(months[(2025, 3)]), outside
         assert (row['source_status'], row['missing_components']) == ('partial', []), outside
     first_month = months[(2025, 3)]
     assert (first_month['revenue'], first_month['appointments'], first_month['source_status']) == (1000.0, 1.0, 'ready')
