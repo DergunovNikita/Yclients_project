@@ -107,8 +107,7 @@ export function createYclientsCredentialsEditor({ els, host }) {
   // Typed but not saved: the form differs from how it was filled when it was emptied or opened for a key.
   const isDirty = () => fieldsSnapshot(fields) !== baseline;
 
-  // Back to the empty form of a new key. The snapshot is taken after the branch options are drawn: taken before, an
-  // untouched form would read as changed and leaving the page would ask about nothing.
+  // Back to the empty form of a new key. The snapshot is taken last, once every field holds its empty value.
   function discard() {
     editingId = null;
     form.reset();

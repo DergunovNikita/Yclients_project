@@ -23,6 +23,7 @@ let confirmAnswer = true; // what the person answers to «delete?»
 let confirmAsked = 0;
 let accountsAnswer = null; // set by a test instead of the list of networks
 let createAnswer = null; // set by a test instead of a created network
+let checkAnswer = null; // set by a test instead of a key that connects
 
 const routes = {
   'GET /auth/me': () => ({ data: ME }),
@@ -45,6 +46,7 @@ const routes = {
     || { data: { id: 60, email: request.body.email, role: 'owner', portal_account_id: 3 } },
   'POST /auth/admin/distribute-credentials': () => ({ data: { sent_count: 1, errors: [] } }),
   [`POST ${KEYS_PATH}/test`]: () => ({ data: {} }),
+  [`POST ${KEYS_PATH}/5/test`]: () => checkAnswer || { data: {} },
   [`PATCH ${KEYS_PATH}/5`]: () => ({ data: {} }),
   [`DELETE ${KEYS_PATH}/5`]: () => deleteAnswer,
   [`DELETE ${KEYS_PATH}/6`]: (query, request) => {
@@ -116,6 +118,11 @@ after(async () => {
   await page?.close();
 });
 
+test('the form of a new key offers the branches of the tenant, or the key could not be tied to one', () => {
+  const offered = [...byId('yclients-credential-branches').options].map((option) => option.value);
+  assert.deepEqual(offered, ['7', '8']);
+});
+
 test('an untouched form is not unsaved work: the tab closes and another key opens without a question', () => {
   assert.equal(tabCloseIsPrevented(), false);
   click(rowButton('edit', 5));
@@ -144,7 +151,8 @@ for (const missing of ['token', 'login', 'password']) {
   test(`a new key without its ${missing} is not sent and the form says why`, async () => {
     type({ title: 'Main', token: 'partner', login: 'user', password: 'secret', [missing]: missing === 'password' ? '' : '   ' });
     submit();
-    await until(() => !formError().hidden, 'the refusal next to the form');
+    // Busy from the submit until the form has answered: an error left by an earlier test would not do.
+    await until(() => !byId('save-yclients-credential').disabled && !formError().hidden, 'the refusal next to the form');
     assert.equal(count(`POST ${KEYS_PATH}`), 0);
     assert.equal(field('title').value, 'Main', 'what was typed stays for a second try');
   });
@@ -169,6 +177,20 @@ test('the password goes out as typed, the token and the login without the spaces
   assert.deepEqual(typed(), EMPTY);
 });
 
+test('a stored key is checked by its id and nothing is deleted on the way; a key that does not connect says so', async () => {
+  click(rowButton('test', 5));
+  // The button is busy until the answer is handled; a click on it before that would be swallowed.
+  await until(() => count(`POST ${KEYS_PATH}/5/test`) === 1 && !rowButton('test', 5).disabled, 'the check to be answered');
+  assert.equal(page.requestsTo(`POST ${KEYS_PATH}/5/test`)[0].body, null);
+  assert.equal(formError().hidden, true);
+
+  checkAnswer = { status: 400, body: { detail: 'YClients refused the keys' } };
+  click(rowButton('test', 5));
+  await until(() => !formError().hidden, 'the refusal next to the form');
+  assert.equal(confirmAsked, 0, 'a check never asks to delete');
+  checkAnswer = null;
+});
+
 test('a deletion the person did not confirm sends nothing', async () => {
   confirmAnswer = false;
   click(rowButton('delete', 6));
@@ -188,7 +210,7 @@ test('a deleted key leaves the list: the list is re-read from the server', async
 test('a refused deletion keeps the key on screen and says so', async () => {
   deleteAnswer = { status: 409, body: { detail: 'Credential is in use' } };
   click(rowButton('delete', 5));
-  await until(() => !formError().hidden, 'the refusal');
+  await until(() => count(`DELETE ${KEYS_PATH}/5`) === 1 && !rowButton('delete', 5).disabled && !formError().hidden, 'the refusal');
   assert.deepEqual(listed(), [5]);
   deleteAnswer = null;
 });

@@ -21,6 +21,7 @@ const links = {
 const linksPath = (userId) => `/auth/admin/users/${userId}/staff-links`;
 let refusal = null; // set by a test: the next link is refused, and by then somebody else holds row 71
 let heldLink = null; // set by a test: the next link waits for `release`
+let heldOffer = null; // set by a test: the next read of the rows offered to account 20 waits for `release`
 
 const move = (userId, staffId, from, to) => {
   const state = links[userId];
@@ -40,7 +41,11 @@ const routes = {
   'GET /dashboard/metric-visibility': () => ({
     data: { money_metrics: [], roles: {}, capability_sections: [], capabilities: [], role_capabilities: {} },
   }),
-  [`GET ${linksPath(20)}`]: () => ({ data: { branches: [{ company_id: 7, ...links[20] }] } }),
+  [`GET ${linksPath(20)}`]: async () => {
+    const hold = heldOffer;
+    if (hold) await new Promise((resolve) => { hold.release = resolve; });
+    return { data: { branches: [{ company_id: 7, ...links[20] }] } };
+  },
   [`GET ${linksPath(21)}`]: () => ({ data: { branches: [{ company_id: 7, ...links[21] }] } }),
   [`POST ${linksPath(20)}`]: async (query, request) => {
     const hold = heldLink;
@@ -145,6 +150,20 @@ test('an answer that arrives after the window was closed is not drawn in the win
   assert.deepEqual(told(), { success: false, error: false });
   assert.deepEqual(offered(), ['80']);
   assert.equal(count(`POST ${linksPath(20)}`), 3);
+});
+
+test('rows offered to one account that arrive late are not drawn in the window opened for another', async () => {
+  click(byId('close-link-staff'));
+  heldOffer = {};
+  click(doc.querySelector('#users-body [data-link-user="20"]'));
+  await until(() => Boolean(heldOffer.release), 'the rows of account 20 to be asked for');
+  click(byId('close-link-staff'));
+  await openFor(21, 80);
+
+  heldOffer.release();
+  heldOffer = null;
+  await settle();
+  assert.deepEqual(offered(), ['80']);
 });
 
 test('every request the page made was one the test knew', () => {
