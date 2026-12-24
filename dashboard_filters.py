@@ -259,14 +259,7 @@ def financial_appointment_branches_union(build_select):
     rows afterwards, not for callers that need a single joined row per input row (e.g.
     an ORDER BY ... LIMIT 1 pick), and not for OUTER joins (splitting those would
     duplicate the NULL-extended row for every branch that fails to match).
-
-    Three eligible sites are deliberately still on the plain OR join:
-    reports_year_over_year.py's _year_over_year_activity_bounds, reports_operations.py's _staff_rows
-    and reports_clients.py's _clients_rows.
-    They qualify by the rule above, but they sit in report builders outside the set whose
-    latency was actually measured, and each conversion carries the same risk as the
-    conversions that were done. Converting them is a follow-up with its own before/after, not an
-    oversight — tests/test_financial_join_equivalence.py pins the invariant either way.
+    tests/test_financial_join_equivalence.py pins the invariant the substitution rests on.
     """
     return union_all(
         build_select(_financial_appointment_direct_condition()),

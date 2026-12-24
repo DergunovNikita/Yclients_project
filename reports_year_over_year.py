@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from branches import appointment_company_ids
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
+    MIN_REPORT_DATE,
     SERVICE_SOLD_ITEM_TYPE,
     DateRange,
     ReportingWindow,
@@ -19,7 +20,6 @@ from dashboard_filters import (
     appointment_factual_at_condition,
     appt_revenue_filters,
     business_appointment_condition,
-    business_financial_master_condition,
     coerce_date,
     company_scope_clause,
     day_window,
@@ -30,10 +30,10 @@ from dashboard_filters import (
     fetch_reporting_windows,
     financial_account_join,
     financial_appointment_branches_union,
-    financial_appointment_match_condition,
     physical_account_condition,
     reporting_window_clause,
     service_paid_filters,
+    service_revenue_union,
     staff_match,
 )
 from dashboard_service import _opz_split_fields, _pct_change
@@ -482,123 +482,49 @@ async def fetch_opz_year_facts(
     }
 
 
-async def _year_over_year_activity_bounds(
+async def _year_over_year_activity_start(
     db: AsyncSession,
     company_id: int | None,
     staff_id: StaffSelection | None,
     allowed_company_ids: list[int],
     now: datetime,
-) -> tuple[date, dict[str, Any]] | None:
-    """Return the first YClients record and the OPZ facts.
+) -> date | None:
+    """The day of the first YClients record the report reads, if there is one.
 
-    The first record includes every factual component the report reads: completed visits, paid services
-    and goods/top-up payments. Goods movements are not read, so they do not open a year.
+    Every factual component opens the history: completed visits, paid services and goods/top-up payments, each
+    selected by the builder the Overview sums it with. Goods movements are not read, so they do not open a year.
     """
-    appointment_conditions = [
-        Appointment.date.is_not(None),
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        appointment_factual_at_condition(now),
-        business_appointment_condition(),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-    ]
-    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        appointment_conditions.append(scope)
-    if staff_id is not None:
-        appointment_conditions.append(staff_match(Appointment.staff_id, staff_id))
-    appointment_bounds = (
-        await db.execute(
-            select(
-                func.min(Appointment.date).label('activity_start'),
-            ).where(*appointment_conditions)
+    history = DateRange(MIN_REPORT_DATE, factual_branch_date(now))
+    first_visit = await db.scalar(
+        select(func.min(Appointment.date)).where(
+            appt_revenue_filters(history.start, history.end, company_id, staff_id, allowed_company_ids, now)
         )
-    ).one()
-
-    payment_day = func.date(FinancialTransaction.date)
-    service_conditions = [
-        FinancialTransaction.date.is_not(None),
-        FinancialTransaction.date <= now,
-        FinancialTransaction.amount > 0,
-        FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        appointment_factual_at_condition(now),
-        business_appointment_condition(),
-        physical_account_condition(),
-        # Both anchors, matching service_paid_filters — the payment clause is what
-        # stops this bound from opening a year the branch predates.
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-        reporting_window_clause(FinancialTransaction.company_id, payment_day),
-    ]
-    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        service_conditions.append(scope)
-    if staff_id is not None:
-        service_conditions.append(staff_match(Appointment.staff_id, staff_id))
-    # Only a payment before the first visit can open an earlier year, and scanning the rest is most of the cost.
-    earlier_than_visits = (
-        [] if appointment_bounds.activity_start is None
-        else [FinancialTransaction.date < appointment_bounds.activity_start]
     )
-    service_bounds = (
-        await db.execute(
-            select(
-                func.min(payment_day).label('activity_start'),
-            )
-            .select_from(FinancialTransaction)
-            .join(Appointment, financial_appointment_match_condition())
-            .outerjoin(AccountCatalog, financial_account_join())
-            .where(*service_conditions, *earlier_than_visits)
+    # Only a payment before the first visit can open an earlier year, and scanning the rest is most of the cost.
+    payments = (
+        history if first_visit is None
+        else DateRange(history.start, coerce_date(first_visit) - timedelta(days=1))
+    )
+    payment_day = func.date(FinancialTransaction.date)
+    paid_services = service_revenue_union(
+        payments, company_id, staff_id, allowed_company_ids, now, extra_columns=(payment_day.label('day'),)
+    )
+    first_service_payment = await db.scalar(select(func.min(paid_services.c.day)))
+    first_direct_payment = await db.scalar(
+        select(func.min(payment_day))
+        .select_from(FinancialTransaction)
+        .outerjoin(AccountCatalog, financial_account_join())
+        .where(
+            *_direct_payment_filters(payments, company_id, allowed_company_ids, now),
+            or_(*direct_revenue_classifiers(staff_id)),
         )
-    ).one()
-
-    direct_component = or_(*direct_revenue_classifiers(staff_id))
-    direct_conditions = [
-        FinancialTransaction.date.is_not(None),
-        FinancialTransaction.date <= now,
-        FinancialTransaction.amount > 0,
-        business_financial_master_condition(now),
-        physical_account_condition(),
-        direct_component,
-        reporting_window_clause(FinancialTransaction.company_id, payment_day),
-    ]
-    scope = company_scope_clause(FinancialTransaction.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        direct_conditions.append(scope)
-    direct_bounds = (
-        await db.execute(
-            select(
-                func.min(payment_day).label('activity_start'),
-            )
-            .select_from(FinancialTransaction)
-            .outerjoin(AccountCatalog, financial_account_join())
-            .where(*direct_conditions, *earlier_than_visits)
-        )
-    ).one()
-
-    component_bounds = (
-        appointment_bounds,
-        service_bounds,
-        direct_bounds,
     )
     starts = [
-        coerce_date(bounds.activity_start)
-        for bounds in component_bounds
-        if bounds.activity_start is not None
+        coerce_date(day)
+        for day in (first_visit, first_service_payment, first_direct_payment)
+        if day is not None
     ]
-    if not starts:
-        return None
-
-    activity_start = min(starts)
-    opz_facts = await fetch_opz_year_facts(
-        db,
-        activity_start,
-        factual_branch_date(now),
-        company_id,
-        staff_id,
-        allowed_company_ids,
-        factual_at=now,
-    )
-    return activity_start, opz_facts
+    return min(starts) if starts else None
 
 
 async def _year_over_year_source_states(
@@ -953,10 +879,10 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
     db = req.db
     report_now = req.factual_at
     scope_company_ids = req.allowed_company_ids
-    activity_bounds = await _year_over_year_activity_bounds(
+    activity_start = await _year_over_year_activity_start(
         db, req.company_id, req.staff_id, scope_company_ids, report_now
     )
-    if activity_bounds is None:
+    if activity_start is None:
         base['source_status'] = 'partial'
         base['notes'].append({
             'kind': 'missing',
@@ -965,11 +891,13 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         })
         return base
 
-    activity_start, opz_facts = activity_bounds
+    report_end = factual_branch_date(report_now)
+    opz_facts = await fetch_opz_year_facts(
+        db, activity_start, report_end, req.company_id, req.staff_id, scope_company_ids, factual_at=report_now
+    )
     opz_by_year = opz_facts['counts']
     opz_split_by_year = (opz_facts['monthly_first_visit_counts'], opz_facts['monthly_repeat_visit_counts'])
     opz_dependencies_by_year = opz_facts['appointment_dependencies']
-    report_end = factual_branch_date(report_now)
     periods = _year_periods(activity_start, report_end)
     state_by_key = await _year_over_year_source_states(db, scope_company_ids)
     reporting_windows = await fetch_reporting_windows(db, scope_company_ids)

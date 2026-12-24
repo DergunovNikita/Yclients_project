@@ -1947,3 +1947,41 @@ async def test_yoy_admin_scope_matches_personal_overview_and_plan_fact(
     assert 'calculation_scope' not in leaderboard
     # A selected administrator has no revenue metric: no revenue card instead of a zero.
     assert leaderboard['cards'] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('external_id', [900, None], ids=['matched_by_yclients_id', 'matched_by_internal_id'])
+async def test_year_over_year_history_opens_at_a_service_payment_in_the_last_minute_before_the_first_visit(
+    async_session,
+    freeze_now,
+    external_id,
+):
+    """The first visit is on 1 January; its payment a minute before midnight opens the year before.
+
+    Catches a history bound that loses the payment's day at the edge, or one of the two ways a payment finds its visit.
+    """
+    freeze_now(REPORT_NOW_2026)
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=1, name='Master', position='Барбер', company_id=1),
+        Appointment(
+            id=500, external_id=external_id, company_id=1, staff_id=1, date=date(2025, 1, 1),
+            datetime=datetime(2025, 1, 1, 10), attendance=1,
+        ),
+        FinancialTransaction(
+            id=1, company_id=1, master_id=1, record_id=external_id or 500, sold_item_id=10, sold_item_type='service',
+            date=datetime(2024, 12, 31, 23, 59), amount=100.0,
+        ),
+        *_yoy_source_states(1, date(2024, 12, 31), date(2026, 12, 31)),
+    ])
+    await async_session.commit()
+
+    report = await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), allowed_company_ids=[1],
+    )
+    years = {row['year']: row for row in table_rows(report, 'years')}
+
+    assert report['period']['start'] == '2024-12-31'
+    assert (years[2024]['revenue'], years[2024]['appointments']) == (100.0, 0)
+    assert years[2025]['appointments'] == 1
