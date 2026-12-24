@@ -9,6 +9,7 @@ from conftest import issue_access_token
 from models import (
     Company,
     PortalAccount,
+    PortalAuditEvent,
     PortalBranch,
     PortalRefreshToken,
     PortalUser,
@@ -278,6 +279,28 @@ async def test_owner_updates_user_email_login(auth_db, monkeypatch, client):
         json={'email': 'new.manager@example.com', 'password': 'Manager12345!'},
     )
     assert new_login.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_changed_sign_in_address_is_audited_without_the_address(auth_db, monkeypatch, client):
+    """Whoever changes the address receives the reset link, so the change has to leave a trace."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    headers = {'Authorization': f"Bearer {await issue_access_token(auth_db, 1, 'owner')}"}
+
+    async def audited(**changes) -> dict:
+        response = await client.patch('/auth/admin/users/2', headers=headers, json=changes)
+        assert response.status_code == 200, response.text
+        return await auth_db.scalar(
+            select(PortalAuditEvent.metadata_json).where(PortalAuditEvent.action == 'portal_user.updated')
+            .order_by(PortalAuditEvent.id.desc()).limit(1)
+        )
+
+    # The same address in another case is not a change.
+    assert 'email_changed' not in await audited(email='Manager@Example.com')
+    changed = await audited(email='new.manager@example.com')
+    assert changed['email_changed'] is True
+    assert '@' not in str(changed)
+    assert 'email_changed' not in await audited(full_name='Renamed')
 
 
 @pytest.mark.asyncio

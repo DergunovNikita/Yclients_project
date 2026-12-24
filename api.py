@@ -37,7 +37,12 @@ from api_types import Int32Id
 from auth_deps import forbid_demo, require_auth, require_sync_roles
 from auth_admin_routes import router as auth_admin_router
 from auth_routes import router as auth_router
-from auth_scope import AccessContext, require_sync_company_ids, require_tenant_context
+from auth_scope import (
+    AccessContext,
+    require_known_portal_account,
+    require_sync_company_ids,
+    require_tenant_context,
+)
 from onboarding_routes import router as onboarding_router
 from database import get_async_db, init_async_database
 from portal_audit import log_portal_audit
@@ -299,6 +304,9 @@ async def trigger_sync(
     elif ctx is not None and ctx.full_access:
         if payload.portal_account_id is not None:
             portal_account_id = payload.portal_account_id
+            await require_known_portal_account(
+                db, portal_account_id, status_code=404, detail='Portal account not found'
+            )
         elif not payload.global_sync:
             raise HTTPException(status_code=400, detail='portal_account_id or global_sync=true is required')
         company_ids = [int(item) for item in dict.fromkeys(payload.company_ids)] or None

@@ -576,6 +576,7 @@ async def admin_update_user(
     if body.role is not None:
         user.role = body.role
     sessions_must_end = False
+    email_changed = False
     if body.is_active is not None:
         user.is_active = body.is_active
         sessions_must_end = not body.is_active
@@ -593,6 +594,7 @@ async def admin_update_user(
             if existing is not None:
                 raise HTTPException(status_code=409, detail='Email already registered')
             user.email = email
+            email_changed = True
             user.email_verified_at = utcnow()
             async with _unique_conflict(db):
                 await db.flush()
@@ -625,6 +627,8 @@ async def admin_update_user(
             'role': user.role,
             'is_active': user.is_active,
             'company_ids': branch_ids,
+            # The fact alone: an address is personal data and does not belong in the log.
+            **({'email_changed': True} if email_changed else {}),
         },
     )
     await db.commit()
@@ -865,11 +869,14 @@ async def admin_list_initial_passwords(
         PortalUser.is_demo.is_(False),
         PortalUser.last_login_at.is_(None),
     )
-    staff_ids_by_user, _, _ = await _load_staff_links(db, [user.id for user in users])
+    staff_ids_by_user, _, staff_rows_by_user = await _load_staff_links(db, [user.id for user in users])
     branch_ids_by_user = await _load_access_branch_ids_by_user(db, users)
 
     payload = []
     for user in users:
+        # Closed until YClients rehires the person, and an invite to them is refused.
+        if dismissed_in_yclients(user, staff_rows_by_user.get(user.id, [])):
+            continue
         branch_ids = branch_ids_by_user[user.id]
         if not can_manage_user(actor.role, actor_branch_ids, user.role, branch_ids):
             continue

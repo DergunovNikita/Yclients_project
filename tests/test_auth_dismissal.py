@@ -124,6 +124,24 @@ async def test_team_list_flags_the_dismissed_account_and_unlinking_the_row_reope
 
 
 @pytest.mark.asyncio
+async def test_a_dismissed_account_is_listed_as_yet_to_sign_in_only_after_a_rehire(auth_db, client, monkeypatch):
+    """The list offers to send an invite, which a dismissed account is refused; only deleting it would clear the row."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    await _account(auth_db, 40, 'barber', _staff(400, 40, fired=1))
+    await _account(auth_db, 41, 'barber', _staff(410, 41))
+    owner = await _bearer(auth_db, 1, 'owner')
+
+    async def listed() -> set[int]:
+        response = await client.get('/auth/admin/initial-passwords', headers=owner)
+        assert response.status_code == 200, response.text
+        return {item['user_id'] for item in response.json()['data']} & {40, 41}
+
+    assert await listed() == {41}
+    await _set_fired(auth_db, 400, 0)
+    assert await listed() == {40, 41}
+
+
+@pytest.mark.asyncio
 async def test_no_invite_is_sent_to_a_dismissed_account(auth_db, client, monkeypatch):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     await _account(auth_db, 40, 'barber', _staff(400, 40, fired=1))

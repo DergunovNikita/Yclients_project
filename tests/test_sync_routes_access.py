@@ -163,6 +163,24 @@ async def test_the_api_key_with_the_token_and_no_user_still_passes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(('portal_account_id', 'status', 'jobs'), [(2, 200, 1), (999999, 404, 0)])
+async def test_the_api_key_queues_a_sync_only_for_a_tenant_that_exists(
+    sync_ready, client, monkeypatch, portal_account_id, status, jobs
+):
+    """The id goes into a foreign key: PostgreSQL would answer an unknown one with a 500 (SQLite does not check)."""
+    monkeypatch.setattr(auth_deps, 'API_KEY', API_KEY)
+    monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
+
+    response = await client.post(
+        '/sync/trigger', json={'mode': 'incremental', 'portal_account_id': portal_account_id},
+        headers={'X-API-Key': API_KEY, 'X-Sync-Token': SYNC_TOKEN},
+    )
+
+    assert response.status_code == status, response.text
+    assert await _queued_jobs(sync_ready) == jobs
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(('method', 'path', 'kwargs'), ROUTES)
 @pytest.mark.parametrize('role', ['owner', 'barber'])
 @pytest.mark.parametrize('token', [None, 'wrong'], ids=['no token', 'wrong token'])
