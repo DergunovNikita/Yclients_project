@@ -241,11 +241,54 @@ test('Retry of a failed list on a link naming nobody keeps the employee picked s
   assert.deepEqual([chosenStaff(), lastStaffAsked()], [['12'], '12']);
 });
 
-test('Retry of a failed list keeps the level picked since, as it keeps a person', async () => {
+test('Retry keeps an employee picked while the list that then failed was still loading', async () => {
+  await openStaffReport('');
+  let fail;
+  routes['GET /dashboard/staff'] = () => new Promise((resolve) => {
+    fail = () => resolve({ status: 500, body: { detail: 'staff-down' } });
+  });
+  page.window.history.replaceState({}, '', '/reports/r1?start_date=2026-08-01&end_date=2026-08-24&company_ids=1');
+  const loading = controller.loadFromLocation();
+  await until(() => fail, 'the list to be asked for');
+  chooseStaff('12');
+  fail();
+  await loading;
+  await settle();
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
+
+  await retryTheStaffList();
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['12'], '12']);
+});
+
+test('an employee picked while the retried list loads does not leave his numbers under a filter that names nobody', async () => {
   await openOverAFailedStaffList('');
+  let arrive;
+  routes['GET /dashboard/staff'] = () => new Promise((resolve) => { arrive = () => resolve({ data: PEOPLE }); });
+  page.document.querySelector('#reports-filter-warning button').click();
+  await until(() => arrive, 'the list to be asked for again');
+  chooseStaff('12');
+  await settle();
+  assert.equal(lastStaffAsked(), '12');
+
+  arrive();
+  await until(() => page.document.getElementById('reports-filter-warning').hidden, 'the warning to go');
+  await settle();
+  // The link named nobody and Retry had already asked for that: the filter says so, and so do the numbers.
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [[], undefined]);
+});
+
+test('Retry of a failed list keeps the level picked since, as it keeps a person', async () => {
+  // A level can be picked without the list only where no report was opened after the failure: on a refused link.
+  await openStaffReport('');
+  routes['GET /dashboard/staff'] = () => ({ status: 500, body: { detail: 'staff-down' } });
+  page.window.history.replaceState({}, '', '/reports/r1?start_date=2026-08-01&end_date=2026-08-23&company_ids=1&staff_ids=11');
+  await controller.loadFromLocation();
+  await settle();
+  assert.equal(page.document.getElementById('report-level-field').hidden, false, 'the level can be picked here');
   choose('report-level', '102');
   await settle();
   assert.equal(lastAsked('staff_position_ids'), '102');
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
 
   await retryTheStaffList();
   assert.deepEqual([chosen('report-level'), lastAsked('staff_position_ids')], [['102'], '102']);

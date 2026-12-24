@@ -486,6 +486,7 @@ export function initReports({
     state.staffLoaded = false;
     state.staffIds = [];
     state.staffItems = [];
+    const startedWith = filterChoice();
     const request = staffRequests.start();
     try {
       const payload = await fetchJson('/dashboard/staff', {
@@ -514,12 +515,11 @@ export function initReports({
     } catch (error) {
       if (isSupersededRequest(error) || !request.isCurrent()) return 'superseded';
       // Retry asks again for what this load was asked for (the people or level a link names), unless the person has
-      // picked since: that pick stays. The report is then asked again, because the list that arrives can change who is
-      // chosen and the numbers have to follow the filter. A link that was not opened stays closed: loading it from here
-      // would widen it to everyone.
-      const failedWith = filterChoice();
+      // picked since it started and before pressing Retry: that pick stays. The report is then asked again, because the
+      // list that arrives can change who is chosen (a pick made while it loads included) and the numbers have to follow
+      // the filter. A link that was not opened stays closed: loading it from here would widen it to everyone.
       showFilterWarning(error.message, async () => {
-        const pickedSince = filterChoice() !== failedWith;
+        const pickedSince = filterChoice() !== startedWith;
         const status = await (pickedSince ? loadStaff() : loadStaff(desiredStaffIds, desiredLevels));
         if (status === 'ready' && !state.linkBlocked) reloadActiveReport();
       });
