@@ -214,6 +214,58 @@ test('Retry after a failed employee list keeps the employee chosen since', async
   assert.deepEqual(chosenStaff(), ['12']);
 });
 
+// A link that names nobody, opened over a period whose employee list cannot be read: the filter still shows the
+// previous list, and the warning offers Retry.
+async function openOverAFailedStaffList(search) {
+  await openStaffReport(search);
+  routes['GET /dashboard/staff'] = () => ({ status: 500, body: { detail: 'staff-down' } });
+  page.window.history.replaceState({}, '', '/reports/r1?start_date=2026-08-01&end_date=2026-08-29&company_ids=1');
+  await controller.loadFromLocation();
+  await settle();
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
+}
+
+async function retryTheStaffList() {
+  page.document.querySelector('#reports-filter-warning button').click();
+  await until(() => page.document.getElementById('reports-filter-warning').hidden, 'the warning to go');
+  await settle();
+}
+
+test('Retry of a failed list on a link naming nobody keeps the employee picked since: the numbers on screen are his', async () => {
+  await openOverAFailedStaffList('');
+  chooseStaff('12');
+  await settle();
+  assert.equal(lastStaffAsked(), '12');
+
+  const sent = page.requestsTo(DATA).length;
+  await retryTheStaffList();
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['12'], '12']);
+  assert.equal(page.requestsTo(DATA).length, sent, 'nothing changed, so nothing is asked for again');
+});
+
+test('Retry of a failed list on a link naming a level brings the level back and loads the report for it', async () => {
+  await openStaffReport('');
+  routes['GET /dashboard/staff'] = () => ({ status: 500, body: { detail: 'staff-down' } });
+  page.window.history.replaceState({}, '', '/reports/r1?start_date=2026-08-01&end_date=2026-08-28&company_ids=1&staff_position_ids=102');
+  await controller.loadFromLocation();
+  await settle();
+  // The levels come with the list, so without it the report is on screen for everyone.
+  assert.deepEqual([chosen('report-level'), lastAsked('staff_position_ids')], [[], undefined]);
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
+
+  await retryTheStaffList();
+  assert.deepEqual([chosen('report-level'), lastAsked('staff_position_ids'), lastAsked('end_date')], [['102'], '102', '2026-08-28']);
+});
+
+test('Retry that changes who is chosen reloads the report, or the numbers would stay for someone the filter no longer names', async () => {
+  // The employee of the previous link is still selected in the list that could not be replaced.
+  await openOverAFailedStaffList('&staff_ids=11');
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['11'], '11']);
+
+  await retryTheStaffList();
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [[], undefined]);
+});
+
 // --- what the viewer holds: a report or a message --------------------------------------------------------------------
 
 const rowsTable = (mark) => ({
@@ -225,6 +277,15 @@ const reportAnswer = (id) => ({
 const DATA_DOWN = { status: 500, body: { detail: 'data-down' } };
 let dataOf = {}; // by report id: an answer, or a function returning one (a promise holds it)
 const refreshButton = () => page.document.getElementById('report-refresh');
+const subtitle = () => page.document.getElementById('reports-viewer-subtitle').textContent;
+// Charts that are still alive: one left behind by a report that is no longer on screen is a leak.
+const liveCharts = async () => Object.keys((await import('chart.js')).Chart.instances).length;
+const withChart = (answer) => ({
+  data: {
+    ...answer.data,
+    charts: [{ id: 'bar', type: 'bar', labels: ['a', 'b'], datasets: [{ label: 'L', data: [1, 2], format: 'number' }] }],
+  },
+});
 // What a person reads: whose title is up and whose rows are under it.
 const onScreen = () => {
   const content = page.document.getElementById('reports-report-content').textContent;
@@ -252,24 +313,34 @@ async function go(reportId, end = '2026-08-31') {
   await settle();
 }
 
-function hold(reportId) {
+function hold(reportId, answer = reportAnswer(reportId)) {
   const held = {};
-  dataOf[reportId] = () => new Promise((resolve) => { held.release = () => resolve(reportAnswer(reportId)); });
+  dataOf[reportId] = () => new Promise((resolve) => { held.release = () => resolve(answer); });
   return held;
 }
 
 test('a report that never loaded and fails shows a message, not an empty page, and Retry loads it', async () => {
   openTwoReports();
-  dataOf.ra = DATA_DOWN;
+  const failing = hold('ra', DATA_DOWN);
   const told = errors.length;
-  await go('ra', '2026-08-20');
+  go('ra', '2026-08-20');
+  await until(() => failing.release, 'the data to be asked for');
+  const whileLoading = subtitle();
+  failing.release();
+  await settle();
   assert.equal(errors.length, told + 1);
   assert.deepEqual([onScreen().rows, onScreen().blank, refreshButton().disabled], [[], false, false]);
+  const underTheMessage = subtitle();
+  assert.notEqual(underTheMessage, whileLoading, 'a message does not read as still loading');
 
-  dataOf.ra = reportAnswer('ra');
+  const retried = hold('ra');
   retries.at(-1)();
+  await until(() => retried.release, 'the data to be asked for again');
+  assert.deepEqual([onScreen().blank, subtitle()], [true, whileLoading], 'the message is gone while the report loads');
+  retried.release();
   await settle();
   assert.deepEqual([onScreen().title, onScreen().rows], ['Title of ra', ['ra']]);
+  assert.equal([whileLoading, underTheMessage].includes(subtitle()), false, 'the report is captioned with its period');
 });
 
 test('an answer for a report the person has left does not replace the report opened since', async () => {
@@ -310,12 +381,46 @@ test('a report held in memory is shown at once on the way back, before the serve
   assert.deepEqual([onScreen().title, onScreen().rows], ['Title of ra', ['ra']]);
 });
 
-test('a period whose start is after its end asks for nothing and takes the previous numbers off the screen', async () => {
+test('a reload under another period dims the report on screen instead of clearing it', async () => {
   openTwoReports();
   await go('ra');
+  const held = hold('ra');
+  change('report-end', '2026-08-25');
+  await until(() => held.release, 'the data of the new period to be asked for');
+  assert.deepEqual(onScreen().rows, ['ra']);
+  held.release();
+  await settle();
+});
+
+test('a period whose start is after its end asks for nothing and takes the previous numbers and charts off the screen', async () => {
+  openTwoReports();
+  dataOf.ra = withChart(reportAnswer('ra'));
+  await go('ra');
+  assert.equal(await liveCharts(), 1);
   const sent = page.requestsTo(DATA).length;
   change('report-start', '2026-09-15');
   await settle();
   assert.equal(page.requestsTo(DATA).length, sent);
+  assert.deepEqual([onScreen().rows, onScreen().blank, refreshButton().disabled], [[], false, false]);
+  assert.equal(await liveCharts(), 0);
+
+  // The message is not a report: the next load starts from a blank viewer, not from the message dimmed.
+  const held = hold('ra');
+  change('report-start', '2026-08-05');
+  await until(() => held.release, 'the data of the corrected period to be asked for');
+  assert.equal(onScreen().blank, true);
+  held.release();
+  await settle();
+  assert.deepEqual(onScreen().rows, ['ra']);
+});
+
+test('a link the filters cannot reach replaces the report on screen with a message', async () => {
+  openTwoReports();
+  await go('ra');
+  assert.deepEqual(onScreen().rows, ['ra']);
+  // Branch 2 is not in the list, so the link is blocked rather than widened to every branch.
+  page.window.history.replaceState({}, '', '/reports/ra?start_date=2026-08-01&end_date=2026-08-31&company_ids=2');
+  await controller.loadFromLocation();
+  await settle();
   assert.deepEqual([onScreen().rows, onScreen().blank, refreshButton().disabled], [[], false, false]);
 });
