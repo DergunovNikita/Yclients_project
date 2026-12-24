@@ -3,9 +3,10 @@
 import asyncio
 import threading
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from clock import utcnow
 import auth_routes
@@ -220,6 +221,27 @@ async def test_login_checks_a_dummy_hash_when_the_email_is_unknown(auth_db, monk
 
     assert seen[0] == DUMMY_PASSWORD_HASH
     assert seen[1] != DUMMY_PASSWORD_HASH
+
+
+@pytest.mark.asyncio
+async def test_a_password_change_that_lands_during_the_password_check_ends_that_login_too(auth_db, monkeypatch):
+    """The check of the old password takes a quarter of a second; a change committed meanwhile leaves it no session."""
+
+    async def check_while_the_password_changes(check, *args):
+        await auth_db.execute(
+            update(PortalUser)
+            .where(PortalUser.id == 1)
+            .values(password_hash=hash_password('Changed12345!'), token_version=PortalUser.token_version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        return check(*args)
+
+    monkeypatch.setattr(auth_routes, 'asyncio', SimpleNamespace(to_thread=check_while_the_password_changes))
+    async with _Api(auth_db) as client:
+        login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+
+    assert login.status_code == 401
+    assert await auth_db.scalar(select(func.count()).select_from(PortalRefreshToken)) == 0
 
 
 @pytest.mark.asyncio

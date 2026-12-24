@@ -1385,3 +1385,157 @@ def test_a_user_cannot_be_given_the_same_branch_twice(pg_session_factory):
         session.rollback()
     finally:
         session.close()
+
+
+async def _blocks_on_a_lock(engine, task) -> bool:
+    """True once some backend of this database waits for a lock; False if `task` finished without ever waiting."""
+    import asyncio
+
+    query = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with engine.connect() as conn:
+        for _ in range(500):
+            if task.done():
+                return False
+            if await conn.scalar(query):
+                return True
+            await conn.rollback()  # pg_stat_activity is frozen for the length of a transaction
+            await asyncio.sleep(0.01)
+    raise AssertionError('the task neither finished nor waited for a lock')
+
+
+@pytest.mark.asyncio
+async def test_postgres_ending_all_sessions_waits_for_a_login_in_flight_and_deletes_its_session(pg_session_factory):
+    """Without the user lock the DELETE cannot see the login's uncommitted session, which then stays alive."""
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    from api import app
+    from auth_sessions import revoke_user_sessions
+    from database import get_async_db
+    from helpers import cached_password_hash
+
+    engine = _pg_async_engine()
+    before_commit, may_commit = asyncio.Event(), asyncio.Event()
+    tasks = []
+
+    async def held_db():
+        async with AsyncSession(engine, expire_on_commit=False) as db:
+            commit = db.commit
+
+            async def commit_when_allowed():
+                before_commit.set()
+                await may_commit.wait()
+                await commit()
+
+            db.commit = commit_when_allowed
+            yield db
+
+    async def end_all_sessions():
+        async with AsyncSession(engine) as db:
+            await revoke_user_sessions(db, 1)
+            await db.commit()
+
+    app.dependency_overrides[get_async_db] = held_db
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [
+                PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
+                PortalUser(
+                    id=1, portal_account_id=1, email='owner@example.com', role='owner', is_active=True,
+                    password_hash=cached_password_hash('Owner12345!'), email_verified_at=datetime(2026, 1, 1),
+                    created_at=datetime(2026, 1, 1),
+                ),
+            ])
+            await db.commit()
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+            login = asyncio.create_task(
+                client.post('/auth/login', json={'email': 'owner@example.com', 'password': 'Owner12345!'})
+            )
+            tasks.append(login)
+            await asyncio.wait_for(before_commit.wait(), 10)
+            revoke = asyncio.create_task(end_all_sessions())
+            tasks.append(revoke)
+            waited = await _blocks_on_a_lock(engine, revoke)
+            may_commit.set()
+            response = await login
+            await revoke
+
+        assert waited
+        assert response.status_code == 200
+        async with AsyncSession(engine) as db:
+            assert (await db.execute(select(PortalRefreshToken.id))).all() == []
+    finally:
+        may_commit.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        app.dependency_overrides.pop(get_async_db, None)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first', ['delete', 'link'])
+async def test_postgres_deleting_a_user_and_linking_staff_to_it_never_leaves_a_dead_link(pg_session_factory, first):
+    """`staff.portal_user_id` has no foreign key: whichever side gets there second has to see what the first did."""
+    import asyncio
+
+    from portal_staff_link import StaffLinkNotFound, link_staff
+    from portal_staff_sync import detach_portal_user_staff
+
+    engine = _pg_async_engine()
+    tasks = []
+
+    def account(user_id, role):
+        return PortalUser(
+            id=user_id, portal_account_id=1, email=f'user{user_id}@example.com', password_hash='x', role=role,
+            is_active=True, created_at=datetime(2026, 1, 1),
+        )
+
+    async def delete(db, user):
+        await detach_portal_user_staff(db, user.id)
+        await db.delete(user)
+        await db.flush()
+
+    async def link(db, user):
+        await link_staff(db, actor_user_id=1, user=user, staff_id=100, user_branch_ids=[1], scope_branch_ids=[1])
+
+    try:
+        async with AsyncSession(engine) as db:
+            await _seed_rows(db, [
+                Group(id=1, title='G1'), PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
+                Company(id=1, title='Salon', group_id=1), PortalBranch(portal_account_id=1, company_id=1),
+                account(1, 'owner'), account(10, 'admin'),
+                Staff(id=100, external_id=100, name='Anna', position='Администратор', company_id=1),
+            ])
+            await db.commit()
+
+        ahead, behind = (delete, link) if first == 'delete' else (link, delete)
+        async with AsyncSession(engine) as holder, AsyncSession(engine) as waiter:
+            # Both requests have read the account before either of them writes.
+            held_user = await holder.get(PortalUser, 10)
+            waiting_user = await waiter.get(PortalUser, 10)
+            await ahead(holder, held_user)
+
+            async def second():
+                await behind(waiter, waiting_user)
+                await waiter.commit()
+
+            task = asyncio.create_task(second())
+            tasks.append(task)
+            waited = await _blocks_on_a_lock(engine, task)
+            await holder.commit()
+            if first == 'delete':
+                with pytest.raises(StaffLinkNotFound):
+                    await task
+            else:
+                await task
+
+        assert waited
+        async with AsyncSession(engine) as db:
+            assert await db.get(PortalUser, 10) is None
+            assert await db.scalar(select(Staff.portal_user_id).where(Staff.id == 100)) is None
+    finally:
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await engine.dispose()

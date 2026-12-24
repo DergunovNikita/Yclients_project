@@ -84,7 +84,7 @@ export function makeEnv() {
     const next = queue.shift();
     if (next.hold) {
       return new Promise((resolve, reject) => {
-        deferred.set(key, { resolve: (value) => resolve(value), reject });
+        deferred.set(key, [...(deferred.get(key) || []), { resolve: (value) => resolve(value), reject }]);
       });
     }
     if (next.error) {
@@ -97,8 +97,8 @@ export function makeEnv() {
     scripts.set(key, [...(scripts.get(key) || []), ...responses]);
   };
   env.release = (key, response) => {
-    const pending = deferred.get(key);
-    deferred.delete(key);
+    // Oldest first: overlapping loads of one path settle in the order they were asked.
+    const pending = deferred.get(key).shift();
     if (response.error) {
       pending.reject(Object.assign(new Error(response.error.message), {
         status: response.error.status,

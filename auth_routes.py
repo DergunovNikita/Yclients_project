@@ -228,9 +228,15 @@ async def login(
     email = normalize_email(body.email)
     enforce_auth_rate_limit(request, AUTH_RATE_LIMIT_ROUTES['login'], email)
     user = (await db.execute(select(PortalUser).where(PortalUser.email == email))).scalar_one_or_none()
+    token_version = user.token_version if user is not None else None
     password_matches = await asyncio.to_thread(
         verify_password, body.password, user.password_hash if user is not None else DUMMY_PASSWORD_HASH
     )
+    if user is not None and password_matches:
+        # The check above takes a quarter of a second. A password change, reset or «end all sessions» committed
+        # meanwhile ends this login too; one that comes later waits on this lock and then deletes the new session.
+        await db.refresh(user, with_for_update={'key_share': True})
+        password_matches = user.token_version == token_version
     if user is None or not password_matches:
         logger.warning('login failed user_id=%s', user.id if user is not None else None)
         raise HTTPException(status_code=401, detail='Invalid email or password')

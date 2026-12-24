@@ -290,6 +290,51 @@ test('review: a second click while the save is in flight sends nothing, and the 
   assert.deepEqual(cells(REVIEW.container(env)), ['9', '', '7']);
 });
 
+test('review: while another day loads, the rows on screen are locked and a Save sends nothing into their day', async () => {
+  const { env, impl } = await open(REVIEW);
+  const editor = REVIEW.container(env);
+  env.script(REVIEW.get, { hold: true });
+  const switching = change(REVIEW.filter(env).day, '2026-09-16');
+  await tick();
+
+  assert.equal(impl.editors.review.loading, true, 'the floating Save reads this flag');
+  assert.equal(editor.inert, true);
+  assert.equal(REVIEW.save(env).disabled, true);
+  await REVIEW.save(env).dispatch('click');
+  assert.deepEqual(posts(env), []);
+
+  env.release(REVIEW.get, ok(withRows(REVIEW.rows, (rows) => { rows[0].value = 1; })));
+  await switching;
+  assert.equal(impl.editors.review.loading, false);
+  assert.equal(editor.inert, false);
+  assert.deepEqual(cells(editor), ['1', '', '7']);
+  env.script(REVIEW.post, ok(REVIEW.rows));
+  await type(editor, 0, '2');
+  await REVIEW.save(env).dispatch('click');
+  assert.deepEqual(posts(env).map((post) => post.body.day), ['2026-09-16']);
+});
+
+test('review: a superseded day load that settles first does not unlock the rows while the newer one is out', async () => {
+  const { env, impl } = await open(REVIEW);
+  const editor = REVIEW.container(env);
+  env.script(REVIEW.get, { hold: true }, { hold: true });
+  const older = change(REVIEW.filter(env).day, '2026-09-16');
+  await tick();
+  const newer = change(REVIEW.filter(env).day, '2026-09-17');
+  await tick();
+
+  env.release(REVIEW.get, fail('aborted', 0, 'superseded'));
+  await older;
+  assert.equal(impl.editors.review.loading, true);
+  assert.equal(editor.inert, true);
+  assert.equal(REVIEW.save(env).disabled, true);
+
+  env.release(REVIEW.get, ok(REVIEW.rows));
+  await newer;
+  assert.equal(impl.editors.review.loading, false);
+  assert.equal(editor.inert, false);
+});
+
 test('review: declining the unsaved-changes dialog puts the pickers back and loads nothing; accepting loads the new scope', async () => {
   const { env } = await open(REVIEW);
   const filter = REVIEW.filter(env);

@@ -212,6 +212,32 @@ async def test_logout_needs_csrf_and_then_ends_the_session_everywhere(auth_db, m
     assert await _session_count(auth_db) == 0
 
 
+@pytest.mark.asyncio
+async def test_logout_with_the_token_another_tab_just_rotated_still_ends_the_session(auth_db, monkeypatch, client):
+    """Tab B presses «Выйти» while tab A's refresh is out: the rotation's answer must not bring back a live session."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    login = await client.post('/auth/login', json={'email': 'admin@example.com', 'password': 'Admin12345!'})
+    assert login.status_code == 200
+    before_rotation = client.cookies.get(REFRESH_COOKIE_NAME, path='/auth')
+    rotated = await client.post('/auth/refresh', headers={'X-CSRF-Token': client.cookies.get(AUTH_CSRF_COOKIE_NAME)})
+    assert rotated.status_code == 200
+    csrf = client.cookies.get(AUTH_CSRF_COOKIE_NAME)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as stale_tab:
+        logout = await stale_tab.post(
+            '/auth/logout',
+            headers={
+                'Cookie': f'{REFRESH_COOKIE_NAME}={before_rotation}; {AUTH_CSRF_COOKIE_NAME}={csrf}',
+                'X-CSRF-Token': csrf,
+            },
+        )
+    me_with_rotated_cookies = await client.get('/auth/me')
+
+    assert logout.status_code == 200
+    assert await _session_count(auth_db) == 0
+    assert me_with_rotated_cookies.status_code == 401
+
+
 def _refresh_set_cookies(response):
     """Parsed Set-Cookie headers of the refresh cookie: {path: (value, attribute set without the path)}."""
     parsed = {}

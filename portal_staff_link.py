@@ -52,8 +52,13 @@ def _row_payload(row: Staff) -> dict:
 
 
 async def _lock_user(db: AsyncSession, user_id: int) -> None:
-    """Serialise link and unlink of one account, so «one linked row per branch» cannot be raced past."""
-    await db.execute(select(PortalUser.id).where(PortalUser.id == user_id).with_for_update())
+    """Serialise link and unlink of one account, so «one linked row per branch» cannot be raced past.
+
+    A delete holds the same lock: after waiting on it the account is gone, and no row may be linked to it.
+    """
+    locked = await db.execute(select(PortalUser.id).where(PortalUser.id == user_id).with_for_update())
+    if locked.scalar_one_or_none() is None:
+        raise StaffLinkNotFound('User not found')
 
 
 async def _linked_rows(db: AsyncSession, user_id: int) -> list[Staff]:

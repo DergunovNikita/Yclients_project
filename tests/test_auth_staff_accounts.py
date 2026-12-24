@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from clock import utcnow
 import auth_admin_routes
@@ -20,6 +20,25 @@ from models import (
     Staff,
 )
 from auth_helpers import _Api, _bearer
+
+
+@pytest.mark.asyncio
+async def test_create_account_refuses_a_staff_member_another_admin_linked_meanwhile(auth_db):
+    """The row was read unlinked, then linked to an existing account: a new account must not take the link over,
+    because the link moved that person's hand-entered history to the existing account."""
+    from portal_account_provision import ProvisionConflict, provision_staff_account
+
+    auth_db.add(Staff(id=9004, name='Linked Meanwhile', position='master', company_id=1, fired=0, bookable=True))
+    await auth_db.commit()
+    staff = await auth_db.get(Staff, 9004)
+    await auth_db.execute(
+        update(Staff).where(Staff.id == 9004).values(portal_user_id=1).execution_options(synchronize_session=False)
+    )
+
+    with pytest.raises(ProvisionConflict):
+        await provision_staff_account(auth_db, staff, email='late9004@example.com', role='barber')
+
+    assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9004)) == 1
 
 
 @pytest.mark.asyncio

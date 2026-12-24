@@ -174,6 +174,8 @@ let linkingUser = null;
 let creatingNetwork = false;
 let pendingDelete = null;
 let initialPasswords = [];
+// Users whose invite is being sent: a search or a sort redraws the rows, and the new button must stay busy.
+const pendingInvites = new Set();
 let yclientsCredentials = [];
 let editingYclientsCredentialId = null;
 let currentCredentialsItems = [];
@@ -1048,7 +1050,8 @@ function filterInitialPasswords(rows, query) {
 
 function resendCell(row) {
   if (!invitesDeliverable()) return `<span class="admin-card__hint">${escapeHtml(t('admin.invitesUnavailableShort'))}</span>`;
-  return `<button type="button" class="btn btn--ghost btn--sm" data-resend-invite="${escapeHtml(row.user_id)}">${t('admin.resendInvite')}</button>`;
+  const busy = pendingInvites.has(Number(row.user_id)) ? ' disabled' : '';
+  return `<button type="button" class="btn btn--ghost btn--sm" data-resend-invite="${escapeHtml(row.user_id)}"${busy}>${t('admin.resendInvite')}</button>`;
 }
 
 function renderInitialPasswordsTable() {
@@ -1093,7 +1096,8 @@ async function loadInitialPasswords() {
 }
 
 async function resendInvite(userId, button) {
-  if (!userId || !invitesDeliverable()) return;
+  if (!userId || !invitesDeliverable() || pendingInvites.has(userId)) return;
+  pendingInvites.add(userId);
   try {
     await withBusyButton(button, async () => {
       const payload = await authFetch('/auth/admin/distribute-credentials', {
@@ -1110,6 +1114,9 @@ async function resendInvite(userId, button) {
     });
   } catch (error) {
     showError(error);
+  } finally {
+    pendingInvites.delete(userId);
+    renderInitialPasswordsTable();
   }
 }
 
