@@ -16,16 +16,12 @@ from dashboard_filters import (
     client_visit_filters,
     factual_branch_date,
     fetch_reporting_windows,
-    financial_account_join,
-    financial_appointment_match_condition,
-    physical_account_condition,
-    service_paid_filters,
     service_revenue_union,
     shift_months_back,
     staff_match,
 )
 from dashboard_service import fetch_client_mix_metrics
-from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
+from models import Appointment, Company, FinancialTransaction, Staff
 from report_common import appointment_conditions, month_end, month_label, month_starts, percent, short_month_label
 from report_payload import (
     DECIMAL_FORMAT,
@@ -97,26 +93,17 @@ async def _clients_rows(
         )))
         .group_by(Appointment.client_id)
     )
+    paid = service_revenue_union(
+        DateRange(start, end),
+        company_id,
+        staff_id,
+        allowed_company_ids,
+        factual_at,
+        extra_columns=(Appointment.client_id.label('client_id'),),
+    )
     revenue_stmt = (
-        select(
-            Appointment.client_id.label('client_id'),
-            func.coalesce(func.sum(FinancialTransaction.amount), 0.0).label('revenue'),
-        )
-        .select_from(FinancialTransaction)
-        .join(Appointment, financial_appointment_match_condition())
-        .outerjoin(AccountCatalog, financial_account_join())
-        .where(
-            service_paid_filters(
-                start,
-                end,
-                company_id,
-                staff_id,
-                allowed_company_ids=allowed_company_ids,
-                factual_at=factual_at,
-            ),
-            physical_account_condition(),
-        )
-        .group_by(Appointment.client_id)
+        select(paid.c.client_id, func.coalesce(func.sum(paid.c.amount), 0.0).label('revenue'))
+        .group_by(paid.c.client_id)
     )
     clients: dict[int | None, dict[str, Any]] = {}
     for row in (await db.execute(visits_stmt)).all():
