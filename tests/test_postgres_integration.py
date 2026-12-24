@@ -853,7 +853,7 @@ async def test_postgres_racing_links_give_a_row_and_a_branch_to_one_winner(pg_se
         await engine.dispose()
 
 
-# ---------- code that only PostgreSQL runs (tech_debt/06) ----------
+# ---------- code that only PostgreSQL runs ----------
 
 LOCK_WAIT = "SET LOCAL lock_timeout = '300ms'"
 

@@ -238,7 +238,7 @@ cd web && npm run dev
 - **Multi-tenant портал**: `PortalAccount` = тенант, `PortalUser` с ролями (`platform_admin`, `owner`, `branch_admin`, `manager`, `admin`, `barber`); доступ скоупится по филиалам (`company_ids`). Аутентификация email+пароль (не OAuth). `admin` и `barber` — **один уровень доступа под двумя именами**, см. «admin и barber».
 - **Креды YClients — две поверхности, и это сознательно** (решение владельца 09.12.2026). Вкладка «Источники» в настройках — самообслуживание
   владельца (добавить, включить/выключить, удалить; филиалы подтягиваются все); раздел админки «Команда» — разбор платформенного админа (правка,
-  проверка соединения, выбор филиалов, перенос между тенантами). Бэкенд один (`yclients_credential_routes.py`); возвращаться к вопросу, если
+  проверка соединения, выбор филиалов; перенос между тенантами есть только в API). Бэкенд один (`yclients_credential_routes.py`); возвращаться к вопросу, если
   владельцев станет больше нескольких или владелец попросит выбор части филиалов.
 - **API auth**: JWT-сессии в httpOnly-cookie (+ Bearer), refresh-токены с ротацией, CSRF для cookie-запросов. Альтернатива сессии — глобальный `X-API-Key` (full-access; фронтовая сторона — `VITE_API_KEY`, только dev-сборка, см. «API Authentication» в `docs/roles-and-access.md`); `/sync/*` требуют ещё и `X-Sync-Token`, а сессионному пользователю — роль из `CREDENTIAL_ADMIN_ROLES` (`require_sync_roles`, мягкая: ключ API без пользователя проходит — так ходит `scripts/enqueue-sync.py`). Скоуп/роли через `require_auth`/`get_dashboard_access`; демо-аккаунт read-only через `forbid_demo`
 - **Почта в console-режиме**: в production (`IS_PRODUCTION`) в лог пишутся только получатель и тема, тело письма (ссылка со
