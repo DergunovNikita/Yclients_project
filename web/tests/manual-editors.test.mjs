@@ -413,6 +413,7 @@ test('review: a failed load offers a retry; an empty answer leaves nothing to sa
   // and a superseded request (aborted by a newer one) is silent.
   const loadedStates = () => env.log.filter((entry) => entry[0] === 'markViewLoaded').length;
   const loaded = loadedStates();
+  assert.notEqual(loaded, 0, 'a drawn view is reported: the next load dims its rows instead of hiding them');
   env.stale.add(env.requestCount + 1);
   env.script(REVIEW.get, ok(REVIEW.rows));
   await filter.load.dispatch('click');

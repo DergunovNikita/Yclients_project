@@ -14,7 +14,8 @@ import {
   setSelectedPortalAccountId,
   USER_ADMIN_ROLES,
 } from './auth.js';
-// The `...With` names are the pure rules from adminPage.js; the same-named functions below bind them to this page's state.
+// The pure rules of adminPage.js; one imported as `...With` has a same-named function below that binds it to this page's
+// state.
 import {
   canLinkStaff as canLinkStaffWith,
   canManageMetricVisibility as canManageMetricVisibilityWith,
@@ -22,14 +23,14 @@ import {
   canManageYclientsCredentials as canManageYclientsCredentialsWith,
   createModalManager,
   fieldsSnapshot,
-  filterInitialPasswords as filterInitialPasswordsWith,
-  filterUsers as filterUsersWith,
+  filterInitialPasswords,
+  filterUsers,
   firstBranchPosition,
   invitesDeliverable as invitesDeliverableWith,
   isPlatformAdmin as isPlatformAdminWith,
   roleRank,
-  rolesForEdit as rolesForEditWith,
-  scopedBranches as scopedBranchesWith,
+  rolesForEdit,
+  scopedBranches,
   selectedPortalAccountId as selectedPortalAccountIdWith,
   staffLinkLabel as staffLinkLabelWith,
   tenantRequestGuard,
@@ -273,14 +274,6 @@ function showSuccess(message) {
   successEl.hidden = false;
 }
 
-function rolesForEdit(user) {
-  return rolesForEditWith(adminMeta, user);
-}
-
-function scopedBranches() {
-  return scopedBranchesWith(adminMeta, branches);
-}
-
 function renderRoleOptions(selectEl, dropdown, roles) {
   selectEl.innerHTML = roles
     .map((role) => `<option value="${escapeHtml(role)}">${escapeHtml(roleLabel(role))}</option>`)
@@ -290,7 +283,7 @@ function renderRoleOptions(selectEl, dropdown, roles) {
 
 function renderBranchOptions(selectEl, dropdown, selectedIds = [], multiple = true) {
   // A branch that left the tenant is not offered anew; one already assigned stays so it can be unticked.
-  const items = branchesForAssignment(scopedBranches(), selectedIds, inputDateValue(branchToday()));
+  const items = branchesForAssignment(scopedBranches(adminMeta, branches), selectedIds, inputDateValue(branchToday()));
   selectEl.innerHTML = items
     .map((branch) => `<option value="${escapeHtml(branch.id)}">${escapeHtml(branch.title)}</option>`)
     .join('');
@@ -584,7 +577,7 @@ function openEditModal(user) {
   hideFieldError(editErrorEl);
   editEmail.value = user.email;
   editName.value = user.full_name || '';
-  renderRoleOptions(editRoleSelect, editRoleDropdown, rolesForEdit(user));
+  renderRoleOptions(editRoleSelect, editRoleDropdown, rolesForEdit(adminMeta, user));
   editRoleSelect.value = user.role;
   renderBranchOptions(editBranchSelect, editBranchDropdown, user.company_ids || []);
   editRoleDropdown.syncFromNative();
@@ -1007,13 +1000,9 @@ function renderRowMenu(items) {
   </div>`;
 }
 
-function filterUsers(rows, query) {
-  return filterUsersWith(rows, query, { t, branchTitles });
-}
-
 function renderUsers() {
   const query = usersSearch.value || '';
-  const filtered = usersSort.apply(filterUsers(users, query));
+  const filtered = usersSort.apply(filterUsers(users, query, { t, branchTitles }));
   tableBody.innerHTML = filtered.length
     ? filtered
         .map((user) => {
@@ -1046,10 +1035,6 @@ function renderUsers() {
       }</td></tr>`;
 }
 
-function filterInitialPasswords(rows, query) {
-  return filterInitialPasswordsWith(rows, query, { branchTitles });
-}
-
 function resendCell(row) {
   if (!invitesDeliverable()) return `<span class="admin-card__hint">${escapeHtml(t('admin.invitesUnavailableShort'))}</span>`;
   const busy = pendingInvites.has(Number(row.user_id)) ? ' disabled' : '';
@@ -1063,7 +1048,7 @@ function renderInitialPasswordsTable() {
   }
   initialPasswordsSection.hidden = false;
   const query = initialPasswordsSearch.value || '';
-  const filtered = initialPasswordsSort.apply(filterInitialPasswords(initialPasswords, query));
+  const filtered = initialPasswordsSort.apply(filterInitialPasswords(initialPasswords, query, { branchTitles }));
   initialPasswordsBody.innerHTML = filtered.length
     ? filtered
         .map(

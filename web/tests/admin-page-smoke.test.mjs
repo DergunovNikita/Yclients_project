@@ -8,7 +8,7 @@ import test, { after, before } from 'node:test';
 const { createPage, until } = await import('./helpers/page-env.mjs');
 
 const ME = { id: 1, email: 'root@example.test', full_name: 'Root', role: 'platform_admin', portal_account_id: null, company_ids: [] };
-const ADMIN_META = { role: 'platform_admin', assignable_roles: ['owner'], can_manage_users: true, invites_deliverable: true };
+const ADMIN_META = { role: 'platform_admin', assignable_roles: ['owner'], invites_deliverable: true };
 const ACCOUNTS = [{ id: 1, label: 'Alpha', branch_count: 1 }, { id: 2, label: 'Beta', branch_count: 1 }];
 
 const MATRIX = {

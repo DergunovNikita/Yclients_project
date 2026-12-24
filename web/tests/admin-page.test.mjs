@@ -120,14 +120,6 @@ test('only the user-administration roles manage users; a manager and the staff r
   assert.deepEqual(allowed, ['platform_admin', 'owner', 'branch_admin']);
 });
 
-test('the explicit can_manage_users from the server beats the role in both directions', () => {
-  assert.equal(canManageUsers({ can_manage_users: true }, 'manager', ADMIN_ROLES), true);
-  assert.equal(canManageUsers({ can_manage_users: false }, 'owner', ADMIN_ROLES), false);
-  // Anything that is not a real boolean falls back to the role.
-  assert.equal(canManageUsers({ can_manage_users: 'false' }, 'owner', ADMIN_ROLES), true);
-  assert.equal(canManageUsers({ can_manage_users: null }, 'manager', ADMIN_ROLES), false);
-});
-
 test('the role from /auth/me is used first, the one from the admin meta only until it is known', () => {
   assert.equal(canManageUsers({ role: 'owner' }, null, ADMIN_ROLES), true);
   assert.equal(canManageUsers({ role: 'owner' }, 'manager', ADMIN_ROLES), false, 'the page role wins over the meta role');

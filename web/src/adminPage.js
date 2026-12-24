@@ -77,11 +77,8 @@ export function fieldsSnapshot(fields) {
 // The page's own role is `currentUserRole` (from /auth/me) until /auth/admin/meta answers with its `role`.
 const pageRole = (adminMeta, role) => role || adminMeta?.role;
 
-/** The server's explicit `can_manage_users` wins; otherwise the role decides (`adminRoles` is what `/auth/admin/*` accepts). */
+/** `adminRoles` is what `/auth/admin/*` accepts. */
 export function canManageUsers(adminMeta, role, adminRoles) {
-  if (typeof adminMeta?.can_manage_users === 'boolean') {
-    return adminMeta.can_manage_users;
-  }
   return adminRoles.has(pageRole(adminMeta, role));
 }
 

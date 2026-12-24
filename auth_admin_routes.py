@@ -294,7 +294,6 @@ async def admin_meta(
         'success': True,
         'data': {
             'role': actor.role,
-            'can_manage_users': True,
             'assignable_roles': assignable_roles(actor.role),
             'portal_account_id': actor.portal_account_id,
             'company_ids': None if actor.role == PLATFORM_ADMIN_ROLE else branch_ids,
