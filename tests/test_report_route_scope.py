@@ -136,3 +136,14 @@ async def test_a_branch_outside_the_scope_is_refused_before_the_comparison_windo
     own = await client.get(PATH, params={**REPORT, **half_a_window})
 
     assert (foreign.status_code, own.status_code) == (403, 400)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('person', ['staff_id', 'compare_staff_id'])
+async def test_an_unknown_person_is_named_before_a_broken_comparison_window(world, client, person):
+    """Two mistakes in one request: the person is named first, because the shared resolver runs before the window."""
+    _login('manager')
+
+    response = await client.get(PATH, params={**REPORT, person: NOBODY, 'compare_start_date': '2026-02-01'})
+
+    assert (response.status_code, response.json()['detail']) == (400, f'unknown {person}')
