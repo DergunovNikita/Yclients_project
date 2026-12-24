@@ -46,7 +46,10 @@ async function reloadPeople() {
 `admin.js:1244` (`provisionAllAccounts`): сервер возвращает `errors` — **массив строк** (`portal_account_provision.py:~185-205`), а экран берёт из него только длину и пишет «Пропущено без real email: N». Причины бывают
 другие: `Email already registered: …`, `Portal user id N is already taken`, `Staff company N is not assigned to a tenant`.
 
-**Правка:** при непустом `errors` показать сами строки: `renderAlert(errorEl, errors.join('; '))` рядом с «Создано: N». Ключ `admin.skippedNoRealEmail` и плейсхолдер `{skipped}` в `admin.accountsCreated` удалить во всех трёх локалях
+**Сделано 24.12.2026 с отступлением:** в сети владельца 65 действующих сотрудников без учётки и все без почты, поэтому дословный показ дал бы плашку из 65 строк. Отказы «Real email is required…» остались
+числом, как были (ключ `admin.skippedNoRealEmail` жив), словами показываются только остальные причины. Заодно тем же помощником закрыты удаление учётки и повторное приглашение.
+
+**Правка (исходный план):** при непустом `errors` показать сами строки: `renderAlert(errorEl, errors.join('; '))` рядом с «Создано: N». Ключ `admin.skippedNoRealEmail` и плейсхолдер `{skipped}` в `admin.accountsCreated` удалить во всех трёх локалях
 (плейсхолдеры сверяет `locale-parity.test.mjs`).
 
 **Камни:** у рассылки (`distributeCredentials`) `errors` — массив **объектов** `{email, reason}`, а здесь — строк; общий помощник не заводить. Обе плашки должны быть видны вместе: `renderAlert(errorEl, …)` звать **после** `showSuccess` (тот сам делает `hideAlerts()`), и не `showError`. Если затем не перечитается и список людей (п. 2), его ошибка займёт то же место — это приемлемо. Тексты английские и
