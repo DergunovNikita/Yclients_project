@@ -1,10 +1,12 @@
 """Which visits, clients, rebookings and extra services belong to an administrator.
 
-A lower layer of the dashboard: it reads `models`, `dashboard_filters`, `staff_roles`, `opz_events`, `kpi_groups` and
-`sync_control`, and nothing from `dashboard_service`, which imports it. An administrator has no visits of their own:
-a selected administrator's Overview takes the branch during their shifts (`administrator_service_scope`), and the
-Plan/fact rows share each record, rebooking and extra service out between the administrators on shift
-(`_admin_event_assignments`). Both read `staff_schedules` and fail closed without schedule coverage.
+A lower layer of the dashboard: it reads `config`, `models`, `dashboard_filters`, `staff_roles`, `opz_events`,
+`kpi_groups` and `sync_control`, and nothing from `dashboard_service`, which imports it. An administrator has no
+visits of their own: a selected administrator's Overview takes the branch during their shifts
+(`administrator_service_scope`), and the Plan/fact rows share each record, rebooking and extra service out between
+the administrators on shift (`_admin_event_assignments`). Both read `staff_schedules`. Without schedule coverage the
+Overview scope fails closed, while the hand-out falls back to the creator or the least loaded administrator and the
+caller only raises a warning (`staff_schedule_coverage_diagnostic`).
 """
 
 from __future__ import annotations
