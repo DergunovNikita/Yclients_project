@@ -107,8 +107,14 @@ def _iter_steps(lines: list[str]):
 
 def _collect_errors(lines: list[str]):
     errors = []
+    announced = False  # the current step has already reported its failure: the traceback below it is the same error
     for idx, line in enumerate(lines):
+        if STEP_RE.match(line):
+            announced = False
         if any(marker in line for marker in ERROR_MARKERS):
+            if announced and 'Traceback' in line:
+                continue
+            announced = True
             start = max(0, idx - 2)
             end = min(len(lines), idx + 4)
             errors.append((idx, lines[start:end]))

@@ -147,3 +147,25 @@ def test_a_step_that_raised_counts_as_a_failure(tmp_path):
 
     assert result == 1
     assert (summary.ok, summary.warn, summary.fail, len(summary.steps)) == (0, 1, 1, 1)
+
+
+def test_a_failure_with_its_traceback_counts_as_one_error(tmp_path):
+    """The summary shows five errors: a chained traceback taken for three would push real failures out of it."""
+    module = load_module()
+    chained = [
+        'Traceback (most recent call last):', '  File "driver.py", line 1, in execute', 'DriverError: broken pipe', '',
+        'The above exception was the direct cause of the following exception:', '',
+        'Traceback (most recent call last):', '  File "sync.py", line 2, in step', 'OperationalError: broken pipe',
+    ]
+    lines = [
+        '  ✗ Ошибка: broken pipe', *chained, '  [WARN] Goods: 1.0 сек',
+        '  ✗ Ошибка: broken pipe', *chained, '  [WARN] Clients: 1.0 сек',
+        # A traceback nobody announced is an error of its own.
+        *chained[:3],
+    ]
+
+    errors = module._summarize_lines(lines).errors
+
+    assert [lines[index] for index, _ in errors] == [
+        '  ✗ Ошибка: broken pipe', '  ✗ Ошибка: broken pipe', 'Traceback (most recent call last):',
+    ]

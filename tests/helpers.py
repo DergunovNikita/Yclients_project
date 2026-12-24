@@ -15,8 +15,8 @@ from models import Base
 def cached_password_hash(password: str) -> str:
     """bcrypt hash of `password`, computed once per process.
 
-    A real hash costs ~0.2 s, and fixtures that only need a stored hash (not a salted fresh one)
-    would pay it on every test. Tests that check hashing itself call `hash_password` directly.
+    For fixtures that only need a stored hash, not a freshly salted one. Tests that check hashing itself call
+    `hash_password` directly.
     """
     return hash_password(password)
 

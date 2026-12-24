@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -284,15 +285,16 @@ def _alert_code():
 
 
 def test_the_alert_mail_is_sent_by_the_applications_own_mail_code(monkeypatch):
-    """Catches a rename in `auth_service`: the alert would fail for good, noted only in a journal nobody reads."""
-    sent = []
+    """Catches a function of `auth_service` renamed or reshaped: the alert would stop, noted only in a journal."""
+    # The autospec also refuses a call that no longer fits the real function's parameters.
+    send = create_autospec(auth_service.send_auth_email)
     monkeypatch.setattr(auth_service, 'email_is_deliverable', lambda: True)
-    monkeypatch.setattr(auth_service, 'send_auth_email', lambda *message: sent.append(message))
+    monkeypatch.setattr(auth_service, 'send_auth_email', send)
     monkeypatch.setattr(sys, 'argv', ['-', 'owner@example.test', 'disk is full'])
 
     exec(_alert_code(), {})
 
-    [(recipient, _subject, body)] = sent
+    recipient, _subject, body = send.call_args.args
     assert recipient == 'owner@example.test'
     assert 'disk is full' in body
 
