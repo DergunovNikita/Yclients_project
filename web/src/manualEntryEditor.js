@@ -7,7 +7,7 @@ import { idListParam, parseIdList, selectedValues, setSelectedValues } from './m
 import { isHalfTypedDay } from './reportingWindow.js';
 
 /**
- * @param config.view         view name for request scoping and `viewsWithData`
+ * @param config.view         view name for request scoping and `host.markViewLoaded`
  * @param config.filter       the pickers: `{ <periodField>, branch, load }` plus `staff` where the editor has one;
  *                            branch and staff are multiple selects, their loaded scope is a comma-separated id list
  * @param config.periodField  name of the period picker in `filter` and in the filter scope: `'month'` (default) or `'day'`
@@ -26,7 +26,7 @@ import { isHalfTypedDay } from './reportingWindow.js';
  *                            `collect()` lists every row as `{ key, cells, server, previous }` (`previous` is what the
  *                            row's `previous_value` would be), `apply([{ key, cells }])` types the cells back in
  * @param host  dashboard services: fetchJson, postJson, beginViewRequest, clearError, showError,
- *              setFilterLoading, loadSyncStatus, viewsWithData, isSupersededRequest,
+ *              setFilterLoading, loadSyncStatus, markViewLoaded, isSupersededRequest,
  *              updateFloatingEditorSave, refreshStaffForBranch, refilterForPeriod, guard, filterDropdowns,
  *              and optionally `drafts` (editorDrafts.js controller)
  */
@@ -187,7 +187,7 @@ export function createManualEntryEditor(config, host) {
     try {
       await editor.loadEditor({ signal: request.signal, restore: true });
       if (!request.isCurrent()) return;
-      host.viewsWithData.add(config.view);
+      host.markViewLoaded(config.view);
       host.clearError();
       await syncStatus;
     } catch (error) {

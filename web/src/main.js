@@ -416,8 +416,6 @@ const editorHost = {
   showError,
   setFilterLoading,
   loadSyncStatus,
-  // The editors only ever add to it; here that also lifts the loader at the render point.
-  viewsWithData: { add: markViewLoaded },
   markViewLoaded,
   isSupersededRequest,
   updateFloatingEditorSave,

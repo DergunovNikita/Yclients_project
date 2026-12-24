@@ -140,9 +140,7 @@ export function makeEnv() {
     loadSyncStatus: async () => {
       log.push(['loadSyncStatus']);
     },
-    viewsWithData: {
-      add: (view) => log.push(['viewsWithData', view]),
-    },
+    markViewLoaded: (view) => log.push(['markViewLoaded', view]),
     // The real one reloads the list (people absent from it drop out of the pick), then runs the view's own load.
     refreshStaffForBranch: async (filter, loadView) => {
       log.push(['refreshStaffForBranch', (filter.day || filter.month).id]);

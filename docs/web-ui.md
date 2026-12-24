@@ -110,7 +110,7 @@
 - **Режим решает уже показанное**: дашборд — `viewsWithData.has(view) ? 'refresh' : 'first'` в `beginViewRequest`; отчёты — `refresh`, если есть
   кэшированная копия или на экране тот же отчёт (`state.renderedReportId`), иначе `first` (с `charts.clear()` и пустым `els.content`).
   `renderedReportId` сбрасывают ошибка без данных, неверный период, закрытый скоуп ссылки, `clear()` и `showCatalog()`.
-- **Остановка**: успешная загрузка снимает индикатор в точке рендера — `markViewLoaded(view)` (он же `viewsWithData.add`; через него и редакторы
+- **Остановка**: успешная загрузка снимает индикатор в точке рендера — `markViewLoaded(view)` (через него и редакторы
   ручных фактов) — **до** `await syncStatus`, иначе `finally` ждал бы `sync_status`. Любое другое завершение идёт через `finish()`, который
   `beginViewRequest` оборачивает (`stopLoaderWithRequest`): гасит индикатор только у **текущего** запроса (вытесненный не гасит индикатор нового).
   `setActiveView` гасит индикатор прерванных видов, `portal:session-transition` — все; `startSession` запускает `first` активного вида и

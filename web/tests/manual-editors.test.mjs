@@ -411,7 +411,7 @@ test('review: a failed load offers a retry; an empty answer leaves nothing to sa
 
   // An answer for a request that is no longer the current one is not reported as loaded and raises no error,
   // and a superseded request (aborted by a newer one) is silent.
-  const loadedStates = () => env.log.filter((entry) => entry[0] === 'viewsWithData').length;
+  const loadedStates = () => env.log.filter((entry) => entry[0] === 'markViewLoaded').length;
   const loaded = loadedStates();
   env.stale.add(env.requestCount + 1);
   env.script(REVIEW.get, ok(REVIEW.rows));
