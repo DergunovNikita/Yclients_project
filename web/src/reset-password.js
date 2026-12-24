@@ -28,12 +28,14 @@ form.addEventListener('submit', async (event) => {
         method: 'POST',
         body: JSON.stringify({ token, password }),
       });
-      successEl.textContent = `${t('reset.success')} ${t('reset.redirecting')}`;
-      successEl.hidden = false;
-      setTimeout(() => {
-        window.location.href = '/login.html';
-      }, 1500);
     });
+    // The token is spent: a second press before the page leaves would only answer with an error over the success.
+    submitBtn.disabled = true;
+    successEl.textContent = `${t('reset.success')} ${t('reset.redirecting')}`;
+    successEl.hidden = false;
+    setTimeout(() => {
+      window.location.href = '/login.html';
+    }, 1500);
   } catch (error) {
     showError(errorEl, error.message);
   }
