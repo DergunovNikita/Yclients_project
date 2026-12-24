@@ -1052,6 +1052,7 @@ async def test_branch_admin_cannot_manage_yclients_credentials(auth_db, monkeypa
 async def broken_credential(auth_db, monkeypatch):
     """A saved credential YClients refused: the sync skips it until somebody enters working keys."""
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     credential = new_credential(
         portal_account_id=1, title='Main', partner_token='partner-1', login='login-1', password='password-1'
     )
