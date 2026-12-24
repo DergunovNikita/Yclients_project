@@ -1985,3 +1985,129 @@ async def test_year_over_year_history_opens_at_a_service_payment_in_the_last_min
     assert report['period']['start'] == '2024-12-31'
     assert (years[2024]['revenue'], years[2024]['appointments']) == (100.0, 0)
     assert years[2025]['appointments'] == 1
+
+
+async def _year_and_its_months(async_session, year):
+    report = await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), allowed_company_ids=[1],
+    )
+    year_row = next(row for row in table_rows(report, 'years') if row['year'] == year)
+    return year_row, {row['month']: row for row in table_rows(report, 'months') if row['year'] == year}
+
+
+def _hidden_by_the_gap(row, covered_row):
+    """Metrics a coverage gap blanked: known when every source is covered, `None` without it."""
+    return {metric for metric, value in row.items() if value is None and covered_row.get(metric) is not None}
+
+
+VISIT_FIGURES = {'appointments', 'extra_service_count', 'unique_clients', 'visits_per_client'}
+MONEY_FIGURES = {'revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'avg_check'}
+# Every OPZ figure the world below has a value for: both of its visits are first visits, so "after a repeat visit"
+# has no rate to hide.
+OPZ_FIGURES = {'opz_qty', 'opz_pct', 'opz_first_visit_qty', 'opz_first_visit_pct', 'opz_repeat_visit_qty'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('gap, hidden_in_the_year, months_in_the_gap', [
+    ('no_visits_source', VISIT_FIGURES | OPZ_FIGURES | MONEY_FIGURES, range(1, 13)),
+    ('no_payments_source', MONEY_FIGURES, range(1, 13)),
+    ('rebooked_visits_beyond_coverage', OPZ_FIGURES, (1, 2)),
+])
+async def test_year_over_year_hides_the_same_metrics_in_a_year_and_in_its_months(
+    async_session,
+    freeze_now,
+    gap,
+    hidden_in_the_year,
+    months_in_the_gap,
+):
+    """What a coverage gap blanks in the yearly row it blanks in every month it reaches, and nothing more.
+
+    Catches a metric masked for the year and forgotten for the month (the month would show a false zero), or the
+    reverse.
+    """
+    freeze_now(REPORT_NOW_2026)
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=1, name='Master', position='Барбер', company_id=1),
+        Client(id=1, name='January', company_id=1),
+        Client(id=2, name='February', company_id=1),
+    ])
+    await async_session.flush()
+    for visit_id, client_id, month in ((1, 1, 1), (3, 2, 2)):
+        visit_day = date(2025, month, 10)
+        async_session.add_all([
+            Appointment(
+                id=visit_id, company_id=1, staff_id=1, client_id=client_id, date=visit_day,
+                datetime=datetime(2025, month, 10, 10), attendance=1,
+            ),
+            # Rebooked on the day of the visit for a day of 2026, so the event rests on a visit of the next year.
+            Appointment(
+                id=visit_id + 1, company_id=1, staff_id=1, client_id=client_id, date=date(2026, month + 1, 10),
+                create_date=datetime(2025, month, 10, 12), attendance=0,
+            ),
+            FinancialTransaction(
+                id=visit_id, company_id=1, master_id=1, record_id=visit_id, sold_item_id=10,
+                sold_item_type='service', date=datetime(2025, month, 10, 12), amount=1000.0,
+            ),
+        ])
+    states = {state.source: state for state in _yoy_source_states(1, date(2025, 1, 1), date(2026, 12, 31))}
+    async_session.add_all(states.values())
+    await async_session.commit()
+    covered_year, covered_months = await _year_and_its_months(async_session, 2025)
+
+    if gap == 'no_visits_source':
+        await async_session.delete(states['appointments_detail'])
+    elif gap == 'no_payments_source':
+        await async_session.delete(states['financial_transactions_detail'])
+    else:
+        for state in states.values():
+            state.period_end = date(2025, 12, 31)
+    await async_session.commit()
+    year, months = await _year_and_its_months(async_session, 2025)
+
+    assert _hidden_by_the_gap(year, covered_year) == hidden_in_the_year
+    for month in months_in_the_gap:
+        known_before = {metric for metric in hidden_in_the_year if covered_months[month].get(metric) is not None}
+        assert _hidden_by_the_gap(months[month], covered_months[month]) == known_before, month
+
+
+@pytest.mark.asyncio
+async def test_year_over_year_month_outside_the_history_has_no_figures_and_names_no_missing_source(
+    async_session,
+    freeze_now,
+):
+    """A month before the first record or after today is not a hole in the sync: no figures, nothing "missing"."""
+    freeze_now(REPORT_NOW_2026)
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=1, name='Master', position='Барбер', company_id=1),
+        Client(id=1, name='Client', company_id=1),
+    ])
+    await async_session.flush()
+    async_session.add_all([
+        Appointment(
+            id=1, company_id=1, staff_id=1, client_id=1, date=date(2025, 3, 10),
+            datetime=datetime(2025, 3, 10, 10), attendance=1,
+        ),
+        FinancialTransaction(
+            id=1, company_id=1, master_id=1, record_id=1, sold_item_id=10, sold_item_type='service',
+            date=datetime(2025, 3, 10, 12), amount=1000.0,
+        ),
+        *_yoy_source_states(1, date(2025, 1, 1), date(2026, 12, 31)),
+    ])
+    await async_session.commit()
+
+    report = await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), allowed_company_ids=[1],
+    )
+    months = {(row['year'], row['month']): row for row in table_rows(report, 'months')}
+    not_figures = {'year', 'month', 'month_label', 'source_status', 'missing_components'}
+
+    for outside in ((2025, 1), (2025, 2), (2026, 9), (2026, 12)):
+        row = months[outside]
+        assert {key for key, value in row.items() if key not in not_figures and value is not None} == set(), outside
+        assert (row['source_status'], row['missing_components']) == ('partial', []), outside
+    first_month = months[(2025, 3)]
+    assert (first_month['revenue'], first_month['appointments'], first_month['source_status']) == (1000.0, 1.0, 'ready')

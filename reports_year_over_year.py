@@ -589,39 +589,33 @@ def _year_over_year_missing_sources(
     return sorted(missing)
 
 
-# The keys `_opz_split_fields` fills, so the masks below cannot miss one it gains.
+# The keys `_opz_split_fields` fills, so the mask below cannot miss one it gains.
 OPZ_SPLIT_METRICS = tuple(_opz_split_fields(0.0, 0.0, 0, 0))
+VISIT_METRICS = ('appointments', 'extra_service_count', 'unique_clients', 'visits_per_client')
+OPZ_METRICS = ('opz_qty', 'opz_pct', *OPZ_SPLIT_METRICS)
+REVENUE_METRICS = ('revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'avg_check')
+# A month carries fewer metrics than a year, and the mask only touches the ones a row has.
+MONTH_METRICS = (
+    'revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'appointments', 'avg_check', *OPZ_METRICS,
+)
 
 
-def _mask_unknown_year_metrics(
-    row: dict[str, Any],
-    missing_sources: list[str],
-) -> None:
-    """Do not expose partial aggregates as factual zeroes or complete sums."""
-    missing = set(missing_sources)
-    appointments_known = 'appointments_detail' not in missing
-    financials_known = 'financial_transactions_detail' not in missing
+def _mask_unknown_metrics(row: dict[str, Any], missing_sources: list[str], opz_missing: list[str]) -> None:
+    """Blank the metrics of a yearly or monthly row its sources do not cover: no partial sum, no factual zero.
 
-    if not appointments_known:
-        for metric in (
-            'appointments',
-            'extra_service_count',
-            'unique_clients',
-            'visits_per_client',
-            'opz_qty',
-            'opz_pct',
-            *OPZ_SPLIT_METRICS,
-        ):
-            row[metric] = None
-
-    if not (appointments_known and financials_known):
-        for metric in (
-            'revenue',
-            'service_revenue',
-            'goods_revenue',
-            'topup_revenue',
-            'avg_check',
-        ):
+    `opz_missing` is the gap of the visits the row's OPZ events rest on: it hides OPZ and leaves the rest.
+    """
+    visits_known = 'appointments_detail' not in missing_sources
+    payments_known = 'financial_transactions_detail' not in missing_sources
+    unknown: tuple[str, ...] = ()
+    if not visits_known:
+        unknown += VISIT_METRICS
+    if not visits_known or 'appointments_detail' in opz_missing:
+        unknown += OPZ_METRICS
+    if not (visits_known and payments_known):
+        unknown += REVENUE_METRICS
+    for metric in unknown:
+        if metric in row:
             row[metric] = None
 
 
@@ -704,76 +698,55 @@ def _monthly_yoy_rows(
     for month, values in monthly.items():
         month_start = date(year, month, 1)
         month_end = date(year + (month == 12), 1 if month == 12 else month + 1, 1) - timedelta(days=1)
-        in_activity_period = month_end >= period_start and month_start <= period_end
+        label = {'year': year, 'month': month, 'month_label': f'{month:02d}'}
+        if month_end < period_start or month_start > period_end:
+            # Before the first record or after today: not a hole in the sync, so no source is named.
+            rows.append({**label, **dict.fromkeys(MONTH_METRICS), 'source_status': 'partial', 'missing_components': []})
+            continue
         slice_start = max(month_start, period_start)
         slice_end = min(month_end, period_end)
-        missing_sources = (
-            _year_over_year_missing_sources(
-                state_by_key,
-                scope_company_ids,
-                slice_start,
-                slice_end,
-                YOY_SOURCES,
-                (appointment_dependencies or {}).get(month),
-                reporting_windows,
-            )
-            if in_activity_period
-            else []
+        missing_sources = _year_over_year_missing_sources(
+            state_by_key,
+            scope_company_ids,
+            slice_start,
+            slice_end,
+            YOY_SOURCES,
+            (appointment_dependencies or {}).get(month),
+            reporting_windows,
         )
-        # Mirrors the annual row: an OPZ-only coverage gap hides OPZ but not revenue or visits.
-        opz_missing = (
-            _year_over_year_missing_sources(
-                state_by_key,
-                scope_company_ids,
-                slice_start,
-                slice_end,
-                required_sources=('appointments_detail',),
-                appointment_dependencies=(opz_dependencies or {}).get(month),
-                reporting_windows=reporting_windows,
-            )
-            if in_activity_period
-            else []
+        opz_missing = _year_over_year_missing_sources(
+            state_by_key,
+            scope_company_ids,
+            slice_start,
+            slice_end,
+            required_sources=('appointments_detail',),
+            appointment_dependencies=(opz_dependencies or {}).get(month),
+            reporting_windows=reporting_windows,
         )
-        appointments_known = 'appointments_detail' not in missing_sources
-        financials_known = 'financial_transactions_detail' not in missing_sources
-        revenue_known = appointments_known and financials_known
-        opz_known = in_activity_period and appointments_known and 'appointments_detail' not in opz_missing
-        opz_qty = float((opz_counts or {}).get(month, 0.0)) if opz_known else None
-        opz_split = (
-            _opz_split_fields(
-                *(float(counts.get(month, 0.0)) for counts in opz_split_counts),
-                values['appointments'],
-                values['first_visits'],
-            )
-            if opz_known
-            else dict.fromkeys(OPZ_SPLIT_METRICS)
-        )
-        # Same formula as the annual row: revenue over completed visits. A month with
-        # no visits has no average check rather than a zero one.
-        avg_check = (
-            values['revenue'] / values['appointments']
-            if in_activity_period and revenue_known and values['appointments']
-            else None
-        )
-        rows.append({
-            'year': year,
-            'month': month,
-            'month_label': f'{month:02d}',
-            'revenue': values['revenue'] if in_activity_period and revenue_known else None,
-            'service_revenue': values['service_revenue'] if in_activity_period and revenue_known else None,
-            'goods_revenue': values['goods_revenue'] if in_activity_period and revenue_known else None,
-            'topup_revenue': values['topup_revenue'] if in_activity_period and revenue_known else None,
-            'appointments': values['appointments'] if in_activity_period and appointments_known else None,
-            'avg_check': avg_check,
+        opz_qty = float((opz_counts or {}).get(month, 0.0))
+        visits = values['appointments']
+        row = {
+            **label,
+            'revenue': values['revenue'],
+            'service_revenue': values['service_revenue'],
+            'goods_revenue': values['goods_revenue'],
+            'topup_revenue': values['topup_revenue'],
+            'appointments': visits,
+            # Same formulas as the annual row. A month with no visits has no average check and no rate
+            # rather than zero ones.
+            'avg_check': values['revenue'] / visits if visits else None,
             'opz_qty': opz_qty,
-            # Like avg_check: a month without visits has no rate rather than a zero one.
-            'opz_pct': 100.0 * opz_qty / values['appointments'] if opz_known and values['appointments'] else None,
-            **opz_split,
-            'source_status': (
-                'ready' if in_activity_period and not missing_sources and not opz_missing else 'partial'
+            'opz_pct': 100.0 * opz_qty / visits if visits else None,
+            **_opz_split_fields(
+                *(float(counts.get(month, 0.0)) for counts in opz_split_counts),
+                visits,
+                values['first_visits'],
             ),
+            'source_status': 'partial' if missing_sources or opz_missing else 'ready',
             'missing_components': sorted({*missing_sources, *opz_missing}),
-        })
+        }
+        _mask_unknown_metrics(row, missing_sources, opz_missing)
+        rows.append(row)
     return rows
 
 
@@ -949,10 +922,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         if year_row['missing_components']:
             year_row['source_status'] = 'partial'
         year_row['coverage'] = 'Полное' if year_row['source_status'] == 'ready' else 'Неполное'
-        _mask_unknown_year_metrics(year_row, technical_missing)
-        if 'appointments_detail' in opz_missing:
-            for metric in ('opz_qty', 'opz_pct', *OPZ_SPLIT_METRICS):
-                year_row[metric] = None
+        _mask_unknown_metrics(year_row, technical_missing, opz_missing)
         year_rows.append(year_row)
         monthly_by_year[year] = _monthly_yoy_rows(
             year,
