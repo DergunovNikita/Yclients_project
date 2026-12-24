@@ -11,12 +11,15 @@ os.environ.setdefault('APP_ENV', 'test')
 
 from collections.abc import AsyncGenerator
 
+import bcrypt
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Integer, event, text
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 import clock
 from clock import utcnow
@@ -64,6 +67,11 @@ from models import (
     Transaction,
     Base,
 )
+
+# The production cost (12 rounds, about 0.2 s a hash) proves nothing in a test, so hash with bcrypt's minimum. This has
+# to run before anything imports `auth_service`, which hashes a password at import: keep it out of the imports above.
+_production_gensalt = bcrypt.gensalt
+bcrypt.gensalt = lambda rounds=4, prefix=b'2b': _production_gensalt(4, prefix)
 
 
 PUBLIC_TABLES = [
@@ -190,6 +198,17 @@ ASYNC_SESSION_TABLES = PUBLIC_TABLES + [
 ]
 
 
+def _sqlite_schema_script() -> str:
+    """The DDL of `create_all` as one script: every test builds the schema, and this is ten times cheaper to run."""
+    dialect = sqlite.dialect()
+    tables = [table for table in Base.metadata.sorted_tables if table in ASYNC_SESSION_TABLES]
+    ddl = [element for table in tables for element in (CreateTable(table), *map(CreateIndex, table.indexes))]
+    return ''.join(f'{element.compile(dialect=dialect)};\n' for element in ddl)
+
+
+SQLITE_SCHEMA_SCRIPT = _sqlite_schema_script()
+
+
 def async_postgres_url() -> str | None:
     """The database `async_session` runs on instead of in-memory SQLite, when the environment names one."""
     return os.environ.get(ASYNC_DATABASE_URL_VARIABLE) or None
@@ -249,7 +268,8 @@ async def async_session() -> AsyncGenerator[AsyncSession, None]:
         engine = create_async_engine('sqlite+aiosqlite:///:memory:')
         async with engine.begin() as conn:
             await conn.execute(text("ATTACH DATABASE ':memory:' AS system"))
-            await conn.run_sync(Base.metadata.create_all, tables=ASYNC_SESSION_TABLES)
+            raw = await conn.get_raw_connection()
+            await raw.driver_connection.executescript(SQLITE_SCHEMA_SCRIPT)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     async with session_factory() as session:
         if postgres_url:
