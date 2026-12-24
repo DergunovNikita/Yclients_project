@@ -462,15 +462,19 @@ export function initReports({
     els.levelField.hidden = !visible;
   }
 
-  async function loadStaff(desiredStaffIds = selectedValues(els.staff), desiredLevels = chosenLevels(els.level)) {
+  // Without arguments the choice on screen is kept, and it is read only once the list is here: a person chosen while it
+  // was loading has already reloaded the report. An empty array is a choice too: nobody.
+  async function loadStaff(desiredStaffIds, desiredLevels) {
+    const wantedStaffIds = () => desiredStaffIds ?? selectedValues(els.staff);
+    const wantedLevels = () => desiredLevels ?? chosenLevels(els.level);
     // The list itself depends only on branch + period. Unchanged since the last successful
     // load (e.g. another report card in the same scope, or a back/forward that repeats it),
     // it only needs the selection moved to whatever ids this location asks for.
     if (state.staffLoaded && state.staffParamsKey === staffParamsKey()) {
-      const kept = keepListed(desiredStaffIds, state.staffIds);
+      const kept = keepListed(wantedStaffIds(), state.staffIds);
       setSelectedValues(els.staff, kept);
       refreshSelect(els.staff);
-      renderLevels(kept.length ? [] : desiredLevels);
+      renderLevels(kept.length ? [] : wantedLevels());
       return 'ready';
     }
     state.staffLoaded = false;
@@ -488,7 +492,7 @@ export function initReports({
       });
       if (!request.isCurrent()) return 'superseded';
       const staff = payload.data || [];
-      const selected = keepListed(desiredStaffIds, staff.map((person) => person.id));
+      const selected = keepListed(wantedStaffIds(), staff.map((person) => person.id));
       const singleBranch = selectedValues(els.branch).length === 1;
       els.staff.innerHTML = staffFilterOptions(staff, { singleBranch, translate: t })
         .map(({ value, text, name }) => optionHtml(value, text, selected, name))
@@ -497,7 +501,7 @@ export function initReports({
       state.staffLoaded = true;
       state.staffIds = staff.map((person) => person.id);
       state.staffItems = staff;
-      renderLevels(selected.length ? [] : desiredLevels);
+      renderLevels(selected.length ? [] : wantedLevels());
       state.staffParamsKey = staffParamsKey();
       clearFilterWarning();
       return 'ready';

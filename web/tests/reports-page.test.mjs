@@ -120,3 +120,69 @@ test('a report snapshot names the branch its data was asked for with, not what t
   const caption = page.document.querySelector('.table-snapshot-sheet__caption p')?.textContent || '';
   assert.equal(caption.includes('Open'), true);
 });
+
+const PEOPLE = [
+  { id: 11, name: 'Ann', category: 'barber', company_id: 1, company_title: 'Open' },
+  { id: 12, name: 'Bob', category: 'barber', company_id: 1, company_title: 'Open' },
+];
+const staffSelect = () => page.document.getElementById('report-staff');
+const chosenStaff = () => Array.from(staffSelect().options).filter((option) => option.selected).map((option) => option.value);
+const chooseStaff = (id) => {
+  Array.from(staffSelect().options).forEach((option) => { option.selected = option.value === id; });
+  staffSelect().dispatchEvent(new page.window.Event('change', { bubbles: true }));
+};
+const lastStaffAsked = () => page.requestsTo(DATA).at(-1).query.staff_ids;
+
+async function openStaffReport(search = '&staff_ids=11') {
+  routes['GET /dashboard/reports'] = () => ({
+    data: [{
+      id: 'r1', title: 'R1', description: '', group: 'g', themes: [], roles: [], filters: { date_range: true, staff: true },
+    }],
+  });
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
+  await openBranchReport();
+  page.window.history.replaceState({}, '', `/reports/r1?start_date=2026-08-01&end_date=2026-08-31&company_ids=1${search}`);
+  await controller.loadFromLocation();
+  await settle();
+}
+
+test('an employee chosen while the list of a new period is loading stays chosen when it arrives', async () => {
+  await openStaffReport();
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['11'], '11']);
+
+  let release;
+  routes['GET /dashboard/staff'] = () => new Promise((resolve) => { release = () => resolve({ data: PEOPLE }); });
+  change('report-end', '2026-08-30');
+  await until(() => release, 'the employee list to be asked for');
+  chooseStaff('12');
+  release();
+  await settle();
+  assert.deepEqual([chosenStaff(), lastStaffAsked()], [['12'], '12']);
+});
+
+test('a link naming nobody clears the employee chosen before, over the same list and over a new one', async () => {
+  await openStaffReport();
+  for (const end of ['2026-08-31', '2026-08-30']) {
+    chooseStaff('12');
+    page.window.history.replaceState({}, '', `/reports/r1?start_date=2026-08-01&end_date=${end}&company_ids=1`);
+    await controller.loadFromLocation();
+    await settle();
+    assert.deepEqual([chosenStaff(), lastStaffAsked()], [[], undefined], `period ending ${end}`);
+  }
+});
+
+test('Retry after a failed employee list keeps the employee chosen since', async () => {
+  await openStaffReport();
+  routes['GET /dashboard/staff'] = () => ({ status: 500, body: { detail: 'staff-down' } });
+  change('report-end', '2026-08-30');
+  const retry = () => page.document.querySelector('#reports-filter-warning button');
+  await until(retry, 'the warning with Retry');
+  await settle();
+  chooseStaff('12');
+  await settle();
+
+  routes['GET /dashboard/staff'] = () => ({ data: PEOPLE });
+  retry().click();
+  await until(() => page.document.getElementById('reports-filter-warning').hidden, 'the warning to go');
+  assert.deepEqual(chosenStaff(), ['12']);
+});
