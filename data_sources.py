@@ -21,6 +21,8 @@ from yclients_api import YClientsAPI
 from yclients_credentials import decrypt_secret
 
 SOURCE_YCLIENTS = 'yclients'
+# The invented branches of the demo tenant: no adapter serves them, a sync and a production write skip them.
+DEMO_SOURCE_TYPE = 'demo'
 SUPPORTED_SOURCE_TYPES = (SOURCE_YCLIENTS,)
 DATA_SOURCE_FAILED_DETAIL = 'Data source authentication failed'
 

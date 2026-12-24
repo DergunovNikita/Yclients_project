@@ -28,7 +28,8 @@ from auth_hierarchy import TENANT_OWNER_ROLE
 from auth_service import generate_bootstrap_password, hash_password, normalize_email
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from database import init_database
-from demo_activity import DEMO_SOURCE_TYPE, WINDOW_DAYS, top_up_demo
+from data_sources import DEMO_SOURCE_TYPE
+from demo_activity import WINDOW_DAYS, top_up_demo
 from models import (
     Company,
     PortalAccount,

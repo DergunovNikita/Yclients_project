@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, or_, select, true
 import clock
 from dashboard_filters import factual_branch_date
 from dashboard_service import PLAN_SETTINGS_SOURCE
+from data_sources import DEMO_SOURCE_TYPE
 from models import (
     KPI_HISTORY_START,
     KPI_OPEN_END,
@@ -53,7 +54,6 @@ from plan_values import calculate_plan_settings_metrics, normalize_plan_settings
 from report_common import month_end, month_starts
 from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE, SyncControlService
 
-DEMO_SOURCE_TYPE = 'demo'
 # Holds the last branch day the demo was topped up for.
 DEMO_TOP_UP_STATE_KEY = 'last_demo_top_up_day'
 # Half a year, so that a quarter has the previous one to be compared with.

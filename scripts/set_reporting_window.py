@@ -28,11 +28,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from dashboard_filters import factual_branch_date
+from data_sources import DEMO_SOURCE_TYPE
 from database import build_async_database_url
 from models import Company
 
 CLEAR_KEYWORDS = ('none', 'null', 'clear')
-DEMO_SOURCE_TYPE = 'demo'
 BOUNDS = ('start', 'end')
 
 

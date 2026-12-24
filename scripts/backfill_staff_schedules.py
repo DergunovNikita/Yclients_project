@@ -18,6 +18,7 @@ from sqlalchemy import func
 
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from dashboard_filters import factual_branch_date
+from data_sources import DEMO_SOURCE_TYPE
 from database import init_database
 from models import Appointment, Company
 from sync_control import SyncControlService
@@ -27,8 +28,6 @@ from yclients_credentials import (
     load_active_credentials_sync,
     load_credentials_for_companies_sync,
 )
-
-DEMO_SOURCE_TYPE = 'demo'
 
 
 def _parse_date(value: str) -> date:
