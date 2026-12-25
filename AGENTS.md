@@ -309,8 +309,9 @@ TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_t
 
 **Метка `postgres_only`** — тест доходит до кода, у которого нет второй реализации для SQLite: выбор визитов администратора по сменам
 (`administrator_service_scope`, SQL-условие с `timezone()`). Таким тестам `async_session` даёт PostgreSQL из `TEST_ASYNC_DATABASE_URL` или
-`TEST_DATABASE_URL` (обычный `pytest` с одной `TEST_DATABASE_URL` гоняет на PostgreSQL только их, остальное — на SQLite); без обеих
-переменных тест локально пропускается, а при `CI=true` падает: `deploy-vm.yml` задаёт `TEST_DATABASE_URL` на каждый пуш. Новый тест,
+`TEST_DATABASE_URL` (обычный `pytest` с одной `TEST_DATABASE_URL` гоняет на PostgreSQL только их, остальное — на SQLite; схемы базы
+при этом тоже дропаются, поэтому не параллельно с другим прогоном на той же базе); без обеих переменных тест локально пропускается, а
+при `CI=true` падает: `deploy-vm.yml` задаёт `TEST_DATABASE_URL` на пуш в `main` и на каждый PR. Новый тест,
 который открывает Обзор, План/факт или отчёт под выбранным администратором со сменами, помечается так же — без метки он упадёт на SQLite
 с `no such function: timezone`. Ветку «для SQLite» в боевой код ради теста не добавлять.
 

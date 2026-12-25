@@ -1167,9 +1167,11 @@ async def test_postgres_schedule_condition_matches_the_python_rule(pg_session_fa
         StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 13), slot_from=time(9), slot_to=time(9)),
     ]
     # Moscow is UTC+3, Yekaterinburg UTC+5. Edges: a shift starts inclusively and ends exclusively; the morning
-    # after an overnight shift still belongs to the shift's own day; 21:30 UTC is already the next local day.
+    # after an overnight shift still belongs to the shift's own day; 21:30 UTC is already the next local day; the
+    # small hours of the day an overnight shift only starts on (00:30 on the 11th) are nobody's.
     visits_utc = {
         1: [
+            datetime(2025, 3, 10, 21, 30),
             datetime(2025, 3, 10, 6, 59), datetime(2025, 3, 10, 7, 0), datetime(2025, 3, 10, 8, 59),
             datetime(2025, 3, 10, 9, 0), datetime(2025, 3, 11, 18, 59), datetime(2025, 3, 11, 19, 0),
             datetime(2025, 3, 11, 21, 30), datetime(2025, 3, 11, 22, 59), datetime(2025, 3, 11, 23, 0),
