@@ -208,7 +208,6 @@ async def link_staff(
                 {mirror_id: staff_id},
                 actor_user_id=actor_user_id,
                 portal_account_id=portal_account_id,
-                delete_sources=True,
             )
             moved += len(moves)
     except MergeRefused as exc:
