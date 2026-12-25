@@ -59,7 +59,7 @@
   вызов — `TypeError`, а не молчаливое «истории нет»). Каждый путь, присоединяющий `ACTIVE_GROUP_LINK`, получает его
   `await group_timeline(db)` в своём async-вызывающем и передаёт построителю запроса параметром (синхронные построители БД не трогают):
   `_revenue_block`, `fetch_top_services` (счётная и платная части), `_service_group_stmt`, `_extra_service_revenue_by_staff`,
-  `_admin_extra_services_by_staff`, `reports_year_over_year._yoy_appointment_facts`. Подзапросы, CTE, `CASE` / `COALESCE` и функции вокруг
+  `admin_extra_services_by_staff`, `reports_year_over_year._yoy_appointment_facts`. Подзапросы, CTE, `CASE` / `COALESCE` и функции вокруг
   даты или указателя не добавлять: каждый чинил один путь и ломал другой; и не сравнивать `appointments.date` со столбцом
   `kpi_group_*` ни в каком виде. Ловушку держат `test_the_planner_trap_*` и `test_no_statement_that_reads_the_membership_*`
   (`tests/test_kpi_history_facts.py`), сегменты — `tests/test_kpi_history_timeline.py`.
@@ -87,7 +87,7 @@ ON-условия, которые присоединяют `ACTIVE_GROUP_LINK` (
 - **Доп. услуга — активная на дату визита группа с `counts_as_extra` на эту дату** (`IS_EXTRA_GROUP` = `KpiGroupPeriod.counts_as_extra` присоединённого по указателю отрезка),
   и в плане, и в факте; условие одно на все пути: карточки допов
   Обзора, `fetch_top_services(only_extra)`, выручка допов (платежи), «Сравнение по годам», рейтинги `extra_services*`,
-  `_extra_service_revenue_by_staff`, допы администратора (`_admin_extra_services_by_staff`), факт План/факта. Новый путь, считающий допы,
+  `_extra_service_revenue_by_staff`, допы администратора (`admin_extra_services_by_staff`), факт План/факта. Новый путь, считающий допы,
   обязан брать его, не заводить свою проверку.
 - **Историчность (решение владельца 12.12.2026): закрытый месяц не меняется.** Правка флага «входит в доп. услуги», архив / возврат
   группы и перенос услуги в другую группу **действуют с 1-го числа текущего месяца** (`definition_month()`, время филиала, МСК) и не

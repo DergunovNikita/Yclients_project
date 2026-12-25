@@ -6,6 +6,7 @@ import pytest
 
 import dashboard_service
 from kpi_helpers import extra_service
+from sync_control import STAFF_SCHEDULE_SOURCE
 from models import (
     AccountCatalog,
     Appointment,
@@ -21,6 +22,7 @@ from models import (
 NOW = datetime(2025, 2, 1, 12)
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize('only_extra', [False, True])
 async def test_top_services_revenue_of_an_administrator_covers_only_the_visits_of_his_shifts(async_session, only_extra):
@@ -34,7 +36,7 @@ async def test_top_services_revenue_of_an_administrator_covers_only_the_visits_o
         AccountCatalog(company_id=1, account_id=1, title='Наличные', updated_at=datetime(2025, 1, 1)),
         *extra_service(1, 10),
         StaffSchedule(staff_id=2, company_id=1, date=date(2025, 1, 10), slot_from=time(10), slot_to=time(12)),
-        SyncSourceState(company_id=1, source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+        SyncSourceState(company_id=1, source=STAFF_SCHEDULE_SOURCE,
                         period_start=date(2024, 12, 31), period_end=date(2025, 1, 31)),
     ])
     await async_session.flush()

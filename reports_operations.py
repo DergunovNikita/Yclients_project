@@ -12,17 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
+    DateRange,
     StaffSelection,
     branch_local_moment,
     branch_timezone,
     company_timezone_names,
-    financial_account_join,
-    financial_appointment_match_condition,
-    physical_account_condition,
-    service_paid_filters,
+    service_revenue_union,
 )
 from dashboard_service import fetch_appointments_breakdown
-from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
+from models import Appointment, Company, Staff
 from report_common import appointment_conditions, percent, period_key, period_starts
 from report_payload import (
     DECIMAL_FORMAT,
@@ -497,30 +495,30 @@ async def _staff_rows(
         )))
         .group_by(Appointment.staff_id)
     )
+    paid = service_revenue_union(
+        DateRange(start, end),
+        company_id,
+        staff_id,
+        allowed_company_ids,
+        factual_at,
+        extra_columns=(Appointment.staff_id.label('staff_id'),),
+    )
+    revenue = (
+        select(paid.c.staff_id, func.coalesce(func.sum(paid.c.amount), 0.0).label('revenue'))
+        .group_by(paid.c.staff_id)
+        .subquery()
+    )
+    # The name and the branch are joined to the grouped sums, not inside the union: they never choose the rows.
     rev_stmt = (
         select(
-            Appointment.staff_id.label('staff_id'),
-            func.min(Staff.name).label('staff_name'),
-            func.min(Company.title).label('company_title'),
-            func.coalesce(func.sum(FinancialTransaction.amount), 0.0).label('revenue'),
+            revenue.c.staff_id,
+            Staff.name.label('staff_name'),
+            Company.title.label('company_title'),
+            revenue.c.revenue,
         )
-        .select_from(FinancialTransaction)
-        .join(Appointment, financial_appointment_match_condition())
-        .outerjoin(AccountCatalog, financial_account_join())
-        .outerjoin(Staff, Staff.id == Appointment.staff_id)
+        .select_from(revenue)
+        .outerjoin(Staff, Staff.id == revenue.c.staff_id)
         .outerjoin(Company, Company.id == Staff.company_id)
-        .where(
-            service_paid_filters(
-                start,
-                end,
-                company_id,
-                staff_id,
-                allowed_company_ids=allowed_company_ids,
-                factual_at=factual_at,
-            ),
-            physical_account_condition(),
-        )
-        .group_by(Appointment.staff_id)
     )
     appt_rows = (await db.execute(appt_stmt)).all()
     rows_by_staff: dict[int | None, dict[str, Any]] = {}

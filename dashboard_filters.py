@@ -141,8 +141,8 @@ class DateRange:
 # `staff_id` parameter annotated `Optional[StaffSelection]` takes either, so it must never be passed to `int()` or
 # compared with `==`: use `staff_match` (SQL) / `staff_in` (rows in memory). `is not None` still means "a staff
 # filter is active", and an EMPTY group is a filter that matches nobody, never "no filter". The administrator
-# paths keep `Optional[int]`: a group never reaches them (`_administrator_service_scope` answers "not an
-# administrator" for a group). Plan/fact and the reports take a group too (several chosen people).
+# paths keep `Optional[int]`: a group never reaches them (`admin_attribution.administrator_service_scope` answers
+# "not an administrator" for a group). Plan/fact and the reports take a group too (several chosen people).
 StaffSelection = int | frozenset[int]
 
 
@@ -259,14 +259,7 @@ def financial_appointment_branches_union(build_select):
     rows afterwards, not for callers that need a single joined row per input row (e.g.
     an ORDER BY ... LIMIT 1 pick), and not for OUTER joins (splitting those would
     duplicate the NULL-extended row for every branch that fails to match).
-
-    Three eligible sites are deliberately still on the plain OR join:
-    reports_year_over_year.py's _year_over_year_activity_bounds, reports_operations.py's _staff_rows
-    and reports_clients.py's _clients_rows.
-    They qualify by the rule above, but they sit in report builders outside the set whose
-    latency was actually measured, and each conversion carries the same risk as the
-    conversions that were done. Converting them is a follow-up with its own before/after, not an
-    oversight — tests/test_financial_join_equivalence.py pins the invariant either way.
+    tests/test_financial_join_equivalence.py pins the invariant the substitution rests on.
     """
     return union_all(
         build_select(_financial_appointment_direct_condition()),
@@ -626,6 +619,29 @@ def appt_revenue_filters(
     if factual_at is not None:
         parts.append(appointment_factual_at_condition(factual_at))
     return and_(*parts)
+
+
+def client_visit_filters(
+    company_id: Optional[int],
+    allowed_company_ids: Optional[list[int]],
+    factual_at: Optional[datetime],
+) -> list:
+    """Completed, attributable visits of a known client: the history the Overview and the client reports read.
+
+    No dates and no staff filter on purpose: a client's history is cut neither by the period nor by the master.
+    """
+    filters = [
+        Appointment.attendance == COMPLETED_ATTENDANCE,
+        Appointment.client_id.is_not(None),
+        business_appointment_condition(),
+        reporting_window_clause(Appointment.company_id, Appointment.date),
+    ]
+    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
+    if scope is not None:
+        filters.append(scope)
+    if factual_at is not None:
+        filters.append(appointment_factual_at_condition(factual_at))
+    return filters
 
 
 def goods_revenue_filters(

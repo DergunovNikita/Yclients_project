@@ -128,6 +128,7 @@ async def _facts(db, staff_id):
     return {(row.period_start, row.metric_code): row.value for row in rows}
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_linking_gives_the_account_the_numbers_of_the_real_row(link_db):
     db = link_db

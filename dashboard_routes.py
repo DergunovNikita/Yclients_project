@@ -119,6 +119,7 @@ from plan_config import (
     OPZ_QTY_CODE,
     REVIEWS_QTY_CODE,
     default_money_codes_for_role,
+    stored_money_codes,
 )
 from payment_methods import (
     CONFLICT_DETAIL,
@@ -637,8 +638,9 @@ async def dashboard_report_data(
 ):
     start, end = _parse_range(start_date, end_date)
     position_ids = _parse_id_list(staff_position_ids, 'staff_position_ids')
-    company_id, branch_group = _one_or_group(company_id, company_ids, 'company_id', 'company_ids')
-    staff_id, staff_group = _one_or_group(staff_id, staff_ids, 'staff_id', 'staff_ids')
+    # A malformed list is a 400 before the report is even looked up; the shared resolver below parses them again.
+    one_company, branch_group = _one_or_group(company_id, company_ids, 'company_id', 'company_ids')
+    one_staff, staff_group = _one_or_group(staff_id, staff_ids, 'staff_id', 'staff_ids')
     # Every gate speaks about the canonical report: a retired id must not dodge the check
     # of the report it now resolves to, nor inherit the one it used to have.
     canonical_id = resolve_report_id(report_id)
@@ -657,31 +659,23 @@ async def dashboard_report_data(
             'data': await fetch_report_usage(db, require_tenant_context(ctx), start, end, granularity),
         }
     # What the client asked for, noted before the clamps below rewrite it.
-    requested_staff_filter = staff_id is not None or staff_group is not None
+    requested_staff_filter = one_staff is not None or staff_group is not None
     compare_requested = bool(
         compare_start_date or compare_end_date or compare_staff_id is not None or compare_previous
     )
-    scope = query_scope(ctx, company_id, branch_group)
-    selected_staff = effective_staff_selection(
-        ctx, staff_group if staff_group is not None else staff_id, scope['company_id'], scope['allowed_company_ids']
-    )
+    scope, selected_staff = await _validated_widget_scope(db, ctx, company_id, company_ids, staff_id, staff_ids)
     if compare_staff_id is not None:
         # Clamping an absent value would turn "no staff comparison" into a comparison with oneself.
         compare_staff_id = effective_staff_selection(
             ctx, compare_staff_id, scope['company_id'], scope['allowed_company_ids']
         )
+        await _validate_dashboard_scope(
+            db, scope['company_id'], None, compare_staff_id, allowed_company_ids=_scope_branch_ids(scope)
+        )
     if (compare_start_date is None) ^ (compare_end_date is None):
         raise HTTPException(status_code=400, detail='compare_start_date and compare_end_date must be passed together')
     if compare_start_date is not None and compare_end_date is not None:
         _assert_supported_dates(('compare_start_date', 'compare_end_date'), compare_start_date, compare_end_date)
-    await _validate_dashboard_scope(
-        db,
-        scope['company_id'],
-        selected_staff,
-        compare_staff_id,
-        allowed_company_ids=scope['allowed_company_ids'],
-        selected_company_ids=branch_group,
-    )
     with track_report_usage(
         ctx,
         is_demo=ctx.is_demo,
@@ -693,7 +687,7 @@ async def dashboard_report_data(
         period_preset=period_preset,
         compare_used=compare_requested,
         staff_filter=requested_staff_filter,
-        company_filter=company_id is not None or branch_group is not None,
+        company_filter=one_company is not None or branch_group is not None,
     ) as usage:
         try:
             data = await fetch_report_data(
@@ -1181,12 +1175,9 @@ async def dashboard_metric_visibility(
             select(PortalMetricVisibility).where(PortalMetricVisibility.portal_account_id == portal_account_id)
         )
     ).scalars().all()
-    stored = {row.role: [code for code in (row.visible_codes or []) if code in ALL_MONEY_CODES] for row in rows}
+    stored = {row.role: row.visible_codes for row in rows}
     overrides = {row.role: row.capability_overrides for row in rows}
-    roles = {
-        role: stored.get(role, sorted(default_money_codes_for_role(role)))
-        for role in CONFIGURABLE_MONEY_ROLES
-    }
+    roles = {role: sorted(stored_money_codes(stored.get(role), role)) for role in CONFIGURABLE_MONEY_ROLES}
     return {
         'success': True,
         'data': {

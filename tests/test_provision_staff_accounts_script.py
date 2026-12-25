@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager
 
 import pytest
+from sqlalchemy import select
 
 from models import PortalUser, Staff
 from scripts import provision_staff_accounts
@@ -22,6 +23,13 @@ def _use_session(monkeypatch, session):
         yield session
 
     monkeypatch.setattr(provision_staff_accounts, 'open_session', open_session)
+
+
+async def _account_email(session, staff_id):
+    """The login of the account the staff row is linked to, if it has one."""
+    return await session.scalar(
+        select(PortalUser.email).join(Staff, Staff.portal_user_id == PortalUser.id).where(Staff.id == staff_id)
+    )
 
 
 async def _seed_staff(session):
@@ -48,8 +56,8 @@ async def test_without_deliverable_mail_nothing_is_created_and_the_database_is_n
 
     assert await provision_staff_accounts.main() != 0
 
-    assert await auth_db.get(PortalUser, NEW_STAFF_ID) is None
-    assert (await auth_db.get(Staff, NEW_STAFF_ID)).portal_user_id is None
+    assert await _account_email(auth_db, NEW_STAFF_ID) is None
+    assert await auth_db.scalar(select(PortalUser.id).where(PortalUser.email == NEW_EMAIL)) is None
 
 
 @pytest.mark.asyncio
@@ -61,10 +69,9 @@ async def test_deliverable_mail_creates_accounts_and_the_log_carries_no_personal
     assert await provision_staff_accounts.main() == 0
 
     # A dropped commit() is not caught here: on SQLite the first savepoint's RELEASE commits what the script never did.
-    assert (await auth_db.get(PortalUser, NEW_STAFF_ID)).email == NEW_EMAIL
-    assert (await auth_db.get(Staff, NEW_STAFF_ID)).portal_user_id == NEW_STAFF_ID
+    assert await _account_email(auth_db, NEW_STAFF_ID) == NEW_EMAIL
     # The skipped row (its login is taken) is the path whose reason text names an address.
-    assert await auth_db.get(PortalUser, TAKEN_STAFF_ID) is None
+    assert await _account_email(auth_db, TAKEN_STAFF_ID) is None
     captured = capsys.readouterr()
     log = captured.out + captured.err
     assert str(NEW_STAFF_ID) in log

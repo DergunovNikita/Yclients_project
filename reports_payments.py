@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import select
 
@@ -205,6 +205,21 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         ),
     ]
 
+    _add_payment_method_notes(
+        base, branches, monthly, trend_drawn, req.end, factual_branch_date(req.factual_at)
+    )
+    return base
+
+
+def _add_payment_method_notes(
+    base: dict[str, Any],
+    branches: list[dict[str, Any]],
+    monthly: list[dict[str, Any]],
+    trend_drawn: bool,
+    end: date,
+    today: date,
+) -> None:
+    """The notes of «Формы оплаты», in the order they are shown; reads the breakdown, no database."""
     base['notes'].append({
         'kind': 'info',
         'title': NOTE_METHODOLOGY,
@@ -226,7 +241,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
                 'kind': 'warning',
                 'title': NOTE_NOT_COUNTED,
                 'text': (
-                    f'{_unapplied_phrases(unapplied, branches, req.end)} '
+                    f'{_unapplied_phrases(unapplied, branches, end)} '
                     'Безналичные этих месяцев показаны целиком, как в YClients; остальной введённый Яндекс Пэй вычтен.'
                     + (' График по месяцам считает так же.' if trend_drawn else '')
                 ),
@@ -260,7 +275,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
         # some were entered and the gap is the news.
         untouched = [branch['title'] for branch in missing_days if branch['yandex_pay'] is None]
         gaps = [
-            f"{branch['title']}: {describe_days(branch['yandex_pay_missing_days'], req.end.year)}"
+            f"{branch['title']}: {describe_days(branch['yandex_pay_missing_days'], end.year)}"
             for branch in missing_days
             if branch['yandex_pay'] is not None
         ]
@@ -270,7 +285,7 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
             'title': NOTE_MISSING_DAYS,
             'text': '. '.join(phrases),
         })
-    partial_note = _data_through_note(branches, req.end, factual_branch_date(req.factual_at))
+    partial_note = _data_through_note(branches, end, today)
     if partial_note:
         base['notes'].append(partial_note)
     excess = [branch for branch in branches if branch['cashless'] < 0]
@@ -295,7 +310,6 @@ async def build_payment_methods(req: ReportRequest) -> dict[str, Any]:
                 'Проверьте введённую сумму или способ проведения оплат Яндекс Пэй в YClients.'
             ),
         })
-    return base
 
 
 def _unapplied_phrases(unapplied: list[dict[str, Any]], branches: list[dict[str, Any]], end: date) -> str:
@@ -424,52 +438,9 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
         staff_rows = await req.db.execute(select(Staff.id, Staff.name).where(Staff.id.in_(staff_ids)))
         names = {int(row.id): row.name for row in staff_rows.all()}
 
-    # Per branch and period: all entered sums, and the part that stands in the share (sum and its cashless base).
-    entered_all: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
-    in_share: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
-    base_in_share: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    rows: list[dict[str, Any]] = []
-    unentered: list[tuple[str, int]] = []
-    off_shift: list[tuple[str, Decimal]] = []
-    for company_id, staff_id in keys:
-        days = shift_days.get((company_id, staff_id), set())
-        entered = entered_by_admin.get((company_id, staff_id), {})
-        counted_days = sorted(day for day in days if day in entered)
-        yandex_pay_in_share = sum((entered[day] for day in counted_days), Decimal(0))
-        cashless = sum(facts.base.get((company_id, day, staff_id), 0.0) for day in counted_days)
-        off = sum((amount for day, amount in entered.items() if day not in days), Decimal(0))
-        # A shift with no cashless money of its own (a co-admin entered the shared sum) had nothing to enter.
-        missing = sum(
-            1 for day in days if day not in entered and facts.base.get((company_id, day, staff_id), 0.0) > 0
-        )
-        for day, amount in entered.items():
-            entered_all[company_id][period_key(day, req.granularity)] += amount
-        for day in counted_days:
-            key = period_key(day, req.granularity)
-            in_share[company_id][key] += entered[day]
-            base_in_share[company_id][key] += facts.base.get((company_id, day, staff_id), 0.0)
-        name = names.get(staff_id) or f'#{staff_id}'
-        # Same names recur across branches, and the notes list people without the table's branch column.
-        label = f'{name} ({branch_titles.get(company_id) or company_id})' if len(branch_titles) > 1 else name
-        if missing:
-            unentered.append((label, missing))
-        if off > 0:
-            off_shift.append((label, off))
-        rows.append({
-            'staff_id': staff_id,
-            'staff_name': name,
-            'company_title': branch_titles.get(company_id),
-            'shifts': len(days),
-            'entered': len(counted_days),
-            'missing': missing,
-            'yandex_pay': round(float(yandex_pay_in_share + off), 2),
-            'yandex_pay_in_share': round(float(yandex_pay_in_share), 2),
-            'cashless': round(cashless, 2),
-            'share_pct': percent(float(yandex_pay_in_share), cashless, 2),
-            'off_shift': round(float(off), 2),
-        })
-    # The biggest share first; an administrator with no entered shift has none and goes last.
-    rows.sort(key=lambda row: (row['share_pct'] is None, -(row['share_pct'] or 0.0), row['staff_name']))
+    rows, entered_all, in_share, base_in_share, unentered, off_shift = _shift_figures(
+        keys, shift_days, entered_by_admin, facts.base, names, branch_titles, req.granularity
+    )
 
     def total(field: str) -> float:
         return sum(row[field] for row in rows)
@@ -572,6 +543,97 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
             x_kind='time',
         ),
     ]
+    over_cashless = _days_above_cashless(entered_by_admin, facts.cashless, branch_titles, today, selected is None)
+    _add_yandex_pay_shift_notes(base, facts, selected is None, unentered, off_shift, over_cashless, clipped)
+    return base
+
+
+class _ShiftFigures(NamedTuple):
+    """What «Яндекс Пэй по сменам» shows, worked out from the shifts and the entered sums."""
+
+    rows: list[dict[str, Any]]  # one per administrator and branch, in the table's order
+    # The three maps are read by branch without a check: a branch with shifts and no entry has no key of its own.
+    entered_all: defaultdict[int, dict[str, Decimal]]  # per branch and period: every entered sum
+    in_share: defaultdict[int, dict[str, Decimal]]  # ... the part of it entered on a shift
+    base_in_share: defaultdict[int, dict[str, float]]  # ... and the cashless money of those shifts
+    unentered: list[tuple[str, int]]  # who has shifts with cashless money and no sum, and how many
+    off_shift: list[tuple[str, Decimal]]  # who entered a sum for a day without a shift, and how much
+
+
+def _shift_figures(
+    keys: list[tuple[int, int]],
+    shift_days: dict[tuple[int, int], set[date]],
+    entered_by_admin: dict[tuple[int, int], dict[date, Decimal]],
+    cashless_base: dict[tuple[int, date, int], float],
+    names: dict[int, str],
+    branch_titles: dict[int, str],
+    granularity: str,
+) -> _ShiftFigures:
+    """Rows and period sums of the shifts report for `keys` (branch, administrator); no database.
+
+    `cashless_base` is the administrator's part of the cashless payments of a branch-day (`yandex_pay_daily`).
+    """
+    # Per branch and period: all entered sums, and the part that stands in the share (sum and its cashless base).
+    entered_all: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    in_share: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    base_in_share: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    rows: list[dict[str, Any]] = []
+    unentered: list[tuple[str, int]] = []
+    off_shift: list[tuple[str, Decimal]] = []
+    for company_id, staff_id in keys:
+        days = shift_days.get((company_id, staff_id), set())
+        entered = entered_by_admin.get((company_id, staff_id), {})
+        counted_days = sorted(day for day in days if day in entered)
+        yandex_pay_in_share = sum((entered[day] for day in counted_days), Decimal(0))
+        cashless = sum(cashless_base.get((company_id, day, staff_id), 0.0) for day in counted_days)
+        off = sum((amount for day, amount in entered.items() if day not in days), Decimal(0))
+        # A shift with no cashless money of its own (a co-admin entered the shared sum) had nothing to enter.
+        missing = sum(
+            1 for day in days if day not in entered and cashless_base.get((company_id, day, staff_id), 0.0) > 0
+        )
+        for day, amount in entered.items():
+            entered_all[company_id][period_key(day, granularity)] += amount
+        for day in counted_days:
+            key = period_key(day, granularity)
+            in_share[company_id][key] += entered[day]
+            base_in_share[company_id][key] += cashless_base.get((company_id, day, staff_id), 0.0)
+        name = names.get(staff_id) or f'#{staff_id}'
+        # Same names recur across branches, and the notes list people without the table's branch column.
+        label = f'{name} ({branch_titles.get(company_id) or company_id})' if len(branch_titles) > 1 else name
+        if missing:
+            unentered.append((label, missing))
+        if off > 0:
+            off_shift.append((label, off))
+        rows.append({
+            'staff_id': staff_id,
+            'staff_name': name,
+            'company_title': branch_titles.get(company_id),
+            'shifts': len(days),
+            'entered': len(counted_days),
+            'missing': missing,
+            'yandex_pay': round(float(yandex_pay_in_share + off), 2),
+            'yandex_pay_in_share': round(float(yandex_pay_in_share), 2),
+            'cashless': round(cashless, 2),
+            'share_pct': percent(float(yandex_pay_in_share), cashless, 2),
+            'off_shift': round(float(off), 2),
+        })
+    # The biggest share first; an administrator with no entered shift has none and goes last.
+    rows.sort(key=lambda row: (row['share_pct'] is None, -(row['share_pct'] or 0.0), row['staff_name']))
+    return _ShiftFigures(rows, entered_all, in_share, base_in_share, unentered, off_shift)
+
+
+def _days_above_cashless(
+    entered_by_admin: dict[tuple[int, int], dict[date, Decimal]],
+    cashless_by_day: dict[tuple[int, date], float],
+    branch_titles: dict[int, str],
+    today: date,
+    whole_branches: bool,
+) -> list[str]:
+    """Branch-days where the entered Yandex Pay is above the branch's cashless money, worded for the note.
+
+    `whole_branches` is false under a staff filter: the branch's cashless sum of the day is then not this
+    selection's to see, so only the entered sum is named.
+    """
     # The sums of the chosen administrators on one branch-day against the branch's cashless money of that day.
     entered_by_day: dict[tuple[int, date], Decimal] = defaultdict(Decimal)
     for (company_id, _), by_day in entered_by_admin.items():
@@ -582,14 +644,13 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
         # Today's payments are still arriving from YClients: an entry may run ahead of them.
         if day >= today:
             continue
-        cashless_day = facts.cashless.get((company_id, day), 0.0)
+        cashless_day = cashless_by_day.get((company_id, day), 0.0)
         if float(amount) > cashless_day + 0.005:
             detail = f'введено {format_rubles(amount)}'
-            if selected is None:
+            if whole_branches:
                 detail += f', безнал {format_rubles(cashless_day)}'
             over_cashless.append(f'{branch_titles.get(company_id) or company_id} — {day:%d.%m} ({detail})')
-    _add_yandex_pay_shift_notes(base, facts, selected is None, unentered, off_shift, over_cashless, clipped)
-    return base
+    return over_cashless
 
 
 def _add_yandex_pay_shift_notes(

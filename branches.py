@@ -12,8 +12,8 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from dashboard_filters import branches_not_yet_left, factual_branch_date
-from models import Company, PortalBranch
+from dashboard_filters import StaffSelection, branches_not_yet_left, factual_branch_date
+from models import Company, PortalBranch, Staff
 
 
 def branch_order_by() -> tuple:
@@ -60,6 +60,50 @@ async def resolve_allowed_company_ids(
     if allowed_company_ids is not None:
         return allowed_company_ids
     return await branch_company_ids(db)
+
+
+async def appointment_company_ids(
+    db: AsyncSession,
+    company_id: Optional[int],
+    staff_id: Optional[StaffSelection],
+    allowed_company_ids: Optional[list[int]] = None,
+) -> list[int]:
+    allowed_set = set(allowed_company_ids or []) if allowed_company_ids is not None else None
+    if isinstance(staff_id, frozenset):
+        # A group reaches the branches its members work in (an empty group, none), narrowed like a single
+        # company / allowed scope.
+        group_companies = {
+            int(item)
+            for item in (
+                await db.execute(select(Staff.company_id).where(Staff.id.in_(sorted(staff_id))).distinct())
+            ).scalars().all()
+            if item is not None
+        } if staff_id else set()
+        if company_id is not None:
+            group_companies &= {int(company_id)}
+        if allowed_set is not None:
+            group_companies &= {int(item) for item in allowed_set}
+        return sorted(group_companies)
+    if staff_id is not None:
+        staff_company_id = await db.scalar(
+            select(Staff.company_id).where(Staff.id == staff_id).limit(1)
+        )
+        if allowed_set is not None and staff_company_id not in allowed_set:
+            return []
+        return [int(staff_company_id)] if staff_company_id is not None else []
+    if company_id is not None:
+        if allowed_set is not None and company_id not in allowed_set:
+            return []
+        return [int(company_id)]
+
+    if allowed_company_ids is not None:
+        return [int(item) for item in allowed_company_ids]
+
+    allowed = await branch_company_ids(db)
+    if allowed is not None:
+        return [int(item) for item in allowed]
+    rows = (await db.execute(select(Company.id).order_by(Company.id.asc()))).scalars().all()
+    return [int(item) for item in rows]
 
 
 async def fetch_tenant_branch_order(db: AsyncSession, portal_account_id: int) -> list[dict[str, Any]]:

@@ -140,6 +140,11 @@ test('bulk creation held back only by missing e-mails is not an error', async ()
   assert.deepEqual([shown('success'), shown('error')], [true, false]);
 });
 
+test('the YClients keys are a platform matter: an owner is neither shown the section nor asked for the list', () => {
+  assert.equal(shown('yclients-credentials-section'), false);
+  assert.equal(page.requestsTo('GET /auth/admin/yclients-credentials').length, 0);
+});
+
 test('every request the page made was one the test knew', () => {
   assert.deepEqual(page.unstubbed, []);
 });

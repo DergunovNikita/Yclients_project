@@ -10,6 +10,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+import admin_attribution
 import branches
 import dashboard_filters
 import dashboard_service
@@ -20,7 +21,7 @@ import sync_orchestrator
 import sync_worker
 from database import Database
 from scripts.bootstrap_db import bootstrap_database
-from sync_control import SyncControlService
+from sync_control import STAFF_SCHEDULE_SOURCE, SyncControlService
 from sync_jobs import SyncJobService
 from kpi_helpers import extra_service
 from models import (
@@ -503,7 +504,7 @@ async def test_postgres_administrator_attribution_uses_local_shifts_and_role_per
                 ),
                 SyncSourceState(
                     company_id=1,
-                    source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+                    source=STAFF_SCHEDULE_SOURCE,
                     period_start=date(2024, 12, 31),
                     period_end=date(2025, 12, 31),
                 ),
@@ -870,38 +871,6 @@ async def _seed_rows(db, rows):
         await db.flush()
 
 
-@pytest.mark.asyncio
-async def test_postgres_new_portal_user_id_follows_the_highest_existing_id(pg_session_factory):
-    """Accounts made from the CRM take `id = staff.id`; the sequence must not hand out an id they already hold."""
-    from portal_account_provision import _ensure_portal_user_id_sequence
-
-    def user(user_id, email):
-        return PortalUser(
-            id=user_id, portal_account_id=1, email=email, password_hash='x', role='barber', is_active=True,
-            created_at=datetime(2026, 1, 1),
-        )
-
-    engine = _pg_async_engine()
-    try:
-        async with AsyncSession(engine) as db:
-            await _seed_rows(db, [
-                PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
-                user(500, 'crm@example.com'),
-                user(3, 'early@example.com'),
-            ])
-            await _ensure_portal_user_id_sequence(db)
-            fresh = PortalUser(
-                portal_account_id=1, email='made-by-hand@example.com', password_hash='x', role='barber',
-                is_active=True, created_at=datetime(2026, 1, 1),
-            )
-            db.add(fresh)
-            await db.flush()
-
-            assert fresh.id > 500
-    finally:
-        await engine.dispose()
-
-
 def test_postgres_two_workers_claim_different_jobs(pg_session_factory):
     """`SKIP LOCKED`: a worker meeting a row another worker holds moves on instead of waiting or doubling up."""
     service = SyncJobService()
@@ -1181,8 +1150,9 @@ async def test_postgres_peak_load_buckets_by_the_branch_local_weekday_and_hour(p
 
 
 @pytest.mark.asyncio
-async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_factory):
-    """`_postgres_administrator_schedule_condition` and `_scheduled_staff_ids_by_appointment` are one rule twice."""
+async def test_postgres_schedule_condition_matches_the_python_rule(pg_session_factory):
+    """`_postgres_administrator_schedule_condition` picks an administrator's visits in SQL, and
+    `schedule_slot_covers_local_moment` matches events to shifts in memory: one rule, written twice."""
     zones = {1: 'Europe/Moscow', 2: 'Asia/Yekaterinburg'}
     administrators = {1: 2, 2: 5}
     shifts = [
@@ -1193,13 +1163,15 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
         StaffSchedule(staff_id=5, company_id=2, date=date(2025, 3, 10), slot_from=time(22), slot_to=time(2)),
         # A shift row of the other branch's administrator filed under this branch: it must not reach its visits.
         StaffSchedule(staff_id=5, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
-        # Equal start and end: a full day, as the Python mirror reads it.
+        # Equal start and end: a full day, as the Python rule reads it.
         StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 13), slot_from=time(9), slot_to=time(9)),
     ]
     # Moscow is UTC+3, Yekaterinburg UTC+5. Edges: a shift starts inclusively and ends exclusively; the morning
-    # after an overnight shift still belongs to the shift's own day; 21:30 UTC is already the next local day.
+    # after an overnight shift still belongs to the shift's own day; 21:30 UTC is already the next local day; the
+    # small hours of the day an overnight shift only starts on (00:30 on the 11th) are nobody's.
     visits_utc = {
         1: [
+            datetime(2025, 3, 10, 21, 30),
             datetime(2025, 3, 10, 6, 59), datetime(2025, 3, 10, 7, 0), datetime(2025, 3, 10, 8, 59),
             datetime(2025, 3, 10, 9, 0), datetime(2025, 3, 11, 18, 59), datetime(2025, 3, 11, 19, 0),
             datetime(2025, 3, 11, 21, 30), datetime(2025, 3, 11, 22, 59), datetime(2025, 3, 11, 23, 0),
@@ -1235,20 +1207,26 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
                 via_sql = set((await db.execute(
                     select(Appointment.id).where(
                         Appointment.company_id == company,
-                        dashboard_service._postgres_administrator_schedule_condition(staff, zone_name),
+                        admin_attribution._postgres_administrator_schedule_condition(staff, zone_name),
                     )
                 )).scalars())
                 visits = (await db.execute(
                     select(Appointment.id, Appointment.datetime).where(Appointment.company_id == company)
                 )).all()
                 shift_rows = (await db.execute(
-                    select(StaffSchedule.staff_id, StaffSchedule.date, StaffSchedule.slot_from, StaffSchedule.slot_to)
+                    select(StaffSchedule.date, StaffSchedule.slot_from, StaffSchedule.slot_to)
                     .where(StaffSchedule.company_id == company, StaffSchedule.staff_id == staff)
                 )).all()
-                mirrored = dashboard_service._scheduled_staff_ids_by_appointment(
-                    visits, shift_rows, ZoneInfo(zone_name), date(2025, 3, 1), date(2025, 3, 31)
-                )
-                via_python = {visit for visit, staff_ids in mirrored.items() if staff in staff_ids}
+                via_python = {
+                    visit for visit, moment in visits
+                    if any(
+                        dashboard_filters.schedule_slot_covers_local_moment(
+                            shift.date, shift.slot_from, shift.slot_to,
+                            dashboard_filters.local_event_moment(moment, ZoneInfo(zone_name)),
+                        )
+                        for shift in shift_rows
+                    )
+                }
 
                 assert via_sql == via_python, zone_name
                 assert via_sql, 'the scenario must cover something, or the comparison proves nothing'

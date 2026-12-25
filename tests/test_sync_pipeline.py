@@ -159,6 +159,7 @@ SYNC_STEP_FUNCTIONS = (
     'sync_goods_transactions',
     'sync_comments',
     'sync_staff_schedules',
+    'sync_staff_schedule_history',
 )
 
 
@@ -1703,6 +1704,147 @@ def test_sync_staff_schedules_preserves_data_when_source_is_unavailable():
         assert db.query(SyncSourceState).count() == 0
 
 
+class RecordingSchedulesAPI(FakeSyncAPI):
+    """One shift on the first day of every window asked for; a window start in `unavailable` gets no answer."""
+
+    def __init__(self, unavailable=()):
+        self.windows = []
+        self.unavailable = set(unavailable)
+
+    def get_staff_schedule(self, company_id, start_date=None, end_date=None):
+        self.windows.append((start_date, end_date))
+        if start_date in self.unavailable:
+            return None
+        return [{'staff_id': 7, 'date': start_date, 'slots': [{'from': '10:00', 'to': '22:00'}]}]
+
+
+SCHEDULE_HISTORY_TABLES = [
+    Group.__table__,
+    Company.__table__,
+    Staff.__table__,
+    Appointment.__table__,
+    StaffSchedule.__table__,
+    SyncState.__table__,
+    SyncSourceState.__table__,
+]
+
+
+def _seed_schedule_history_branch(db, **company):
+    db.add(Group(id=1, title='G1'))
+    db.add(Company(id=1, title='Salon', group_id=1, external_id=10, portal_account_id=7, **company))
+    db.add(Staff(id=100, external_id=7, source_type='yclients', name='Admin', company_id=1))
+    db.commit()
+
+
+def _first_pass_schedules(api, db):
+    """What the regular step leaves on a branch's first pass: today (29.09.2026) and the days ahead."""
+    assert sync_pipeline.sync_staff_schedules(
+        api, db, '10', start_date='2026-09-29', end_date='2026-11-28', db_company_id=1,
+    ) is True
+    api.windows.clear()
+
+
+def _schedule_coverage(db):
+    state = db.get(SyncSourceState, {'company_id': 1, 'source': STAFF_SCHEDULE_SOURCE})
+    return state.period_start, state.period_end
+
+
+def test_a_new_branch_reads_its_past_shifts_once_and_the_next_pass_reads_nothing(monkeypatch):
+    """Without the past shifts the administrator figures of the months before the connection stay incomplete."""
+    monkeypatch.setattr(sync_pipeline, 'SCHEDULE_HISTORY_CHUNK_DAYS', 31)
+    with sqlite_session_with_system(SCHEDULE_HISTORY_TABLES) as db:
+        _seed_schedule_history_branch(db, reporting_start_date=date(2026, 6, 10))
+        api = RecordingSchedulesAPI()
+        _first_pass_schedules(api, db)
+
+        assert sync_pipeline.sync_staff_schedule_history(api, db, '10', end_date='2026-09-29', db_company_id=1) is True
+
+        # Newest first, so each window touches the stored interval and extends it; the dashboard asks for the day
+        # before the first reportable one, so that day is read too.
+        assert api.windows == [
+            ('2026-08-29', '2026-09-28'),
+            ('2026-07-29', '2026-08-28'),
+            ('2026-06-28', '2026-07-28'),
+            ('2026-06-09', '2026-06-27'),
+        ]
+        assert _schedule_coverage(db) == (date(2026, 6, 9), date(2026, 11, 28))
+        assert sorted(row.date for row in db.query(StaffSchedule)) == [
+            date(2026, 6, 9), date(2026, 6, 28), date(2026, 7, 29), date(2026, 8, 29), date(2026, 9, 29),
+        ]
+
+        api.windows.clear()
+        assert sync_pipeline.sync_staff_schedule_history(api, db, '10', end_date='2026-10-06', db_company_id=1) is True
+        assert api.windows == []
+
+
+def test_a_history_pass_that_stopped_half_way_is_continued_by_the_next_one(monkeypatch):
+    monkeypatch.setattr(sync_pipeline, 'SCHEDULE_HISTORY_CHUNK_DAYS', 31)
+    with sqlite_session_with_system(SCHEDULE_HISTORY_TABLES) as db:
+        _seed_schedule_history_branch(db, reporting_start_date=date(2026, 6, 10))
+        api = RecordingSchedulesAPI(unavailable={'2026-07-29'})
+        _first_pass_schedules(api, db)
+
+        assert sync_pipeline.sync_staff_schedule_history(api, db, '10', end_date='2026-09-29', db_company_id=1) is False
+
+        assert api.windows == [('2026-08-29', '2026-09-28'), ('2026-07-29', '2026-08-28')]
+        # The months that were read are advertised, the unread ones are not: the dashboard still calls those incomplete.
+        assert _schedule_coverage(db) == (date(2026, 8, 29), date(2026, 11, 28))
+
+        api.unavailable.clear()
+        api.windows.clear()
+        assert sync_pipeline.sync_staff_schedule_history(api, db, '10', end_date='2026-10-06', db_company_id=1) is True
+        assert api.windows[0] == ('2026-07-29', '2026-08-28')
+        assert _schedule_coverage(db)[0] == date(2026, 6, 9)
+
+
+def test_a_branch_without_a_reporting_start_reads_back_to_the_day_before_its_first_visit(monkeypatch):
+    monkeypatch.setattr(sync_pipeline, 'SCHEDULE_HISTORY_CHUNK_DAYS', 31)
+    with sqlite_session_with_system(SCHEDULE_HISTORY_TABLES) as db:
+        _seed_schedule_history_branch(db)
+        db.add(Appointment(id=1, company_id=1, date=date(2026, 9, 10)))
+        db.add(Appointment(id=2, company_id=1, date=date(2026, 9, 20)))
+        db.commit()
+        api = RecordingSchedulesAPI()
+        _first_pass_schedules(api, db)
+
+        assert sync_pipeline.sync_staff_schedule_history(api, db, '10', end_date='2026-09-29', db_company_id=1) is True
+
+        assert api.windows == [('2026-09-09', '2026-09-28')]
+        assert _schedule_coverage(db)[0] == date(2026, 9, 9)
+
+
+def test_the_first_pass_of_a_branch_loads_its_past_shifts_and_the_next_passes_do_not_ask_again(monkeypatch):
+    real_steps = {
+        name: getattr(sync_pipeline, name) for name in ('sync_staff_schedules', 'sync_staff_schedule_history')
+    }
+    monkeypatch.setattr(sync_pipeline, 'SCHEDULE_DAYS', 60)
+    monkeypatch.setattr(sync_pipeline, 'SCHEDULE_HISTORY_CHUNK_DAYS', 31)
+    with sqlite_session_with_system(SCHEDULE_HISTORY_TABLES) as db:
+        _seed_schedule_history_branch(db, reporting_start_date=date(2026, 8, 20))
+        credential = YClientsCredentialValue(
+            id=11, title='Tenant credential', partner_token='partner', login='login', password='password',
+            company_ids=(1,), portal_account_id=7,
+        )
+        patch_execute_sync_dependencies(monkeypatch, db, credential)
+        for name, step in real_steps.items():
+            monkeypatch.setattr(sync_pipeline, name, step)
+        api = RecordingSchedulesAPI()
+        monkeypatch.setattr(sync_pipeline, 'build_api_for_credential', lambda _credential: api)
+
+        # A branch without a checkpoint goes through its whole history whatever mode was asked for.
+        first = execute_sync(mode='incremental', end_date=date(2026, 9, 29), portal_account_id=7)
+
+        assert all(item['success'] for item in first['step_results'])
+        assert _schedule_coverage(db) == (date(2026, 8, 19), date(2026, 11, 28))
+        assert api.windows == [('2026-09-29', '2026-11-28'), ('2026-08-29', '2026-09-28'), ('2026-08-19', '2026-08-28')]
+
+        api.windows.clear()
+        for mode in ('incremental', 'full'):
+            execute_sync(mode=mode, end_date=date(2026, 9, 30), portal_account_id=7)
+        # Today and the days ahead, as before: the past is read once per branch, not once per pass.
+        assert api.windows == [('2026-09-30', '2026-11-29'), ('2026-09-30', '2026-11-29')]
+
+
 class EveningUTCScheduleAPI(FakeSyncAPI):
     """YClients between 20:00 UTC and midnight UTC: the answer starts a day before start_date."""
 
@@ -2646,7 +2788,9 @@ def test_execute_sync_runs_every_step_of_a_branch_with_the_window_of_its_mode(
 
         result = execute_sync(mode=mode, end_date=date(2026, 7, 1), portal_account_id=7, progress_callback=callback)
 
-        expected_names = [name for name in SYNC_STEP_FUNCTIONS if full_refresh or name != 'sync_clients']
+        # The client list and the past shifts are read only by a pass that re-reads history.
+        history_only = {'sync_clients', 'sync_staff_schedule_history'}
+        expected_names = [name for name in SYNC_STEP_FUNCTIONS if full_refresh or name not in history_only]
         expected_names += ['purge_full_refresh_window'] if full_refresh else []
         assert sorted(Counter(name for name, _, _ in calls).items()) == sorted(Counter(expected_names).items())
         windowed_end = {
@@ -2662,6 +2806,8 @@ def test_execute_sync_runs_every_step_of_a_branch_with_the_window_of_its_mode(
                 ), name
             if name == 'sync_staff_schedules':
                 assert (kwargs['start_date'], kwargs['end_date']) == ('2026-07-01', '2026-08-30')
+            if name == 'sync_staff_schedule_history':
+                assert kwargs['end_date'] == '2026-07-01'
         assert all(item['success'] for item in result['step_results'])
         assert (result['completed'], result['success'], result['companies_count']) == (True, True, 1)
         assert (result['mode'], result['window_start'], result['window_end']) == (mode, window_start, '2026-07-01')

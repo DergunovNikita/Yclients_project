@@ -3,7 +3,7 @@ from datetime import datetime, time
 
 import pytest
 
-import dashboard_service
+from config import DEFAULT_BRANCH_TIMEZONE
 from plan_values import MAX_INPUT_VALUE, parse_setting_number
 from manual_fact_editor import parse_manual_value
 from dashboard_filters import branch_timezone, coerce_time
@@ -137,12 +137,12 @@ def test_coerce_time_reads_every_shape_the_sources_give(raw, expected):
 @pytest.mark.parametrize('raw', [None, ''], ids=['none', 'empty'])
 def test_branch_timezone_without_a_name_is_the_default(raw):
     """A branch without a stored timezone is read in the default one rather than failing on `ZoneInfo(None)`."""
-    assert branch_timezone(raw).key == dashboard_service.DEFAULT_BRANCH_TIMEZONE
+    assert branch_timezone(raw).key == DEFAULT_BRANCH_TIMEZONE
 
 
 def test_branch_timezone_of_a_known_zone_is_that_zone():
     """The branch's own zone is used as is (a zone other than the default shows the name is not ignored)."""
-    assert dashboard_service.DEFAULT_BRANCH_TIMEZONE != 'Asia/Vladivostok'
+    assert DEFAULT_BRANCH_TIMEZONE != 'Asia/Vladivostok'
     assert branch_timezone('Asia/Vladivostok').key == 'Asia/Vladivostok'
     assert branch_timezone('UTC').key == 'UTC'
 

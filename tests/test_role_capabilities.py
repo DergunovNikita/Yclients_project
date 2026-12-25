@@ -5,6 +5,7 @@ from datetime import datetime
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from starlette.requests import Request
 
 import auth_deps
 from api_types import MAX_BODY_ITEMS
@@ -449,6 +450,46 @@ async def test_get_shows_what_was_ticked_not_what_survives_the_dependencies(clie
 
     assert data['role_capabilities']['branch_admin']['kpi_groups.manage'] is True
     assert data['role_capabilities']['branch_admin']['services.manage'] is False
+
+
+async def _money_in_context(db, who):
+    """Money codes in the access context the app-wide auth dependency builds for a real login of `who`."""
+    request = Request({'type': 'http', 'method': 'GET', 'path': VISIBILITY, 'query_string': b'', 'headers': []})
+    ctx = await auth_deps.require_auth(
+        request, authorization=_auth(who)['Authorization'], x_api_key=None, x_portal_account_id=None, db=db
+    )
+    return ctx.money_metrics
+
+
+def _every_role(codes):
+    return {role: codes for role in ('branch_admin', 'manager', 'admin', 'barber')}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stored, shown', [
+    (None, {'branch_admin': ALL_MONEY, 'manager': {'avg_check'}, 'admin': {'cosmo_sum'}, 'barber': set()}),
+    ([], _every_role(set())),
+    (['revenue', 'retired_code', 'cosmo_sum'], _every_role({'revenue', 'cosmo_sum'})),
+], ids=['nothing_stored', 'every_code_unticked', 'a_code_retired_since_the_save'])
+async def test_the_matrix_shows_the_money_a_role_really_gets(client, seeded, stored, shown):
+    """The owner's matrix and the role's access read one rule: apart, the owner ticks one thing and staff get another.
+
+    Nothing stored is the role default, an empty list is a choice and stays empty, a code retired since the save is
+    dropped.
+    """
+    if stored is not None:
+        seeded.add_all([
+            PortalMetricVisibility(
+                portal_account_id=1, role=role, visible_codes=stored, updated_at=datetime(2026, 1, 1)
+            )
+            for role in shown
+        ])
+        await seeded.commit()
+
+    matrix = (await client.get(VISIBILITY, headers=_auth('owner'))).json()['data']['roles']
+
+    for role, codes in shown.items():
+        assert (set(matrix[role]), await _money_in_context(seeded, role)) == (codes, codes), role
 
 
 @pytest.mark.asyncio

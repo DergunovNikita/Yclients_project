@@ -9,8 +9,10 @@ from typing import Any
 from sqlalchemy import and_, case, extract, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from branches import appointment_company_ids
 from dashboard_filters import (
     COMPLETED_ATTENDANCE,
+    MIN_REPORT_DATE,
     SERVICE_SOLD_ITEM_TYPE,
     DateRange,
     ReportingWindow,
@@ -18,7 +20,6 @@ from dashboard_filters import (
     appointment_factual_at_condition,
     appt_revenue_filters,
     business_appointment_condition,
-    business_financial_master_condition,
     coerce_date,
     company_scope_clause,
     day_window,
@@ -29,13 +30,13 @@ from dashboard_filters import (
     fetch_reporting_windows,
     financial_account_join,
     financial_appointment_branches_union,
-    financial_appointment_match_condition,
     physical_account_condition,
     reporting_window_clause,
     service_paid_filters,
+    service_revenue_union,
     staff_match,
 )
-from dashboard_service import _appointment_company_ids, _opz_split_fields, _pct_change
+from dashboard_service import _opz_split_fields, _pct_change
 from manual_fact_values import manual_opz_by_month
 from opz_events import OpzEvent, first_visit_join, scope_opz_events
 from kpi_groups import ACTIVE_GROUP_LINK, IS_EXTRA_GROUP, group_timeline, transaction_group_on
@@ -436,7 +437,7 @@ async def fetch_opz_year_facts(
     `monthly_appointment_dependencies` is the same per event month, as
     `{year: {month: {company_id: (first, last)}}}`.
     """
-    company_ids = await _appointment_company_ids(
+    company_ids = await appointment_company_ids(
         db, company_id, staff_id, allowed_company_ids
     )
     counts: dict[int, float] = defaultdict(float)
@@ -481,123 +482,49 @@ async def fetch_opz_year_facts(
     }
 
 
-async def _year_over_year_activity_bounds(
+async def _year_over_year_activity_start(
     db: AsyncSession,
     company_id: int | None,
     staff_id: StaffSelection | None,
     allowed_company_ids: list[int],
     now: datetime,
-) -> tuple[date, dict[str, Any]] | None:
-    """Return the first YClients record and the OPZ facts.
+) -> date | None:
+    """The day of the first YClients record the report reads, if there is one.
 
-    The first record includes every factual component the report reads: completed visits, paid services
-    and goods/top-up payments. Goods movements are not read, so they do not open a year.
+    Every factual component opens the history: completed visits, paid services and goods/top-up payments, each
+    selected by the builder the Overview sums it with. Goods movements are not read, so they do not open a year.
     """
-    appointment_conditions = [
-        Appointment.date.is_not(None),
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        appointment_factual_at_condition(now),
-        business_appointment_condition(),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-    ]
-    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        appointment_conditions.append(scope)
-    if staff_id is not None:
-        appointment_conditions.append(staff_match(Appointment.staff_id, staff_id))
-    appointment_bounds = (
-        await db.execute(
-            select(
-                func.min(Appointment.date).label('activity_start'),
-            ).where(*appointment_conditions)
+    history = DateRange(MIN_REPORT_DATE, factual_branch_date(now))
+    first_visit = await db.scalar(
+        select(func.min(Appointment.date)).where(
+            appt_revenue_filters(history.start, history.end, company_id, staff_id, allowed_company_ids, now)
         )
-    ).one()
-
-    payment_day = func.date(FinancialTransaction.date)
-    service_conditions = [
-        FinancialTransaction.date.is_not(None),
-        FinancialTransaction.date <= now,
-        FinancialTransaction.amount > 0,
-        FinancialTransaction.sold_item_type == SERVICE_SOLD_ITEM_TYPE,
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        appointment_factual_at_condition(now),
-        business_appointment_condition(),
-        physical_account_condition(),
-        # Both anchors, matching service_paid_filters — the payment clause is what
-        # stops this bound from opening a year the branch predates.
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-        reporting_window_clause(FinancialTransaction.company_id, payment_day),
-    ]
-    scope = company_scope_clause(Appointment.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        service_conditions.append(scope)
-    if staff_id is not None:
-        service_conditions.append(staff_match(Appointment.staff_id, staff_id))
-    # Only a payment before the first visit can open an earlier year, and scanning the rest is most of the cost.
-    earlier_than_visits = (
-        [] if appointment_bounds.activity_start is None
-        else [FinancialTransaction.date < appointment_bounds.activity_start]
     )
-    service_bounds = (
-        await db.execute(
-            select(
-                func.min(payment_day).label('activity_start'),
-            )
-            .select_from(FinancialTransaction)
-            .join(Appointment, financial_appointment_match_condition())
-            .outerjoin(AccountCatalog, financial_account_join())
-            .where(*service_conditions, *earlier_than_visits)
+    # Only a payment before the first visit can open an earlier year, and scanning the rest is most of the cost.
+    payments = (
+        history if first_visit is None
+        else DateRange(history.start, coerce_date(first_visit) - timedelta(days=1))
+    )
+    payment_day = func.date(FinancialTransaction.date)
+    paid_services = service_revenue_union(
+        payments, company_id, staff_id, allowed_company_ids, now, extra_columns=(payment_day.label('day'),)
+    )
+    first_service_payment = await db.scalar(select(func.min(paid_services.c.day)))
+    first_direct_payment = await db.scalar(
+        select(func.min(payment_day))
+        .select_from(FinancialTransaction)
+        .outerjoin(AccountCatalog, financial_account_join())
+        .where(
+            *_direct_payment_filters(payments, company_id, allowed_company_ids, now),
+            or_(*direct_revenue_classifiers(staff_id)),
         )
-    ).one()
-
-    direct_component = or_(*direct_revenue_classifiers(staff_id))
-    direct_conditions = [
-        FinancialTransaction.date.is_not(None),
-        FinancialTransaction.date <= now,
-        FinancialTransaction.amount > 0,
-        business_financial_master_condition(now),
-        physical_account_condition(),
-        direct_component,
-        reporting_window_clause(FinancialTransaction.company_id, payment_day),
-    ]
-    scope = company_scope_clause(FinancialTransaction.company_id, company_id, allowed_company_ids)
-    if scope is not None:
-        direct_conditions.append(scope)
-    direct_bounds = (
-        await db.execute(
-            select(
-                func.min(payment_day).label('activity_start'),
-            )
-            .select_from(FinancialTransaction)
-            .outerjoin(AccountCatalog, financial_account_join())
-            .where(*direct_conditions, *earlier_than_visits)
-        )
-    ).one()
-
-    component_bounds = (
-        appointment_bounds,
-        service_bounds,
-        direct_bounds,
     )
     starts = [
-        coerce_date(bounds.activity_start)
-        for bounds in component_bounds
-        if bounds.activity_start is not None
+        coerce_date(day)
+        for day in (first_visit, first_service_payment, first_direct_payment)
+        if day is not None
     ]
-    if not starts:
-        return None
-
-    activity_start = min(starts)
-    opz_facts = await fetch_opz_year_facts(
-        db,
-        activity_start,
-        factual_branch_date(now),
-        company_id,
-        staff_id,
-        allowed_company_ids,
-        factual_at=now,
-    )
-    return activity_start, opz_facts
+    return min(starts) if starts else None
 
 
 async def _year_over_year_source_states(
@@ -662,39 +589,31 @@ def _year_over_year_missing_sources(
     return sorted(missing)
 
 
-# The keys `_opz_split_fields` fills, so the masks below cannot miss one it gains.
+# The keys `_opz_split_fields` fills, so the mask below cannot miss one it gains.
 OPZ_SPLIT_METRICS = tuple(_opz_split_fields(0.0, 0.0, 0, 0))
+VISIT_METRICS = ('appointments', 'extra_service_count', 'unique_clients', 'visits_per_client')
+OPZ_METRICS = ('opz_qty', 'opz_pct', *OPZ_SPLIT_METRICS)
+REVENUE_METRICS = ('revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'avg_check')
+# A month carries fewer metrics than a year, and the mask only touches the ones a row has.
+MONTH_METRICS = (*REVENUE_METRICS, 'appointments', *OPZ_METRICS)
 
 
-def _mask_unknown_year_metrics(
-    row: dict[str, Any],
-    missing_sources: list[str],
-) -> None:
-    """Do not expose partial aggregates as factual zeroes or complete sums."""
-    missing = set(missing_sources)
-    appointments_known = 'appointments_detail' not in missing
-    financials_known = 'financial_transactions_detail' not in missing
+def _mask_unknown_metrics(row: dict[str, Any], missing_sources: list[str], opz_missing: list[str]) -> None:
+    """Blank the metrics of a yearly or monthly row its sources do not cover: no partial sum, no factual zero.
 
-    if not appointments_known:
-        for metric in (
-            'appointments',
-            'extra_service_count',
-            'unique_clients',
-            'visits_per_client',
-            'opz_qty',
-            'opz_pct',
-            *OPZ_SPLIT_METRICS,
-        ):
-            row[metric] = None
-
-    if not (appointments_known and financials_known):
-        for metric in (
-            'revenue',
-            'service_revenue',
-            'goods_revenue',
-            'topup_revenue',
-            'avg_check',
-        ):
+    `opz_missing` is the gap of the visits the row's OPZ events rest on: it hides OPZ and leaves the rest.
+    """
+    visits_known = 'appointments_detail' not in missing_sources
+    payments_known = 'financial_transactions_detail' not in missing_sources
+    unknown: tuple[str, ...] = ()
+    if not visits_known:
+        unknown += VISIT_METRICS
+    if not visits_known or 'appointments_detail' in opz_missing:
+        unknown += OPZ_METRICS
+    if not (visits_known and payments_known):
+        unknown += REVENUE_METRICS
+    for metric in unknown:
+        if metric in row:
             row[metric] = None
 
 
@@ -777,76 +696,55 @@ def _monthly_yoy_rows(
     for month, values in monthly.items():
         month_start = date(year, month, 1)
         month_end = date(year + (month == 12), 1 if month == 12 else month + 1, 1) - timedelta(days=1)
-        in_activity_period = month_end >= period_start and month_start <= period_end
+        label = {'year': year, 'month': month, 'month_label': f'{month:02d}'}
+        if month_end < period_start or month_start > period_end:
+            # Before the first record or after today: not a hole in the sync, so no source is named.
+            rows.append({**label, **dict.fromkeys(MONTH_METRICS), 'source_status': 'partial', 'missing_components': []})
+            continue
         slice_start = max(month_start, period_start)
         slice_end = min(month_end, period_end)
-        missing_sources = (
-            _year_over_year_missing_sources(
-                state_by_key,
-                scope_company_ids,
-                slice_start,
-                slice_end,
-                YOY_SOURCES,
-                (appointment_dependencies or {}).get(month),
-                reporting_windows,
-            )
-            if in_activity_period
-            else []
+        missing_sources = _year_over_year_missing_sources(
+            state_by_key,
+            scope_company_ids,
+            slice_start,
+            slice_end,
+            YOY_SOURCES,
+            (appointment_dependencies or {}).get(month),
+            reporting_windows,
         )
-        # Mirrors the annual row: an OPZ-only coverage gap hides OPZ but not revenue or visits.
-        opz_missing = (
-            _year_over_year_missing_sources(
-                state_by_key,
-                scope_company_ids,
-                slice_start,
-                slice_end,
-                required_sources=('appointments_detail',),
-                appointment_dependencies=(opz_dependencies or {}).get(month),
-                reporting_windows=reporting_windows,
-            )
-            if in_activity_period
-            else []
+        opz_missing = _year_over_year_missing_sources(
+            state_by_key,
+            scope_company_ids,
+            slice_start,
+            slice_end,
+            required_sources=('appointments_detail',),
+            appointment_dependencies=(opz_dependencies or {}).get(month),
+            reporting_windows=reporting_windows,
         )
-        appointments_known = 'appointments_detail' not in missing_sources
-        financials_known = 'financial_transactions_detail' not in missing_sources
-        revenue_known = appointments_known and financials_known
-        opz_known = in_activity_period and appointments_known and 'appointments_detail' not in opz_missing
-        opz_qty = float((opz_counts or {}).get(month, 0.0)) if opz_known else None
-        opz_split = (
-            _opz_split_fields(
-                *(float(counts.get(month, 0.0)) for counts in opz_split_counts),
-                values['appointments'],
-                values['first_visits'],
-            )
-            if opz_known
-            else dict.fromkeys(OPZ_SPLIT_METRICS)
-        )
-        # Same formula as the annual row: revenue over completed visits. A month with
-        # no visits has no average check rather than a zero one.
-        avg_check = (
-            values['revenue'] / values['appointments']
-            if in_activity_period and revenue_known and values['appointments']
-            else None
-        )
-        rows.append({
-            'year': year,
-            'month': month,
-            'month_label': f'{month:02d}',
-            'revenue': values['revenue'] if in_activity_period and revenue_known else None,
-            'service_revenue': values['service_revenue'] if in_activity_period and revenue_known else None,
-            'goods_revenue': values['goods_revenue'] if in_activity_period and revenue_known else None,
-            'topup_revenue': values['topup_revenue'] if in_activity_period and revenue_known else None,
-            'appointments': values['appointments'] if in_activity_period and appointments_known else None,
-            'avg_check': avg_check,
+        opz_qty = float((opz_counts or {}).get(month, 0.0))
+        visits = values['appointments']
+        row = {
+            **label,
+            'revenue': values['revenue'],
+            'service_revenue': values['service_revenue'],
+            'goods_revenue': values['goods_revenue'],
+            'topup_revenue': values['topup_revenue'],
+            'appointments': visits,
+            # Same formulas as the annual row. A month with no visits has no average check and no rate
+            # rather than zero ones.
+            'avg_check': values['revenue'] / visits if visits else None,
             'opz_qty': opz_qty,
-            # Like avg_check: a month without visits has no rate rather than a zero one.
-            'opz_pct': 100.0 * opz_qty / values['appointments'] if opz_known and values['appointments'] else None,
-            **opz_split,
-            'source_status': (
-                'ready' if in_activity_period and not missing_sources and not opz_missing else 'partial'
+            'opz_pct': 100.0 * opz_qty / visits if visits else None,
+            **_opz_split_fields(
+                *(float(counts.get(month, 0.0)) for counts in opz_split_counts),
+                visits,
+                values['first_visits'],
             ),
+            'source_status': 'partial' if missing_sources or opz_missing else 'ready',
             'missing_components': sorted({*missing_sources, *opz_missing}),
-        })
+        }
+        _mask_unknown_metrics(row, missing_sources, opz_missing)
+        rows.append(row)
     return rows
 
 
@@ -952,10 +850,10 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
     db = req.db
     report_now = req.factual_at
     scope_company_ids = req.allowed_company_ids
-    activity_bounds = await _year_over_year_activity_bounds(
+    activity_start = await _year_over_year_activity_start(
         db, req.company_id, req.staff_id, scope_company_ids, report_now
     )
-    if activity_bounds is None:
+    if activity_start is None:
         base['source_status'] = 'partial'
         base['notes'].append({
             'kind': 'missing',
@@ -964,11 +862,13 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         })
         return base
 
-    activity_start, opz_facts = activity_bounds
+    report_end = factual_branch_date(report_now)
+    opz_facts = await fetch_opz_year_facts(
+        db, activity_start, report_end, req.company_id, req.staff_id, scope_company_ids, factual_at=report_now
+    )
     opz_by_year = opz_facts['counts']
     opz_split_by_year = (opz_facts['monthly_first_visit_counts'], opz_facts['monthly_repeat_visit_counts'])
     opz_dependencies_by_year = opz_facts['appointment_dependencies']
-    report_end = factual_branch_date(report_now)
     periods = _year_periods(activity_start, report_end)
     state_by_key = await _year_over_year_source_states(db, scope_company_ids)
     reporting_windows = await fetch_reporting_windows(db, scope_company_ids)
@@ -1020,10 +920,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         if year_row['missing_components']:
             year_row['source_status'] = 'partial'
         year_row['coverage'] = 'Полное' if year_row['source_status'] == 'ready' else 'Неполное'
-        _mask_unknown_year_metrics(year_row, technical_missing)
-        if 'appointments_detail' in opz_missing:
-            for metric in ('opz_qty', 'opz_pct', *OPZ_SPLIT_METRICS):
-                year_row[metric] = None
+        _mask_unknown_metrics(year_row, technical_missing, opz_missing)
         year_rows.append(year_row)
         monthly_by_year[year] = _monthly_yoy_rows(
             year,

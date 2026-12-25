@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass
 from clock import utcnow
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,7 @@ logger = logging.getLogger('yclients.auth')
 
 
 class ProvisionConflict(ValueError):
-    """The account cannot be made because something already holds its login, id or staff link."""
+    """The account cannot be made because something already holds its login or its staff link."""
 
 
 @dataclass
@@ -43,20 +43,17 @@ class ProvisionedAccount:
 class _Taken:
     """What the provisioning checks would ask the database, loaded once for a whole batch."""
 
-    user_ids: set[int]
     emails: set[str]
     tenant_by_company: dict[int, int]
 
     @classmethod
     async def load(cls, db: AsyncSession, staff_rows: list[Staff], *, email: str | None = None):
-        """Look up the ids, logins and tenants the given staff rows could collide with.
+        """Look up the logins and tenants the given staff rows could collide with.
 
         `email` replaces the CRM address when a single row is provisioned with an explicit login.
         """
-        staff_ids = {int(staff.id) for staff in staff_rows}
         company_ids = {int(staff.company_id) for staff in staff_rows if staff.company_id is not None}
         candidates = {normalize_email(email or staff.email or '') for staff in staff_rows} - {''}
-        user_ids = set((await db.execute(select(PortalUser.id).where(PortalUser.id.in_(staff_ids)))).scalars())
         taken_emails = set(
             (await db.execute(select(PortalUser.email).where(PortalUser.email.in_(candidates)))).scalars()
         )
@@ -67,7 +64,7 @@ class _Taken:
                 )
             )
         ).all()
-        return cls(user_ids, taken_emails, {int(company): int(tenant) for company, tenant in tenants})
+        return cls(taken_emails, {int(company): int(tenant) for company, tenant in tenants})
 
 
 def _checked_staff_email(staff: Staff, taken: _Taken, preferred: str | None = None) -> str:
@@ -78,20 +75,6 @@ def _checked_staff_email(staff: Staff, taken: _Taken, preferred: str | None = No
     if email in taken.emails:
         raise ProvisionConflict(f'Email already registered: {email}')
     return email
-
-
-async def _ensure_portal_user_id_sequence(db: AsyncSession) -> None:
-    bind = db.get_bind()
-    if bind.dialect.name != 'postgresql':
-        return
-    await db.execute(
-        text(
-            "SELECT setval("
-            "pg_get_serial_sequence('system.portal_users', 'id'), "
-            "COALESCE((SELECT MAX(id) FROM system.portal_users), 1), "
-            "true)"
-        )
-    )
 
 
 async def _provision(
@@ -108,8 +91,6 @@ async def _provision(
         raise ProvisionConflict(f'Staff {staff.id} already has a portal account')
     if staff.fired:
         raise ValueError(f'Staff {staff.id} is inactive')
-    if staff.id in taken.user_ids:
-        raise ProvisionConflict(f'Portal user id {staff.id} is already taken')
 
     portal_account_id = taken.tenant_by_company.get(staff.company_id)
     if portal_account_id is None:
@@ -121,8 +102,9 @@ async def _provision(
     password_hash = await asyncio.to_thread(hash_password, password) if password else DUMMY_PASSWORD_HASH
     now = utcnow()
 
+    # The account takes the next number like any other user; `staff.portal_user_id` below is the only thing that says
+    # whose it is. Older accounts carry their staff row's number, and nothing reads that.
     user = PortalUser(
-        id=staff.id,
         portal_account_id=portal_account_id,
         email=login_email,
         password_hash=password_hash,
@@ -133,9 +115,8 @@ async def _provision(
         created_at=now,
     )
     db.add(user)
+    # The branches below need the number the database gave.
     await db.flush()
-    if user.id != staff.id:
-        raise RuntimeError(f'Portal user id mismatch: expected {staff.id}, got {user.id}')
 
     await set_user_branches(db, user.id, company_ids or [staff.company_id])
     # Someone may have linked the person to an existing account since `staff` was read: taking the row over would move
@@ -166,11 +147,7 @@ async def provision_staff_account(
     company_ids: list[int] | None = None,
 ) -> ProvisionedAccount:
     taken = await _Taken.load(db, [staff], email=email)
-    account = await _provision(
-        db, staff, taken, email=email, role=role, password=password, company_ids=company_ids
-    )
-    await _ensure_portal_user_id_sequence(db)
-    return account
+    return await _provision(db, staff, taken, email=email, role=role, password=password, company_ids=company_ids)
 
 
 def role_for_staff(staff: Staff) -> str:
@@ -204,13 +181,10 @@ async def provision_all_unlinked_staff(
                 )
         except ValueError as exc:
             errors.append(str(exc))
-        except (RuntimeError, IntegrityError) as exc:
+        except IntegrityError as exc:
             logger.warning('provisioning staff_id=%s failed: %s', staff_id, type(exc).__name__)
             errors.append(f'Could not create an account for staff {staff_id}')
         else:
-            taken.user_ids.add(account.user_id)
             taken.emails.add(account.email)
             created.append(account)
-    if created:
-        await _ensure_portal_user_id_sequence(db)
     return created, errors

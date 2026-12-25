@@ -8,8 +8,8 @@ import re
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql, sqlite
 
+import admin_attribution
 import dashboard_filters
-import dashboard_service
 from models import Appointment, GoodCatalog
 
 
@@ -40,7 +40,7 @@ def test_sqlite_title_marker_spells_out_every_case_without_ilike():
 
 
 def test_postgres_schedule_condition_pins_the_day_and_converts_to_the_branch_zone():
-    condition = dashboard_service._postgres_administrator_schedule_condition(7, 'Asia/Yekaterinburg')
+    condition = admin_attribution._postgres_administrator_schedule_condition(7, 'Asia/Yekaterinburg')
 
     sql = _compile(select(Appointment.id).where(condition), postgresql.dialect())
 

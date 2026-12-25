@@ -722,6 +722,29 @@ async def test_the_branch_figure_is_the_sum_of_the_trend_across_the_cutover(seed
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('start, end, trend', [
+    # September starts mid-month and is blocked where it has a value; October counts; November is entered by day.
+    (date(2026, 9, 15), date(2026, 11, 30), [None, 1400.0, 29.0]),
+    # October reaches the 31st in Alpha (beyond the period) and the 20th in Beta: it counts in Beta alone.
+    (date(2026, 9, 1), date(2026, 10, 25), [370.0, 400.0]),
+])
+async def test_the_trend_adds_up_to_the_table_when_a_month_counts_in_one_branch_only(seeded, start, end, trend):
+    """Catches a trend that asks "does this stored value count" differently from the table of branches."""
+    seeded.add_all([
+        _legacy(9, 300.0), _legacy(9, 70.0, company_id=2),
+        _legacy(10, 1000.0), _legacy(10, 400.0, through=date(2026, 10, 20), company_id=2),
+        _entry(date(2026, 11, 3), ADMIN_A, 20), _entry(date(2026, 11, 5), 20, 9, company_id=2),
+    ])
+    await seeded.commit()
+
+    result = await payment_methods.fetch_payment_breakdown(seeded, start, end, [1, 2], FROZEN_NOW)
+
+    assert [row['yandex_pay'] for row in result['monthly']] == trend
+    in_the_table = sum(branch['yandex_pay'] or 0.0 for branch in result['branches'])
+    assert in_the_table == sum(value for value in trend if value is not None)
+
+
+@pytest.mark.asyncio
 async def test_the_report_flags_the_blocked_month_and_the_missing_days(client, seeded):
     await _december(seeded)
     seeded.add_all([_pay(10, 9, 5000.0, day=date(2026, 10, 20)), _legacy(10, 1000.0)])

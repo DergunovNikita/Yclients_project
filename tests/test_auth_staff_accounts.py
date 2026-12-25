@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from clock import utcnow
 import auth_admin_routes
@@ -20,6 +20,7 @@ from models import (
     Staff,
 )
 from auth_helpers import _Api, _bearer
+from portal_staff_sync import is_mirror_row
 
 
 @pytest.mark.asyncio
@@ -38,6 +39,74 @@ async def test_create_account_refuses_a_staff_member_another_admin_linked_meanwh
     with pytest.raises(ProvisionConflict):
         await provision_staff_account(auth_db, staff, email='late9004@example.com', role='barber')
 
+    assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9004)) == 1
+
+
+async def _link_behind_the_back(db, staff_id):
+    """Another admin's link, landing between the read of the row and its provisioning: the loaded object stays stale."""
+    await db.execute(
+        update(Staff).where(Staff.id == staff_id).values(portal_user_id=1).execution_options(synchronize_session=False)
+    )
+
+
+async def _accounts_and_branch_rows(db, login):
+    made = (await db.execute(select(PortalUser.id).where(PortalUser.email == login))).scalars().all()
+    return made, await db.scalar(select(func.count()).select_from(PortalUserBranch))
+
+
+@pytest.mark.asyncio
+async def test_a_staff_member_linked_meanwhile_is_refused_by_the_route_and_no_account_is_left(auth_db, monkeypatch):
+    """The guarded UPDATE is the only thing between two accounts for one person now that the account's number is not
+    the staff number: when it loses, the user inserted a moment earlier must go with the refusal."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Staff(id=9004, name='Linked Meanwhile', position='master', company_id=1, fired=0, bookable=True))
+    await auth_db.commit()
+    real = auth_admin_routes.provision_staff_account
+
+    async def linked_first(db, staff, **kwargs):
+        await _link_behind_the_back(db, staff.id)
+        return await real(db, staff, **kwargs)
+
+    monkeypatch.setattr(auth_admin_routes, 'provision_staff_account', linked_first)
+    headers = await _bearer(auth_db, 1, 'owner')
+    before = await _accounts_and_branch_rows(auth_db, 'late9004@example.com')
+
+    async with _Api(auth_db) as client:
+        invite = {'role': 'barber', 'email': 'late9004@example.com'}
+        refused = await client.post('/auth/admin/staff/9004/create-account', headers=headers, json=invite)
+
+    assert refused.status_code == 409, refused.text
+    assert await _accounts_and_branch_rows(auth_db, 'late9004@example.com') == before == ([], before[1])
+
+
+@pytest.mark.asyncio
+async def test_a_staff_member_linked_meanwhile_leaves_no_account_in_a_bulk_run_either(auth_db, monkeypatch):
+    """In a bulk run the refusal is reported and the run goes on, so the row's savepoint is what takes its user back."""
+    import portal_account_provision
+
+    auth_db.add_all([
+        Staff(id=9004, name='Linked Meanwhile', email='late9004@example.com', position='master', company_id=1, fired=0,
+              bookable=True),
+        Staff(id=9005, name='Free', email='free9005@example.com', position='master', company_id=1, fired=0,
+              bookable=True),
+    ])
+    await auth_db.commit()
+    real = portal_account_provision.list_unlinked_staff
+
+    async def read_then_linked(db, allowed_company_ids):
+        rows = await real(db, allowed_company_ids)
+        await _link_behind_the_back(db, 9004)
+        return rows
+
+    monkeypatch.setattr(portal_account_provision, 'list_unlinked_staff', read_then_linked)
+    _, branch_rows_before = await _accounts_and_branch_rows(auth_db, 'late9004@example.com')
+
+    created, errors = await portal_account_provision.provision_all_unlinked_staff(auth_db, None)
+    await auth_db.commit()
+
+    assert ([item.staff_id for item in created], len(errors)) == ([9005], 1)
+    # One account and its one branch row were made, for the free person; nothing for the one linked meanwhile.
+    assert await _accounts_and_branch_rows(auth_db, 'late9004@example.com') == ([], branch_rows_before + 1)
     assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9004)) == 1
 
 
@@ -73,13 +142,14 @@ async def test_provision_staff_account(auth_db, monkeypatch, client):
     assert created.status_code == 200
     data = created.json()['data']
     assert data['email'] == 'worker9003@example.com'
-    assert data['user_id'] == 9003
     assert data['staff_id'] == 9003
+    # The staff row is what says whose account this is.
+    assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9003)) == data['user_id']
     assert 'initial_password' not in data
     branch_ids = (
         await auth_db.execute(
             select(PortalUserBranch.company_id)
-            .where(PortalUserBranch.user_id == 9003)
+            .where(PortalUserBranch.user_id == data['user_id'])
             .order_by(PortalUserBranch.company_id.asc())
         )
     ).scalars().all()
@@ -94,6 +164,90 @@ async def test_provision_staff_account(auth_db, monkeypatch, client):
     assert any(row['email'] == 'worker9003@example.com' for row in pending_invites)
     for row in pending_invites:
         assert 'initial_password' not in row
+
+
+@pytest.mark.asyncio
+async def test_an_account_made_for_a_staff_member_signs_in_as_that_person(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Staff(id=9003, name='Chair', position='master', company_id=1, fired=0, bookable=True))
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+    invite = {'role': 'barber', 'email': 'chair9003@example.com', 'password': 'Chair9003Password!'}
+
+    async with _Api(auth_db) as client:
+        created = await client.post('/auth/admin/staff/9003/create-account', headers=headers, json=invite)
+        login = await client.post('/auth/login', json={'email': invite['email'], 'password': invite['password']})
+        me = await client.get('/auth/me')
+
+    assert (created.status_code, login.status_code, me.status_code) == (200, 200, 200), created.text + login.text
+    assert (me.json()['data']['id'], me.json()['data']['staff_id']) == (created.json()['data']['user_id'], 9003)
+
+
+@pytest.mark.asyncio
+async def test_a_staff_member_whose_number_is_somebody_elses_account_number_still_gets_an_account(auth_db, monkeypatch):
+    """The account used to take the staff row's number, so a number already held by another user shut the person out
+    for good: «Portal user id N is already taken», with nothing in the product to fix it."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    # 2 and 3 are the manager and the branch admin of the fixture.
+    auth_db.add_all([
+        Staff(id=2, name='Chair Two', position='master', company_id=1, fired=0, bookable=True),
+        Staff(id=3, name='Chair Three', email='chair3@example.com', position='master', company_id=1, fired=0,
+              bookable=True),
+    ])
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        invite = {'role': 'barber', 'email': 'chair2@example.com'}
+        one = await client.post('/auth/admin/staff/2/create-account', headers=headers, json=invite)
+        bulk = await client.post('/auth/admin/provision-accounts', headers=headers)
+
+    assert one.status_code == 200, one.text
+    assert (bulk.json()['data']['errors'], [item['staff_id'] for item in bulk.json()['data']['created']]) == ([], [3])
+    accounts = dict(
+        (
+            await auth_db.execute(
+                select(Staff.id, PortalUser.email).join(PortalUser, PortalUser.id == Staff.portal_user_id)
+            )
+        ).all()
+    )
+    assert accounts == {2: 'chair2@example.com', 3: 'chair3@example.com'}
+    # The two people whose numbers these were are who they were.
+    holders = (await auth_db.execute(select(PortalUser.id, PortalUser.email).where(PortalUser.id.in_([2, 3])))).all()
+    assert sorted(tuple(row) for row in holders) == [(2, 'manager@example.com'), (3, 'branch@example.com')]
+
+
+@pytest.mark.asyncio
+async def test_an_account_over_several_branches_has_its_rows_there_before_anyone_opens_the_team_page(
+    auth_db, monkeypatch
+):
+    """The row in the other branch used to appear only when the user list was opened; until then the person was not
+    in that branch's filters and had nothing to enter facts against."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Staff(id=9003, name='Chair', position='master', company_id=1, fired=0, bookable=True, external_id=9003))
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async def rows_of(user_id):
+        rows = (await auth_db.execute(select(Staff).where(Staff.portal_user_id == user_id))).scalars().all()
+        return sorted((row.company_id, row.id, is_mirror_row(row), row.fired) for row in rows)
+
+    async with _Api(auth_db) as client:
+        created = await client.post(
+            '/auth/admin/staff/9003/create-account',
+            headers=headers,
+            json={'role': 'barber', 'email': 'chair9003@example.com', 'company_ids': [1, 2]},
+        )
+        assert created.status_code == 200, created.text
+        user_id = created.json()['data']['user_id']
+        at_once = await rows_of(user_id)
+        assert (await client.get('/auth/admin/users', headers=headers)).status_code == 200
+        after_the_list = await rows_of(user_id)
+
+    # Branch 1 keeps the one YClients row and gets no mirror next to it; branch 2 gets the mirror.
+    assert [(company, mirror, fired) for company, _, mirror, fired in at_once] == [(1, False, 0), (2, True, 0)]
+    assert at_once[0][1] == 9003
+    assert after_the_list == at_once
 
 
 @pytest.mark.asyncio
@@ -159,10 +313,15 @@ async def test_initial_passwords_endpoint_lists_pending_invites_without_password
 
     # Bulk provisioning asks nobody, so the label has to come from the CRM position — it is
     # what the user list shows and the only thing per-role money visibility can key on.
-    roles = {
-        row.id: row.role
-        for row in (await auth_db.execute(select(PortalUser).where(PortalUser.id.in_([9004, 9008])))).scalars().all()
-    }
+    roles = dict(
+        (
+            await auth_db.execute(
+                select(Staff.id, PortalUser.role)
+                .join(PortalUser, PortalUser.id == Staff.portal_user_id)
+                .where(Staff.id.in_([9004, 9008]))
+            )
+        ).all()
+    )
     assert roles == {9004: 'barber', 9008: 'admin'}
 
 
@@ -328,7 +487,7 @@ async def test_without_delivered_mail_an_account_needs_a_password_and_bulk_is_re
     assert with_password.status_code == 200, with_password.text
     assert bulk.status_code == 400
     # The refused bulk run made nothing, and the account made with a password can be signed into.
-    assert await auth_db.get(PortalUser, 9052) is None
+    assert await auth_db.scalar(select(PortalUser.id).where(PortalUser.email == 'chair52@example.com')) is None
     assert login.status_code == 200, login.text
 
 
@@ -737,7 +896,8 @@ async def test_deleting_a_provisioned_user_releases_the_crm_staff_row(auth_db, m
     async with _Api(auth_db) as client:
         created = await client.post('/auth/admin/staff/9003/create-account', headers=headers, json=invite)
         assert created.status_code == 200
-        assert (await client.delete('/auth/admin/users/9003', headers=headers)).status_code == 200
+        user_id = created.json()['data']['user_id']
+        assert (await client.delete(f'/auth/admin/users/{user_id}', headers=headers)).status_code == 200
         released = (await auth_db.execute(select(Staff.portal_user_id, Staff.fired).where(Staff.id == 9003))).one()
         listed = await client.get('/auth/admin/users', headers=headers)
         again = await client.post('/auth/admin/staff/9003/create-account', headers=headers, json=invite)

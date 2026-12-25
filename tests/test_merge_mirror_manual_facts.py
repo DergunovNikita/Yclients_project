@@ -46,13 +46,6 @@ async def _values(db, staff_id):
     return {(row.period_start, row.metric_code): row.value for row in rows}
 
 
-def test_mappings_parse_and_reject_nonsense():
-    assert merge.parse_mappings(['5:6', '7:8']) == {5: 6, 7: 8}
-    for bad in (['5'], ['a:b'], ['5:5'], ['5:6', '5:7'], ['5:6', '6:7'], ['5:7', '6:7']):
-        with pytest.raises(merge.MergeRefused):
-            merge.parse_mappings(bad)
-
-
 @pytest.mark.asyncio
 async def test_dry_run_plans_only_non_zero_values_and_writes_nothing(async_session):
     await _seed(async_session)
@@ -74,10 +67,8 @@ async def test_apply_adds_to_existing_and_creates_missing_rows_with_audit(async_
     await async_session.commit()
 
     assert await _values(async_session, REAL) == {(AUG[0], 'reviews_qty'): 13.0, (SEP[0], 'opz_qty'): 1.0}
-    # The source rows stay as they were.
-    assert await _values(async_session, MIRROR) == {
-        (AUG[0], 'reviews_qty'): 5.0, (SEP[0], 'opz_qty'): 1.0, (SEP[0], 'reviews_qty'): 0.0,
-    }
+    # Nothing stays on the mirror, the zero row too: left there, it would be counted as a person who does not exist.
+    assert await _values(async_session, MIRROR) == {}
     updated = (await async_session.execute(
         select(ManualFactMetric).where(ManualFactMetric.staff_id == REAL, ManualFactMetric.metric_code == 'reviews_qty')
     )).scalar_one()
@@ -93,16 +84,25 @@ async def test_apply_adds_to_existing_and_creates_missing_rows_with_audit(async_
 
 
 @pytest.mark.asyncio
-async def test_a_second_run_is_refused_and_changes_nothing(async_session):
+async def test_a_value_the_retired_script_already_moved_is_not_added_twice(async_session):
+    """The one-off script of October 2026 added the value to the real row and left it on the mirror."""
     await _seed(async_session)
-    await merge.apply_moves(async_session, {MIRROR: REAL})
+    moved = (await async_session.execute(
+        select(ManualFactMetric).where(ManualFactMetric.staff_id == MIRROR, ManualFactMetric.value == 5.0)
+    )).scalar_one()
+    async_session.add(PortalAuditEvent(
+        action=merge.AUDIT_ACTION, target_type=merge.AUDIT_TARGET_TYPE, target_id=str(moved.id),
+        created_at=datetime(2026, 10, 15),
+    ))
     await async_session.commit()
+    mirror_before = await _values(async_session, MIRROR)
 
     with pytest.raises(merge.MergeRefused, match='already merged'):
         await merge.apply_moves(async_session, {MIRROR: REAL})
     await async_session.rollback()
 
-    assert await _values(async_session, REAL) == {(AUG[0], 'reviews_qty'): 13.0, (SEP[0], 'opz_qty'): 1.0}
+    assert await _values(async_session, REAL) == {(AUG[0], 'reviews_qty'): 8.0}
+    assert await _values(async_session, MIRROR) == mirror_before
 
 
 @pytest.mark.asyncio
@@ -146,7 +146,7 @@ async def test_an_admin_mirror_is_a_mirror_by_its_source_and_can_be_emptied_into
     async_session.add_all([_fact(30, AUG, 'reviews_qty', 3.0), _fact(30, SEP, 'opz_qty', 0.0)])
     await async_session.commit()
 
-    await merge.apply_moves(async_session, {30: REAL}, actor_user_id=5, portal_account_id=1, delete_sources=True)
+    await merge.apply_moves(async_session, {30: REAL}, actor_user_id=5, portal_account_id=1)
     await async_session.commit()
 
     assert await _values(async_session, REAL) == {(AUG[0], 'reviews_qty'): 11.0}
@@ -218,7 +218,7 @@ async def test_mixing_month_and_daily_rows_in_one_month_is_refused_and_writes_no
     before, mirror_before = await _rows(async_session, REAL), await _rows(async_session, MIRROR)
 
     with pytest.raises(merge.MergeRefused, match='opz_qty 2026-11'):
-        await merge.apply_moves(async_session, {MIRROR: REAL}, delete_sources=True)
+        await merge.apply_moves(async_session, {MIRROR: REAL})
     await async_session.rollback()
 
     assert await _rows(async_session, REAL) == before

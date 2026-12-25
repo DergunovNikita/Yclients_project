@@ -163,8 +163,9 @@ async def sync_portal_user_staff(
             await _add_portal_staff(db, name=name, role=user.role, company_id=company_id, user_id=user.id)
             changed = True
         elif _is_crm_row(row, user.id):
-            # Provisioned YClients staff: name, position and `fired` stay owned by the CRM.
-            changed |= _assign(row, bookable=True)
+            # A YClients row is the CRM's in every column: whatever is set here the next sync puts back, so each
+            # opening of the user list after it would "repair" the row again.
+            continue
         else:
             changed |= _assign(row, name=name, position=user.role, fired=0, bookable=True)
 
@@ -197,21 +198,22 @@ async def detach_portal_user_staff(db: AsyncSession, portal_user_id: int) -> Non
     )
 
 
-async def sync_all_portal_users_staff(db: AsyncSession, portal_account_id: int | None = None) -> bool:
+async def sync_all_portal_users_staff(db: AsyncSession, portal_account_id: int | None = None) -> list[int]:
     """Ensure staff rows exist for all portal users that should appear in worker filters.
 
     Pass `portal_account_id` to scope the walk to one tenant — every caller with a resolved
     tenant should, so a request against tenant A never writes and commits Staff rows for
     tenant B. Leave it unscoped only for a deliberate cross-tenant repair (e.g. a backfill).
     Branches and staff rows are read in two queries for the whole walk, not per user.
-    Returns whether anything was written, so a read-only caller can skip the commit.
+    Returns the ids of the users whose rows were written: empty when nothing was, so a read-only caller can skip
+    the commit, and otherwise the accounts some other path left without their rows.
     """
     stmt = select(PortalUser).order_by(PortalUser.id.asc())
     if portal_account_id is not None:
         stmt = stmt.where(PortalUser.portal_account_id == portal_account_id)
     users = [user for user in (await db.execute(stmt)).scalars().all() if portal_user_syncs_to_staff(user)]
     if not users:
-        return False
+        return []
     user_ids = [user.id for user in users]
 
     branch_ids: dict[int, list[int]] = {user_id: [] for user_id in user_ids}
@@ -228,10 +230,10 @@ async def sync_all_portal_users_staff(db: AsyncSession, portal_account_id: int |
     for row in staff_rows.scalars().all():
         linked[row.portal_user_id].append(row)
 
-    changed = False
-    for user in users:
-        changed |= await sync_portal_user_staff(db, user, branch_ids[user.id], linked=linked[user.id])
-    return changed
+    return [
+        user.id for user in users
+        if await sync_portal_user_staff(db, user, branch_ids[user.id], linked=linked[user.id])
+    ]
 
 
 async def list_unlinked_staff(

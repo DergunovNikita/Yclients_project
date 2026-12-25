@@ -33,8 +33,8 @@ from auth_scope import (
     can_view_yandex_pay,
     has_capability,
 )
+from branches import appointment_company_ids
 from dashboard_filters import DateRange, StaffSelection
-from dashboard_service import _appointment_company_ids
 from models import Company, Staff
 from payment_methods import DAILY_ENTRY_FROM
 from report_common import mark_dismissed_staff
@@ -660,7 +660,7 @@ async def _fetch_report_payload(
     # The selected person wins over a level, and a report without levels has nothing to narrow.
     if not definition.staff_level or staff_id is not None:
         staff_position_ids = None
-    allowed_company_ids = await _appointment_company_ids(
+    allowed_company_ids = await appointment_company_ids(
         db, company_id, staff_id, allowed_company_ids
     )
     # The page words a note only for one person's own numbers; the ratings read as Plan/fact. The comparison run's

@@ -10,26 +10,18 @@ from sqlalchemy import and_, case, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dashboard_filters import (
-    COMPLETED_ATTENDANCE,
     DateRange,
     DayShift,
     StaffSelection,
-    appointment_factual_at_condition,
-    business_appointment_condition,
-    company_scope_clause,
+    client_visit_filters,
     factual_branch_date,
     fetch_reporting_windows,
-    financial_account_join,
-    financial_appointment_match_condition,
-    physical_account_condition,
-    reporting_window_clause,
-    service_paid_filters,
     service_revenue_union,
     shift_months_back,
     staff_match,
 )
 from dashboard_service import fetch_client_mix_metrics
-from models import AccountCatalog, Appointment, Company, FinancialTransaction, Staff
+from models import Appointment, Company, FinancialTransaction, Staff
 from report_common import appointment_conditions, month_end, month_label, month_starts, percent, short_month_label
 from report_payload import (
     DECIMAL_FORMAT,
@@ -56,21 +48,6 @@ NOTE_STAFF_FILTER = 'Фильтр по мастеру'
 
 def _month_key(day: date) -> str:
     return f'{day.year:04d}-{day.month:02d}'
-
-
-def _visit_filters(req: ReportRequest) -> list[Any]:
-    """The Overview's rules for which completed visits belong to a client (see `_client_recency_block`)."""
-    filters = [
-        Appointment.attendance == COMPLETED_ATTENDANCE,
-        Appointment.client_id.is_not(None),
-        business_appointment_condition(),
-        reporting_window_clause(Appointment.company_id, Appointment.date),
-        appointment_factual_at_condition(req.factual_at),
-    ]
-    scope = company_scope_clause(Appointment.company_id, req.company_id, req.allowed_company_ids)
-    if scope is not None:
-        filters.append(scope)
-    return filters
 
 
 async def _branch_horizons(req: ReportRequest) -> dict[int, date]:
@@ -116,26 +93,17 @@ async def _clients_rows(
         )))
         .group_by(Appointment.client_id)
     )
+    paid = service_revenue_union(
+        DateRange(start, end),
+        company_id,
+        staff_id,
+        allowed_company_ids,
+        factual_at,
+        extra_columns=(Appointment.client_id.label('client_id'),),
+    )
     revenue_stmt = (
-        select(
-            Appointment.client_id.label('client_id'),
-            func.coalesce(func.sum(FinancialTransaction.amount), 0.0).label('revenue'),
-        )
-        .select_from(FinancialTransaction)
-        .join(Appointment, financial_appointment_match_condition())
-        .outerjoin(AccountCatalog, financial_account_join())
-        .where(
-            service_paid_filters(
-                start,
-                end,
-                company_id,
-                staff_id,
-                allowed_company_ids=allowed_company_ids,
-                factual_at=factual_at,
-            ),
-            physical_account_condition(),
-        )
-        .group_by(Appointment.client_id)
+        select(paid.c.client_id, func.coalesce(func.sum(paid.c.amount), 0.0).label('revenue'))
+        .group_by(paid.c.client_id)
     )
     clients: dict[int | None, dict[str, Any]] = {}
     for row in (await db.execute(visits_stmt)).all():
@@ -381,7 +349,7 @@ async def _cohort_rows(req: ReportRequest, first_from: date, first_to: date) -> 
             .label('rn'),
             func.min(Appointment.date).over(partition_by=partition).label('first_date'),
         )
-        .where(*_visit_filters(req))
+        .where(*client_visit_filters(req.company_id, req.allowed_company_ids, req.factual_at))
         .subquery()
     )
     clients = (
@@ -546,7 +514,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     cutoff_day = today - timedelta(days=CHURN_DAYS)
     month_axis = month_starts(req.start, min(req.end, cutoff_day))
     horizons = await _branch_horizons(req)
-    filters = _visit_filters(req)
+    filters = client_visit_filters(req.company_id, req.allowed_company_ids, req.factual_at)
     ranked = (
         select(
             Appointment.company_id.label('company_id'),

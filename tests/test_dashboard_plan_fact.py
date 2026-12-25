@@ -16,6 +16,7 @@ from auth_scope import AccessContext
 from dashboard_service import fetch_plan_fact
 from plan_fact_payload import staff_leaderboards_payload
 from report_helpers import get_summary
+from sync_control import STAFF_SCHEDULE_SOURCE
 from api import app
 from kpi_helpers import extra_service, group_member, kpi_group
 from models import (
@@ -1443,7 +1444,7 @@ async def test_plan_fact_includes_fired_admin_with_period_schedule(async_session
         ),
         SyncSourceState(
             company_id=1,
-            source=dashboard_service.STAFF_SCHEDULE_SOURCE,
+            source=STAFF_SCHEDULE_SOURCE,
             period_start=date(2024, 12, 31),
             period_end=date(2025, 1, 31),
         ),

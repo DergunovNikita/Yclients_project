@@ -3,8 +3,8 @@
 Mirror rows (`source_type = 'portal'`; those of owners, branch admins and managers are not staff at all,
 `models.PORTAL_MIRROR_POSITIONS`) stop counting once the account is tied to the real row, so a manual value left on
 one is lost. `apply_moves` adds each non-zero value of the mirror to the same period (a day, or a legacy whole
-month) and metric of the real row in the same branch. Used by the admin «link to YClients» action
-(`portal_staff_link`, which then deletes the mirror's values) and by `scripts/merge_mirror_manual_facts.py`.
+month) and metric of the real row in the same branch, then empties the mirror. Used by the admin «link to YClients»
+action (`portal_staff_link`).
 """
 
 from __future__ import annotations
@@ -58,29 +58,6 @@ def _next_month(day: date) -> date:
     return date(day.year + day.month // 12, day.month % 12 + 1, 1)
 
 
-def parse_mappings(raw: list[str]) -> dict[int, int]:
-    """Parse ``MIRROR:REAL`` pairs; a staff id may appear once on each side."""
-    mappings: dict[int, int] = {}
-    for item in raw:
-        source, separator, target = item.partition(':')
-        try:
-            source_id, target_id = int(source), int(target)
-        except ValueError:
-            separator = ''
-        if not separator:
-            raise MergeRefused(f'Expected MIRROR_STAFF_ID:REAL_STAFF_ID, got {item!r}')
-        if source_id == target_id:
-            raise MergeRefused(f'Staff {source_id} cannot be merged into itself')
-        if source_id in mappings:
-            raise MergeRefused(f'Staff {source_id} is mapped more than once')
-        mappings[source_id] = target_id
-    if set(mappings) & set(mappings.values()):
-        raise MergeRefused('A staff id cannot be both a mirror and a target')
-    if len(set(mappings.values())) != len(mappings):
-        raise MergeRefused('Two mirror rows cannot be merged into the same target')
-    return mappings
-
-
 async def _validated_staff(db: AsyncSession, mappings: dict[int, int]) -> dict[int, Staff]:
     ids = sorted(set(mappings) | set(mappings.values()))
     rows = {int(row.id): row for row in (await db.execute(select(Staff).where(Staff.id.in_(ids)))).scalars()}
@@ -100,17 +77,16 @@ async def _validated_staff(db: AsyncSession, mappings: dict[int, int]) -> dict[i
     return rows
 
 
-async def plan_moves(db: AsyncSession, mappings: dict[int, int], *, lock: bool = False) -> list[Move]:
-    """Non-zero values of the mirror rows with the row each one is added to. `lock` takes `FOR UPDATE`."""
+async def plan_moves(db: AsyncSession, mappings: dict[int, int]) -> list[Move]:
+    """Non-zero values of the mirror rows with the row each one is added to; both sides are read `FOR UPDATE`."""
     await _validated_staff(db, mappings)
     source_stmt = (
         select(ManualFactMetric)
         .where(ManualFactMetric.staff_id.in_(sorted(mappings)), ManualFactMetric.value != 0)
         .order_by(ManualFactMetric.staff_id, ManualFactMetric.period_start, ManualFactMetric.metric_code,
                   ManualFactMetric.id)
+        .with_for_update()
     )
-    if lock:
-        source_stmt = source_stmt.with_for_update()
     sources = (await db.execute(source_stmt)).scalars().all()
 
     already_merged = (
@@ -121,6 +97,8 @@ async def plan_moves(db: AsyncSession, mappings: dict[int, int], *, lock: bool =
             )
         )
     ).scalars().all()
+    # The one-off script that did this before the link action existed (October 2026) left the values on the mirror:
+    # those rows are already in their target, and adding them again would count them twice.
     if already_merged:
         raise MergeRefused(f'Source rows already merged: {", ".join(sorted(already_merged, key=int))}')
 
@@ -152,9 +130,7 @@ async def plan_moves(db: AsyncSession, mappings: dict[int, int], *, lock: bool =
             ManualFactMetric.metric_code == source.metric_code,
             ManualFactMetric.period_start >= month_start,
             ManualFactMetric.period_start < _next_month(month_start),
-        )
-        if lock:
-            target_stmt = target_stmt.with_for_update()
+        ).with_for_update()
         month_rows = (await db.execute(target_stmt)).scalars().all()
         # A zero row adds nothing, so it cannot double count: the editor ignores a zero legacy row too.
         if any(_is_daily(row) != daily and row.value for row in month_rows):
@@ -191,14 +167,13 @@ async def apply_moves(
     *,
     actor_user_id: int | None = None,
     portal_account_id: int | None = None,
-    delete_sources: bool = False,
 ) -> list[Move]:
     """Add every planned value to its target row in the caller's transaction; the caller commits.
 
-    `delete_sources` removes every manual value of the mirror rows afterwards (zero ones too): the caller retires the
-    mirror, and a value left on it would be counted, or shown in the editor, as a person who does not exist.
+    Every manual value of the mirror rows is removed afterwards (zero ones too): the caller retires the mirror, and
+    a value left on it would be counted, or shown in the editor, as a person who does not exist.
     """
-    moves = await plan_moves(db, mappings, lock=True)
+    moves = await plan_moves(db, mappings)
     now = utcnow()
     for move in moves:
         if move.target_row_id is None:
@@ -237,7 +212,6 @@ async def apply_moves(
                 'target_after': move.target_after,
             },
         )
-    if delete_sources:
-        await db.execute(delete(ManualFactMetric).where(ManualFactMetric.staff_id.in_(sorted(mappings))))
+    await db.execute(delete(ManualFactMetric).where(ManualFactMetric.staff_id.in_(sorted(mappings))))
     await db.flush()
     return moves

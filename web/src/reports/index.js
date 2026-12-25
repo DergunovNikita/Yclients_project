@@ -160,6 +160,9 @@ export function initReports({
     reports: [],
     branches: [],
     activeReportId: '',
+    // The active report came from a link whose branches or people the filters could not confirm: it is opened by the
+    // person (a filter, Refresh, the error's Retry), never by a list that arrives later. Read only with `activeReportId`.
+    linkBlocked: false,
     // The report whose data is in `els.content` right now; empty when the area shows nothing or a message.
     renderedReportId: '',
     // The branches, people and levels that data was requested with, for the snapshot.
@@ -462,6 +465,9 @@ export function initReports({
     els.levelField.hidden = !visible;
   }
 
+  // Who the report is filtered to, as one comparable value: the chosen people and the chosen levels.
+  const filterChoice = () => JSON.stringify([selectedValues(els.staff), chosenLevels(els.level)]);
+
   // Without arguments the choice on screen is kept, and it is read only once the list is here: a person chosen while it
   // was loading has already reloaded the report. An empty array is a choice too: nobody.
   async function loadStaff(desiredStaffIds, desiredLevels) {
@@ -480,6 +486,7 @@ export function initReports({
     state.staffLoaded = false;
     state.staffIds = [];
     state.staffItems = [];
+    const startedWith = filterChoice();
     const request = staffRequests.start();
     try {
       const payload = await fetchJson('/dashboard/staff', {
@@ -507,7 +514,15 @@ export function initReports({
       return 'ready';
     } catch (error) {
       if (isSupersededRequest(error) || !request.isCurrent()) return 'superseded';
-      showFilterWarning(error.message, () => loadStaff(desiredStaffIds, desiredLevels));
+      // Retry asks again for what this load was asked for (the people or level a link names), unless the person has
+      // picked since it started and before pressing Retry: that pick stays. The report is then asked again, because the
+      // list that arrives can change who is chosen (a pick made while it loads included) and the numbers have to follow
+      // the filter. A link that was not opened stays closed: loading it from here would widen it to everyone.
+      showFilterWarning(error.message, async () => {
+        const pickedSince = filterChoice() !== startedWith;
+        const status = await (pickedSince ? loadStaff() : loadStaff(desiredStaffIds, desiredLevels));
+        if (status === 'ready' && !state.linkBlocked) reloadActiveReport();
+      });
       return 'failed';
     } finally {
       if (request.isCurrent()) request.finish();
@@ -656,6 +671,23 @@ export function initReports({
     // send them, and the next report that can finds the comparison still ticked.
   }
 
+  // The two things the viewer can hold; everything that depends on which one it is changes here. A message that
+  // forgot to drop `renderedReportId` would be "refreshed" into the previous report; one that kept the charts would
+  // leak them.
+  function showMessage(html, subtitle) {
+    charts.clear();
+    state.renderedReportId = '';
+    els.viewerSubtitle.textContent = subtitle;
+    els.content.innerHTML = html;
+  }
+
+  function showData(reportId, scope, data, meta) {
+    els.viewerSubtitle.textContent = periodSubtitle(data, meta);
+    renderReportData(els.content, data, charts);
+    state.renderedReportId = reportId;
+    state.renderedScope = scope;
+  }
+
   async function openReport(requestedId, push = true) {
     const route = resolveReportRoute(requestedId, state.reports);
     if (route.unknown) {
@@ -667,6 +699,7 @@ export function initReports({
     const reportId = route.id;
     const meta = state.reports.find((report) => report.id === reportId);
     state.activeReportId = reportId;
+    state.linkBlocked = false;
     if (route.renamed) {
       showRouteNote(t('reports.renamedReport', { title: meta.title }), { transient: true });
     } else {
@@ -691,11 +724,11 @@ export function initReports({
       // The new start was typed before the new end. The API rejects that range, so say so
       // rather than spending a request on it — and never leave the previous report's
       // numbers standing under this report's title.
-      charts.clear();
       loader.stop();
-      state.renderedReportId = '';
-      els.viewerSubtitle.textContent = `${formatDate(els.start.value)} .. ${formatDate(els.end.value)}`;
-      els.content.innerHTML = `<div class="empty compact">${t('reports.periodInvertedMessage')}</div>`;
+      showMessage(
+        `<div class="empty compact">${t('reports.periodInvertedMessage')}</div>`,
+        `${formatDate(els.start.value)} .. ${formatDate(els.end.value)}`,
+      );
       els.refresh.disabled = false;
       clearError();
       request.finish();
@@ -710,10 +743,7 @@ export function initReports({
     // (another report, a message, nothing) is cleared and covered by the full loader.
     const loaderMode = refreshPresentation.retainedData || state.renderedReportId === reportId ? 'refresh' : 'first';
     if (refreshPresentation.retainedData) {
-      els.viewerSubtitle.textContent = periodSubtitle(refreshPresentation.retainedData, meta);
-      renderReportData(els.content, refreshPresentation.retainedData, charts);
-      state.renderedReportId = reportId;
-      state.renderedScope = scope;
+      showData(reportId, scope, refreshPresentation.retainedData, meta);
     } else {
       els.viewerSubtitle.textContent = t('common.loadingShort');
       if (loaderMode === 'first') {
@@ -735,10 +765,7 @@ export function initReports({
       const data = payload.data;
       rememberReportData(state.reportData, cacheKey, data);
       els.viewerTitle.textContent = data.title || meta.title;
-      els.viewerSubtitle.textContent = periodSubtitle(data, meta);
-      renderReportData(els.content, data, charts);
-      state.renderedReportId = reportId;
-      state.renderedScope = scope;
+      showData(reportId, scope, data, meta);
       clearError();
       const asked = currentFilters();
       const compareDropped = Boolean(
@@ -749,17 +776,9 @@ export function initReports({
       if (compareDropped) showRouteNote(t('reports.compareDropped'));
     } catch (error) {
       if (isSupersededRequest(error) || !request.isCurrent()) return;
-      charts.clear();
       showError(error.message, { retry: reloadActiveReport });
-      if (!previousData) {
-        state.renderedReportId = '';
-        els.viewerSubtitle.textContent = t('common.errorPrefix');
-        els.content.innerHTML = `<div class="empty compact">${t('reports.loadFailed')}</div>`;
-      } else {
-        renderReportData(els.content, previousData, charts);
-        state.renderedReportId = reportId;
-        state.renderedScope = scope;
-      }
+      if (previousData) showData(reportId, scope, previousData, meta);
+      else showMessage(`<div class="empty compact">${t('reports.loadFailed')}</div>`, t('common.errorPrefix'));
     } finally {
       if (request.isCurrent()) {
         // Success renders in this same tick, so stopping here is stopping at the render point.
@@ -817,16 +836,14 @@ export function initReports({
       const meta = state.reports.find((report) => report.id === reportId);
       if (meta) {
         state.activeReportId = reportId;
-        state.renderedReportId = '';
-        charts.clear();
+        state.linkBlocked = true;
         loader.stop();
         // The aborted request skips its finally, which is what re-enables Refresh.
         els.refresh.disabled = false;
         setCatalogVisible(false);
         els.viewer.classList.add('visible');
         els.viewerTitle.textContent = meta.title;
-        els.viewerSubtitle.textContent = t('common.errorPrefix');
-        els.content.innerHTML = `<div class="empty compact">${t('reports.loadFailed')}</div>`;
+        showMessage(`<div class="empty compact">${t('reports.loadFailed')}</div>`, t('common.errorPrefix'));
       } else {
         showCatalog(false);
       }

@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 import pytest
 
+import admin_attribution
 import dashboard_service
 import manual_fact_editor
 import staff_roles
@@ -43,7 +44,7 @@ async def test_role_derived_caches_do_not_survive_a_plan_save(async_session, fre
     freeze_now(FACTUAL_AT)
 
     async def what_this_session_reads():
-        scope = await dashboard_service._administrator_service_scope(
+        scope = await admin_attribution.administrator_service_scope(
             async_session, START, END, 20, factual_at=FACTUAL_AT,
         )
         roles = await staff_roles.administrator_role_periods_by_company(async_session, START, END, [1])

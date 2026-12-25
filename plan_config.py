@@ -80,6 +80,16 @@ def default_money_codes_for_role(role: str | None) -> frozenset[str]:
     return DEFAULT_ROLE_MONEY_CODES.get(role or '', frozenset())
 
 
+def stored_money_codes(visible_codes: list[str] | None, role: str | None) -> frozenset[str]:
+    """Money codes a role sees: the tenant's stored list, or the role default when nothing is stored (`None`).
+
+    An empty list is a choice (every code unticked), not a missing row. A code retired since the save is dropped.
+    """
+    if visible_codes is None:
+        return default_money_codes_for_role(role)
+    return frozenset(visible_codes) & ALL_MONEY_CODES
+
+
 def money_payload_keys(hidden_codes: frozenset[str], group: str) -> set[str]:
     """Payload keys governed by the given hidden money codes.
 

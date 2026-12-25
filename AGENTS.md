@@ -42,7 +42,8 @@
   намеренно: JWT и сессии теста идут по реальным часам.
 - **Слои дашборда.** Нижний слой `dashboard_service` не импортирует: `dashboard_filters` (из БД читают только
   `fetch_reporting_windows` и `company_timezone_names`), `plan_fact_payload` и `plan_values` (без БД; округление плана и ручных фактов —
-  `round_half_up_int` / `round_metric_value` из `plan_fact_payload`), `staff_roles`, `opz_events`, `branches`, `manual_fact_values`;
+  `round_half_up_int` / `round_metric_value` из `plan_fact_payload`), `staff_roles`, `opz_events`, `branches`, `manual_fact_values`,
+  `admin_attribution` (чьё это — администратора: режим «филиал во время смен» и раздача записей, ОПЗ и допов между администраторами);
   `role_capabilities` — лист без БД. Верхний слой — `manual_fact_editor` и `plan_settings`: они импортируют `dashboard_service`, а он их
   не реэкспортирует, поэтому их имена импортируют прямо из них. Модели тел запросов (`dashboard_payloads`) `dashboard_routes`
   импортирует явно: аннотации там отложены (`from __future__ import annotations`).
@@ -62,7 +63,7 @@
 | Правишь | Читай |
 |---|---|
 | `dashboard_filters.py`, `plan_fact_payload.py`, `branches.py`, `dashboard_service.py` (окно отчётности, база сравнения, корзины клиентов), `dashboard_reports.py`, `reports_*.py`, `report_*.py`, `yclients_analytics.py`, порядок филиалов, сравнение периодов; на фронте `period.js`, `reportingWindow.js`, `reports/` | `docs/reporting.md` |
-| ОПЗ (`opz_events.py`), `staff_roles.py`, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
+| ОПЗ (`opz_events.py`), `staff_roles.py`, `admin_attribution.py`, режим администратора на Обзоре, уволенные сотрудники, уровни барберов, смены, доп. услуги администраторов | `docs/opz-and-staff-attribution.md` |
 | `manual_fact*`, `plan_values.py`, `plan_settings.py`, `payment_methods.py`, `yandex_pay_daily.py`, сохранение плана, редакторы ввода, черновики; на фронте `manualEntryEditor.js`, `manualEditors.js`, `editorDrafts.js` | `docs/manual-facts-and-payments.md` |
 | `auth_*.py`, `portal_*.py`, `role_capabilities.py`, `open_paths.py`, `onboarding_routes.py`, `data_sources.py`, `yclients_credential*.py`, роли и зеркальные строки `staff` (`models.py`), скоуп `company_ids` / `staff_ids`, скрытие денег и блоков; на фронте `auth.js`, `idleSession.js`, `personalScope.js`, `multiSelect.js` | `docs/roles-and-access.md` |
 | `sync_*.py`, `yclients_api.py`, `deploy/`, `.github/workflows/`, nginx | `docs/sync-and-infra.md` |
@@ -305,6 +306,14 @@ TEST_ASYNC_DATABASE_URL=postgresql+asyncpg://<user>@127.0.0.1:5433/yclients_pg_t
 `Group`, чего прод не примет; `TEST_ASYNC_PG_FK=1` включает их, как в проде (очередь слоя 3 — «по мере касания» — в
 `tech_debt/stage2/S2-13-tests-on-postgres.md`). Явные `id` в тестах PostgreSQL-последовательность не видит: после каждого flush её выравнивает
 `realign_sequences` (`tests/conftest.py`); таблицу схемы `system` тест, который подделывает её отсутствие, дропает с указанием схемы (`DROP TABLE system.portal_branches`): без неё PostgreSQL таблицу не находит (`search_path`).
+
+**Метка `postgres_only`** — тест доходит до кода, у которого нет второй реализации для SQLite: выбор визитов администратора по сменам
+(`administrator_service_scope`, SQL-условие с `timezone()`). Таким тестам `async_session` даёт PostgreSQL из `TEST_ASYNC_DATABASE_URL` или
+`TEST_DATABASE_URL` (обычный `pytest` с одной `TEST_DATABASE_URL` гоняет на PostgreSQL только их, остальное — на SQLite; схемы базы
+при этом тоже дропаются, поэтому не параллельно с другим прогоном на той же базе); без обеих переменных тест локально пропускается, а
+при `CI=true` падает: `deploy-vm.yml` задаёт `TEST_DATABASE_URL` на пуш в `main` и на каждый PR. Новый тест,
+который открывает Обзор, План/факт или отчёт под выбранным администратором со сменами, помечается так же — без метки он упадёт на SQLite
+с `no such function: timezone`. Ветку «для SQLite» в боевой код ради теста не добавлять.
 
 ## Security
 Раздел «API Authentication» (сессии, `X-Proxy-Secret`, refresh-cookie) лежит в `docs/roles-and-access.md`, «Фронтенд на VM: nginx, same-origin» — в `docs/sync-and-infra.md`.
