@@ -148,6 +148,7 @@ async def test_the_overview_delta_compares_daily_rows_of_both_windows(async_sess
     assert summary['visit_metrics']['opz_qty_change_pct'] == 100.0
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_a_selected_administrators_overview_block_and_ratings_count_the_same_daily_rows(async_session):
     await _seed(async_session)

@@ -273,6 +273,7 @@ async def test_a_page_carries_only_the_amounts_the_role_has_the_right_to(seeded_
     assert shown - allowed == set()
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('rights', 'expected'), [
     ((), set()),

@@ -1150,8 +1150,9 @@ async def test_postgres_peak_load_buckets_by_the_branch_local_weekday_and_hour(p
 
 
 @pytest.mark.asyncio
-async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_factory):
-    """`_postgres_administrator_schedule_condition` and `_scheduled_staff_ids_by_appointment` are one rule twice."""
+async def test_postgres_schedule_condition_matches_the_python_rule(pg_session_factory):
+    """`_postgres_administrator_schedule_condition` picks an administrator's visits in SQL, and
+    `schedule_slot_covers_local_moment` matches events to shifts in memory: one rule, written twice."""
     zones = {1: 'Europe/Moscow', 2: 'Asia/Yekaterinburg'}
     administrators = {1: 2, 2: 5}
     shifts = [
@@ -1162,7 +1163,7 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
         StaffSchedule(staff_id=5, company_id=2, date=date(2025, 3, 10), slot_from=time(22), slot_to=time(2)),
         # A shift row of the other branch's administrator filed under this branch: it must not reach its visits.
         StaffSchedule(staff_id=5, company_id=1, date=date(2025, 3, 10), slot_from=time(10), slot_to=time(12)),
-        # Equal start and end: a full day, as the Python mirror reads it.
+        # Equal start and end: a full day, as the Python rule reads it.
         StaffSchedule(staff_id=2, company_id=1, date=date(2025, 3, 13), slot_from=time(9), slot_to=time(9)),
     ]
     # Moscow is UTC+3, Yekaterinburg UTC+5. Edges: a shift starts inclusively and ends exclusively; the morning
@@ -1211,13 +1212,19 @@ async def test_postgres_schedule_condition_matches_the_python_mirror(pg_session_
                     select(Appointment.id, Appointment.datetime).where(Appointment.company_id == company)
                 )).all()
                 shift_rows = (await db.execute(
-                    select(StaffSchedule.staff_id, StaffSchedule.date, StaffSchedule.slot_from, StaffSchedule.slot_to)
+                    select(StaffSchedule.date, StaffSchedule.slot_from, StaffSchedule.slot_to)
                     .where(StaffSchedule.company_id == company, StaffSchedule.staff_id == staff)
                 )).all()
-                mirrored = admin_attribution._scheduled_staff_ids_by_appointment(
-                    visits, shift_rows, ZoneInfo(zone_name), date(2025, 3, 1), date(2025, 3, 31)
-                )
-                via_python = {visit for visit, staff_ids in mirrored.items() if staff in staff_ids}
+                via_python = {
+                    visit for visit, moment in visits
+                    if any(
+                        dashboard_filters.schedule_slot_covers_local_moment(
+                            shift.date, shift.slot_from, shift.slot_to,
+                            dashboard_filters.local_event_moment(moment, ZoneInfo(zone_name)),
+                        )
+                        for shift in shift_rows
+                    )
+                }
 
                 assert via_sql == via_python, zone_name
                 assert via_sql, 'the scenario must cover something, or the comparison proves nothing'

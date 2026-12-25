@@ -463,6 +463,7 @@ async def test_admin_extra_services_include_early_moscow_visit_before_utc_day_ro
     assert admin_cells['extra_services_qty']['fact'] == 1.0
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_administrator_service_scope_is_explicitly_separated_from_personal_reports(
     async_session,
@@ -628,6 +629,7 @@ async def test_administrator_service_scope_is_explicitly_separated_from_personal
     assert bundle['extra_services'] == []
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_administrator_service_scope_fails_closed_without_schedule_coverage(async_session, freeze_now, client):
     factual_at = datetime(2025, 2, 1, 12)
@@ -705,6 +707,7 @@ async def test_administrator_service_scope_fails_closed_without_schedule_coverag
     assert bundle_response.json()['data']['extra_services'] == []
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('january_category', 'february_category', 'current_position', 'expected_qty', 'expected_fact'),
@@ -936,6 +939,7 @@ async def test_opz_uses_branch_local_date_for_year_and_role_transition(async_ses
     assert opz_by_staff == {1: 1.0, 2: 0.0}
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_administrator_service_scope_fails_closed_without_appointment_time(
     async_session,
@@ -1117,6 +1121,7 @@ async def test_admin_without_user_id_preserves_staff_attribution_in_batch(async_
     assert cells['clients']['fact'] == 1.0
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_admin_fact_keeps_personal_revenue_separate_from_responsibility_metrics(async_session, client):
     async_session.add(Group(id=1, title='G1'))

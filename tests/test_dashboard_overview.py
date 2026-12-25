@@ -2569,6 +2569,7 @@ async def test_dashboard_bundle_filters_by_staff(async_session, client):
     assert data['summary']['revenue']['goods_revenue'] + second_staff_goods_revenue == branch_goods_revenue
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_goods_revenue_uses_stock_operation_seller_not_appointment_master(async_session):
     async_session.add_all([

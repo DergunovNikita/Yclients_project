@@ -22,6 +22,7 @@ from models import (
 NOW = datetime(2025, 2, 1, 12)
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize('only_extra', [False, True])
 async def test_top_services_revenue_of_an_administrator_covers_only_the_visits_of_his_shifts(async_session, only_extra):

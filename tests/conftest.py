@@ -108,6 +108,8 @@ PUBLIC_TABLES = [
 _LOCAL_DATABASE_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 
 ASYNC_DATABASE_URL_VARIABLE = 'TEST_ASYNC_DATABASE_URL'
+SYNC_DATABASE_URL_VARIABLE = 'TEST_DATABASE_URL'
+POSTGRES_ONLY_MARKER = 'postgres_only'
 ASYNC_FOREIGN_KEYS_VARIABLE = 'TEST_ASYNC_PG_FK'
 # Leads every statement `realign_sequences` sends, so a test that counts the SQL of the code under test can skip them.
 REALIGN_SEQUENCES_MARKER = '/* realign_sequences */'
@@ -214,14 +216,26 @@ def async_postgres_url() -> str | None:
     return os.environ.get(ASYNC_DATABASE_URL_VARIABLE) or None
 
 
-async def postgres_engine(url: str) -> AsyncEngine:
+def postgres_only_url() -> tuple[str, str] | None:
+    """Database of a `postgres_only` test and the variable naming it: the whole-suite one, else the integration one."""
+    url = async_postgres_url()
+    if url:
+        return url, ASYNC_DATABASE_URL_VARIABLE
+    url = os.environ.get(SYNC_DATABASE_URL_VARIABLE)
+    if not url:
+        return None
+    asyncpg_url = make_url(url).set(drivername='postgresql+asyncpg')
+    return asyncpg_url.render_as_string(hide_password=False), SYNC_DATABASE_URL_VARIABLE
+
+
+async def postgres_engine(url: str, variable: str = ASYNC_DATABASE_URL_VARIABLE) -> AsyncEngine:
     """An engine on a freshly built PostgreSQL schema; DROPS the `public` and `system` schemas of `url`.
 
     Foreign keys are off unless TEST_ASYNC_PG_FK=1: most tests insert rows (`Company(group_id=1)` without
     a `Group`) that production would reject, and SQLite never checked them. `session_replication_role=replica`
     on every connection skips the FK triggers while the constraints stay in the schema.
     """
-    assert_safe_test_database(url, ASYNC_DATABASE_URL_VARIABLE)
+    assert_safe_test_database(url, variable)
     foreign_keys = os.environ.get(ASYNC_FOREIGN_KEYS_VARIABLE) == '1'
     server_settings = {} if foreign_keys else {'session_replication_role': 'replica'}
     engine = create_async_engine(url, connect_args={'server_settings': server_settings})
@@ -259,11 +273,24 @@ def realign_sequences(session, flush_context) -> None:
 
 
 @pytest_asyncio.fixture
-async def async_session() -> AsyncGenerator[AsyncSession, None]:
-    """In-memory SQLite, or PostgreSQL when TEST_ASYNC_DATABASE_URL names a throwaway database (see AGENTS.md)."""
-    postgres_url = async_postgres_url()
+async def async_session(request) -> AsyncGenerator[AsyncSession, None]:
+    """In-memory SQLite, or PostgreSQL when TEST_ASYNC_DATABASE_URL names a throwaway database (see AGENTS.md).
+
+    A test marked `postgres_only` reaches SQL that SQLite cannot run: it gets PostgreSQL from either variable, and
+    without one it is skipped — except in CI, where a skip would quietly take the coverage away.
+    """
+    if request.node.get_closest_marker(POSTGRES_ONLY_MARKER):
+        named = postgres_only_url()
+        if named is None:
+            reason = f'{SYNC_DATABASE_URL_VARIABLE} is not set: this test runs on PostgreSQL only'
+            if os.environ.get('CI'):
+                pytest.fail(reason)
+            pytest.skip(reason)
+        postgres_url, variable = named
+    else:
+        postgres_url, variable = async_postgres_url(), ASYNC_DATABASE_URL_VARIABLE
     if postgres_url:
-        engine = await postgres_engine(postgres_url)
+        engine = await postgres_engine(postgres_url, variable)
     else:
         engine = create_async_engine('sqlite+aiosqlite:///:memory:')
         async with engine.begin() as conn:

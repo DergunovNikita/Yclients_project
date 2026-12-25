@@ -656,6 +656,7 @@ async def test_manual_opz_daily_series_stays_calculated(async_session, client):
     assert bundle['summary']['visit_metrics']['opz_qty'] == 8.0
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_manual_opz_overview_staff_filter_stays_on_one_attribution(async_session, client):
     """The top-up reaches an overview filtered to the administrator it belongs to, as in their Plan/fact row.

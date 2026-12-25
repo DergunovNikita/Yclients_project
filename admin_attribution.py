@@ -12,7 +12,7 @@ caller only raises a warning (`staff_schedule_coverage_diagnostic`).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -37,7 +37,6 @@ from dashboard_filters import (
     branch_local_moment,
     branch_timezone,
     coerce_date,
-    coerce_time,
     company_timezone_names,
     factual_branch_date,
     factual_now,
@@ -207,53 +206,6 @@ async def _admin_event_assignments(
     return assignments
 
 
-def _scheduled_staff_ids_by_appointment(
-    appointment_rows: list[Any],
-    schedule_rows: list[Any],
-    timezone: ZoneInfo,
-    start: date,
-    end: date,
-) -> dict[int, set[int]]:
-    unique_slots = {
-        (
-            int(row.staff_id),
-            coerce_date(row.date),
-            coerce_time(row.slot_from),
-            coerce_time(row.slot_to),
-        )
-        for row in schedule_rows
-    }
-    slots_by_date: dict[date, list[tuple[int, date, time | None, time | None]]] = {}
-    for staff_id, schedule_date, slot_from, slot_to in unique_slots:
-        slots_by_date.setdefault(schedule_date, []).append(
-            (staff_id, schedule_date, slot_from, slot_to)
-        )
-
-    result: dict[int, set[int]] = {}
-    for appointment in appointment_rows:
-        local_moment = local_event_moment(appointment.datetime, timezone)
-        if local_moment is None or not start <= local_moment.date() <= end:
-            continue
-        local_date = local_moment.date()
-        candidate_slots = [
-            *slots_by_date.get(local_date - timedelta(days=1), []),
-            *slots_by_date.get(local_date, []),
-        ]
-        covered_staff_ids = {
-            staff_id
-            for staff_id, schedule_date, slot_from, slot_to in candidate_slots
-            if schedule_slot_covers_local_moment(
-                schedule_date,
-                slot_from,
-                slot_to,
-                local_moment,
-            )
-        }
-        if covered_staff_ids:
-            result[int(appointment.id)] = covered_staff_ids
-    return result
-
-
 def _date_period_condition(column: Any, periods: list[tuple[date, date]]) -> Any:
     return or_(*[
         and_(column >= period_start, column <= period_end)
@@ -274,7 +226,9 @@ def merge_date_periods(periods: list[tuple[date, date]]) -> list[tuple[date, dat
 def _postgres_administrator_schedule_condition(staff_id: int, timezone_name: str) -> Any:
     """Whether the administrator's shift covers the visit (an EXISTS over `StaffSchedule`). PostgreSQL only.
 
-    SQL mirror of `schedule_slot_covers_local_moment`; change both together. An overnight shift is matched by the
+    SQL mirror of `schedule_slot_covers_local_moment`, which matches events to shifts in memory; change both
+    together. There is no second implementation for SQLite: what reaches this condition is tested on PostgreSQL
+    (the `postgres_only` marker). An overnight shift is matched by the
     morning it runs into, so the shift's day is pinned up front with `IN (day, day - 1)`: leaving the date inside
     the `OR` of the match made the predicate unusable for the planner.
     """
@@ -412,92 +366,25 @@ async def administrator_service_scope(
         else None
     )
 
-    dialect_name = db.get_bind().dialect.name
-    if dialect_name == 'postgresql':
-        schedule_filter = _postgres_administrator_schedule_condition(
-            int(staff_id),
-            branch_timezone(timezone_name).key,
-        )
-        appointment_condition = or_(
-            and_(admin_date_filter, schedule_filter),
-            *([master_filter] if master_filter is not None else []),
-        )
-        counts = (
-            await db.execute(
-                select(
-                    func.count(func.distinct(Appointment.id)).label('appointments'),
-                    func.count(func.distinct(Appointment.client_id)).label('clients'),
-                ).where(base_filters, appointment_condition)
-            )
-        ).one()
-        result = AdministratorServiceScope(
-            is_administrator=True,
-            company_id=company_id,
-            appointment_condition=appointment_condition,
-            appointment_count=int(counts.appointments or 0),
-            unique_client_count=int(counts.clients or 0),
-        )
-        cache[key] = result
-        return result
-
-    appointment_rows = (
+    schedule_filter = _postgres_administrator_schedule_condition(int(staff_id), branch_timezone(timezone_name).key)
+    appointment_condition = or_(
+        and_(admin_date_filter, schedule_filter),
+        *([master_filter] if master_filter is not None else []),
+    )
+    counts = (
         await db.execute(
             select(
-                Appointment.id,
-                Appointment.date,
-                Appointment.datetime,
-                Appointment.staff_id,
-                Appointment.client_id,
-            ).where(base_filters)
+                func.count(func.distinct(Appointment.id)).label('appointments'),
+                func.count(func.distinct(Appointment.client_id)).label('clients'),
+            ).where(base_filters, appointment_condition)
         )
-    ).all()
-    schedule_rows = (
-        await db.execute(
-            select(
-                StaffSchedule.staff_id,
-                StaffSchedule.date,
-                StaffSchedule.slot_from,
-                StaffSchedule.slot_to,
-            ).where(
-                StaffSchedule.company_id == company_id,
-                StaffSchedule.staff_id == staff_id,
-                StaffSchedule.date >= min(period[0] for period in admin_periods) - timedelta(days=1),
-                StaffSchedule.date <= max(period[1] for period in admin_periods),
-            )
-        )
-    ).all()
-    scheduled = _scheduled_staff_ids_by_appointment(
-        appointment_rows,
-        schedule_rows,
-        branch_timezone(timezone_name),
-        start,
-        end,
-    )
-
-    def _inside(value: date, periods: list[tuple[date, date]]) -> bool:
-        return any(period_start <= value <= period_end for period_start, period_end in periods)
-
-    appointment_ids = frozenset(
-        int(row.id)
-        for row in appointment_rows
-        if (
-            _inside(coerce_date(row.date), admin_periods)
-            and int(staff_id) in scheduled.get(int(row.id), set())
-        ) or (
-            _inside(coerce_date(row.date), master_periods)
-            and row.staff_id == staff_id
-        )
-    )
+    ).one()
     result = AdministratorServiceScope(
         is_administrator=True,
         company_id=company_id,
-        appointment_condition=Appointment.id.in_(appointment_ids),
-        appointment_count=len(appointment_ids),
-        unique_client_count=len({
-            int(row.client_id)
-            for row in appointment_rows
-            if int(row.id) in appointment_ids and row.client_id is not None
-        }),
+        appointment_condition=appointment_condition,
+        appointment_count=int(counts.appointments or 0),
+        unique_client_count=int(counts.clients or 0),
     )
     cache[key] = result
     return result

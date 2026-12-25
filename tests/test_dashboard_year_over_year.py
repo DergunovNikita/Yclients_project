@@ -1809,6 +1809,7 @@ async def test_yoy_keeps_uncovered_current_year_unknown_after_last_fact(
     )
 
 
+@pytest.mark.postgres_only
 @pytest.mark.asyncio
 async def test_yoy_admin_scope_matches_personal_overview_and_plan_fact(
     async_session,
