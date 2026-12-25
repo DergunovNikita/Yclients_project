@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from clock import utcnow
 import auth_admin_routes
@@ -39,6 +39,74 @@ async def test_create_account_refuses_a_staff_member_another_admin_linked_meanwh
     with pytest.raises(ProvisionConflict):
         await provision_staff_account(auth_db, staff, email='late9004@example.com', role='barber')
 
+    assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9004)) == 1
+
+
+async def _link_behind_the_back(db, staff_id):
+    """Another admin's link, landing between the read of the row and its provisioning: the loaded object stays stale."""
+    await db.execute(
+        update(Staff).where(Staff.id == staff_id).values(portal_user_id=1).execution_options(synchronize_session=False)
+    )
+
+
+async def _accounts_and_branch_rows(db, login):
+    made = (await db.execute(select(PortalUser.id).where(PortalUser.email == login))).scalars().all()
+    return made, await db.scalar(select(func.count()).select_from(PortalUserBranch))
+
+
+@pytest.mark.asyncio
+async def test_a_staff_member_linked_meanwhile_is_refused_by_the_route_and_no_account_is_left(auth_db, monkeypatch):
+    """The guarded UPDATE is the only thing between two accounts for one person now that the account's number is not
+    the staff number: when it loses, the user inserted a moment earlier must go with the refusal."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Staff(id=9004, name='Linked Meanwhile', position='master', company_id=1, fired=0, bookable=True))
+    await auth_db.commit()
+    real = auth_admin_routes.provision_staff_account
+
+    async def linked_first(db, staff, **kwargs):
+        await _link_behind_the_back(db, staff.id)
+        return await real(db, staff, **kwargs)
+
+    monkeypatch.setattr(auth_admin_routes, 'provision_staff_account', linked_first)
+    headers = await _bearer(auth_db, 1, 'owner')
+    before = await _accounts_and_branch_rows(auth_db, 'late9004@example.com')
+
+    async with _Api(auth_db) as client:
+        invite = {'role': 'barber', 'email': 'late9004@example.com'}
+        refused = await client.post('/auth/admin/staff/9004/create-account', headers=headers, json=invite)
+
+    assert refused.status_code == 409, refused.text
+    assert await _accounts_and_branch_rows(auth_db, 'late9004@example.com') == before == ([], before[1])
+
+
+@pytest.mark.asyncio
+async def test_a_staff_member_linked_meanwhile_leaves_no_account_in_a_bulk_run_either(auth_db, monkeypatch):
+    """In a bulk run the refusal is reported and the run goes on, so the row's savepoint is what takes its user back."""
+    import portal_account_provision
+
+    auth_db.add_all([
+        Staff(id=9004, name='Linked Meanwhile', email='late9004@example.com', position='master', company_id=1, fired=0,
+              bookable=True),
+        Staff(id=9005, name='Free', email='free9005@example.com', position='master', company_id=1, fired=0,
+              bookable=True),
+    ])
+    await auth_db.commit()
+    real = portal_account_provision.list_unlinked_staff
+
+    async def read_then_linked(db, allowed_company_ids):
+        rows = await real(db, allowed_company_ids)
+        await _link_behind_the_back(db, 9004)
+        return rows
+
+    monkeypatch.setattr(portal_account_provision, 'list_unlinked_staff', read_then_linked)
+    _, branch_rows_before = await _accounts_and_branch_rows(auth_db, 'late9004@example.com')
+
+    created, errors = await portal_account_provision.provision_all_unlinked_staff(auth_db, None)
+    await auth_db.commit()
+
+    assert ([item.staff_id for item in created], len(errors)) == ([9005], 1)
+    # One account and its one branch row were made, for the free person; nothing for the one linked meanwhile.
+    assert await _accounts_and_branch_rows(auth_db, 'late9004@example.com') == ([], branch_rows_before + 1)
     assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9004)) == 1
 
 
