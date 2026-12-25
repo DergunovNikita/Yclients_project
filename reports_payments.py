@@ -438,11 +438,8 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
         staff_rows = await req.db.execute(select(Staff.id, Staff.name).where(Staff.id.in_(staff_ids)))
         names = {int(row.id): row.name for row in staff_rows.all()}
 
-    figures = _shift_figures(
+    rows, entered_all, in_share, base_in_share, unentered, off_shift = _shift_figures(
         keys, shift_days, entered_by_admin, facts.base, names, branch_titles, req.granularity
-    )
-    rows, entered_all, in_share, base_in_share = (
-        figures.rows, figures.entered_all, figures.in_share, figures.base_in_share
     )
 
     def total(field: str) -> float:
@@ -547,9 +544,7 @@ async def build_yandex_pay_shifts(req: ReportRequest) -> dict[str, Any]:
         ),
     ]
     over_cashless = _days_above_cashless(entered_by_admin, facts.cashless, branch_titles, today, selected is None)
-    _add_yandex_pay_shift_notes(
-        base, facts, selected is None, figures.unentered, figures.off_shift, over_cashless, clipped
-    )
+    _add_yandex_pay_shift_notes(base, facts, selected is None, unentered, off_shift, over_cashless, clipped)
     return base
 
 
@@ -557,9 +552,10 @@ class _ShiftFigures(NamedTuple):
     """What «Яндекс Пэй по сменам» shows, worked out from the shifts and the entered sums."""
 
     rows: list[dict[str, Any]]  # one per administrator and branch, in the table's order
-    entered_all: dict[int, dict[str, Decimal]]  # per branch and period: every entered sum
-    in_share: dict[int, dict[str, Decimal]]  # ... the part of it entered on a shift
-    base_in_share: dict[int, dict[str, float]]  # ... and the cashless money of those shifts
+    # The three maps are read by branch without a check: a branch with shifts and no entry has no key of its own.
+    entered_all: defaultdict[int, dict[str, Decimal]]  # per branch and period: every entered sum
+    in_share: defaultdict[int, dict[str, Decimal]]  # ... the part of it entered on a shift
+    base_in_share: defaultdict[int, dict[str, float]]  # ... and the cashless money of those shifts
     unentered: list[tuple[str, int]]  # who has shifts with cashless money and no sum, and how many
     off_shift: list[tuple[str, Decimal]]  # who entered a sum for a day without a shift, and how much
 
