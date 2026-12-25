@@ -73,13 +73,14 @@ async def test_provision_staff_account(auth_db, monkeypatch, client):
     assert created.status_code == 200
     data = created.json()['data']
     assert data['email'] == 'worker9003@example.com'
-    assert data['user_id'] == 9003
     assert data['staff_id'] == 9003
+    # The staff row is what says whose account this is.
+    assert await auth_db.scalar(select(Staff.portal_user_id).where(Staff.id == 9003)) == data['user_id']
     assert 'initial_password' not in data
     branch_ids = (
         await auth_db.execute(
             select(PortalUserBranch.company_id)
-            .where(PortalUserBranch.user_id == 9003)
+            .where(PortalUserBranch.user_id == data['user_id'])
             .order_by(PortalUserBranch.company_id.asc())
         )
     ).scalars().all()
@@ -94,6 +95,57 @@ async def test_provision_staff_account(auth_db, monkeypatch, client):
     assert any(row['email'] == 'worker9003@example.com' for row in pending_invites)
     for row in pending_invites:
         assert 'initial_password' not in row
+
+
+@pytest.mark.asyncio
+async def test_an_account_made_for_a_staff_member_signs_in_as_that_person(auth_db, monkeypatch):
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Staff(id=9003, name='Chair', position='master', company_id=1, fired=0, bookable=True))
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+    invite = {'role': 'barber', 'email': 'chair9003@example.com', 'password': 'Chair9003Password!'}
+
+    async with _Api(auth_db) as client:
+        created = await client.post('/auth/admin/staff/9003/create-account', headers=headers, json=invite)
+        login = await client.post('/auth/login', json={'email': invite['email'], 'password': invite['password']})
+        me = await client.get('/auth/me')
+
+    assert (created.status_code, login.status_code, me.status_code) == (200, 200, 200), created.text + login.text
+    assert (me.json()['data']['id'], me.json()['data']['staff_id']) == (created.json()['data']['user_id'], 9003)
+
+
+@pytest.mark.asyncio
+async def test_a_staff_member_whose_number_is_somebody_elses_account_number_still_gets_an_account(auth_db, monkeypatch):
+    """The account used to take the staff row's number, so a number already held by another user shut the person out
+    for good: «Portal user id N is already taken», with nothing in the product to fix it."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    # 2 and 3 are the manager and the branch admin of the fixture.
+    auth_db.add_all([
+        Staff(id=2, name='Chair Two', position='master', company_id=1, fired=0, bookable=True),
+        Staff(id=3, name='Chair Three', email='chair3@example.com', position='master', company_id=1, fired=0,
+              bookable=True),
+    ])
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async with _Api(auth_db) as client:
+        invite = {'role': 'barber', 'email': 'chair2@example.com'}
+        one = await client.post('/auth/admin/staff/2/create-account', headers=headers, json=invite)
+        bulk = await client.post('/auth/admin/provision-accounts', headers=headers)
+
+    assert one.status_code == 200, one.text
+    assert (bulk.json()['data']['errors'], [item['staff_id'] for item in bulk.json()['data']['created']]) == ([], [3])
+    accounts = dict(
+        (
+            await auth_db.execute(
+                select(Staff.id, PortalUser.email).join(PortalUser, PortalUser.id == Staff.portal_user_id)
+            )
+        ).all()
+    )
+    assert accounts == {2: 'chair2@example.com', 3: 'chair3@example.com'}
+    # The two people whose numbers these were are who they were.
+    holders = (await auth_db.execute(select(PortalUser.id, PortalUser.email).where(PortalUser.id.in_([2, 3])))).all()
+    assert sorted(tuple(row) for row in holders) == [(2, 'manager@example.com'), (3, 'branch@example.com')]
 
 
 @pytest.mark.asyncio
@@ -159,10 +211,15 @@ async def test_initial_passwords_endpoint_lists_pending_invites_without_password
 
     # Bulk provisioning asks nobody, so the label has to come from the CRM position — it is
     # what the user list shows and the only thing per-role money visibility can key on.
-    roles = {
-        row.id: row.role
-        for row in (await auth_db.execute(select(PortalUser).where(PortalUser.id.in_([9004, 9008])))).scalars().all()
-    }
+    roles = dict(
+        (
+            await auth_db.execute(
+                select(Staff.id, PortalUser.role)
+                .join(PortalUser, PortalUser.id == Staff.portal_user_id)
+                .where(Staff.id.in_([9004, 9008]))
+            )
+        ).all()
+    )
     assert roles == {9004: 'barber', 9008: 'admin'}
 
 
@@ -328,7 +385,7 @@ async def test_without_delivered_mail_an_account_needs_a_password_and_bulk_is_re
     assert with_password.status_code == 200, with_password.text
     assert bulk.status_code == 400
     # The refused bulk run made nothing, and the account made with a password can be signed into.
-    assert await auth_db.get(PortalUser, 9052) is None
+    assert await auth_db.scalar(select(PortalUser.id).where(PortalUser.email == 'chair52@example.com')) is None
     assert login.status_code == 200, login.text
 
 
@@ -737,7 +794,8 @@ async def test_deleting_a_provisioned_user_releases_the_crm_staff_row(auth_db, m
     async with _Api(auth_db) as client:
         created = await client.post('/auth/admin/staff/9003/create-account', headers=headers, json=invite)
         assert created.status_code == 200
-        assert (await client.delete('/auth/admin/users/9003', headers=headers)).status_code == 200
+        user_id = created.json()['data']['user_id']
+        assert (await client.delete(f'/auth/admin/users/{user_id}', headers=headers)).status_code == 200
         released = (await auth_db.execute(select(Staff.portal_user_id, Staff.fired).where(Staff.id == 9003))).one()
         listed = await client.get('/auth/admin/users', headers=headers)
         again = await client.post('/auth/admin/staff/9003/create-account', headers=headers, json=invite)

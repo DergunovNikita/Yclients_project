@@ -871,38 +871,6 @@ async def _seed_rows(db, rows):
         await db.flush()
 
 
-@pytest.mark.asyncio
-async def test_postgres_new_portal_user_id_follows_the_highest_existing_id(pg_session_factory):
-    """Accounts made from the CRM take `id = staff.id`; the sequence must not hand out an id they already hold."""
-    from portal_account_provision import _ensure_portal_user_id_sequence
-
-    def user(user_id, email):
-        return PortalUser(
-            id=user_id, portal_account_id=1, email=email, password_hash='x', role='barber', is_active=True,
-            created_at=datetime(2026, 1, 1),
-        )
-
-    engine = _pg_async_engine()
-    try:
-        async with AsyncSession(engine) as db:
-            await _seed_rows(db, [
-                PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
-                user(500, 'crm@example.com'),
-                user(3, 'early@example.com'),
-            ])
-            await _ensure_portal_user_id_sequence(db)
-            fresh = PortalUser(
-                portal_account_id=1, email='made-by-hand@example.com', password_hash='x', role='barber',
-                is_active=True, created_at=datetime(2026, 1, 1),
-            )
-            db.add(fresh)
-            await db.flush()
-
-            assert fresh.id > 500
-    finally:
-        await engine.dispose()
-
-
 def test_postgres_two_workers_claim_different_jobs(pg_session_factory):
     """`SKIP LOCKED`: a worker meeting a row another worker holds moves on instead of waiting or doubling up."""
     service = SyncJobService()

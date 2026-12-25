@@ -254,8 +254,6 @@ async def test_bulk_provisioning_reports_each_failing_row_and_keeps_going(tenant
     real = portal_account_provision._provision
 
     async def flaky(db, staff, taken, **kwargs):
-        if staff.id == 9001:
-            raise RuntimeError('portal user id mismatch')
         if staff.id == 9002:
             # What a concurrent insert of the same login does: the row's own flush fails.
             db.add(PortalUser(id=staff.id, email='worker9002@example.com', password_hash='x', role='barber'))
@@ -267,15 +265,28 @@ async def test_bulk_provisioning_reports_each_failing_row_and_keeps_going(tenant
     created, errors = await provision_all_unlinked_staff(tenant_db, None)
     await tenant_db.commit()
 
-    assert sorted(item.staff_id for item in created) == [9000, 9003]
-    assert len(errors) == 4
+    assert sorted(item.staff_id for item in created) == [9000, 9001, 9003]
+    assert len(errors) == 3
     assert any('Real email is required for staff 9050' in error for error in errors)
     assert any('Email already registered' in error for error in errors)
-    assert any('9001' in error for error in errors) and any('9002' in error for error in errors)
-    # No exception text reaches the caller or the log; the staff id and the class name are enough.
-    assert 'mismatch' not in ' '.join(errors) + auth_log.text
-    users = (await tenant_db.execute(select(PortalUser.id).where(PortalUser.id >= 9000))).scalars().all()
-    assert sorted(users) == [9000, 9003]
+    assert any('9002' in error for error in errors)
+    # No exception text reaches the caller or the log (the database error quotes its statement); the staff id and the
+    # class name are enough.
+    assert 'INSERT' not in ' '.join(errors) + auth_log.text
+    # A failed row leaves no account behind, and only the two that succeeded are linked.
+    made = select(PortalUser.email).where(PortalUser.email.like('worker9%'))
+    accounts = (await tenant_db.execute(made)).scalars().all()
+    assert sorted(accounts) == ['worker9000@example.com', 'worker9001@example.com', 'worker9003@example.com']
+    linked = dict(
+        (
+            await tenant_db.execute(
+                select(Staff.id, PortalUser.email).join(PortalUser, PortalUser.id == Staff.portal_user_id)
+            )
+        ).all()
+    )
+    assert linked == {
+        9000: 'worker9000@example.com', 9001: 'worker9001@example.com', 9003: 'worker9003@example.com',
+    }
 
 
 # ---------- AUTH-6: mail is sent after the response ----------
