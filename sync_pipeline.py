@@ -1899,7 +1899,7 @@ def _company_steps(company_sd: str, ed: str, schedule_end: str, full_refresh: bo
     # The client list is hundreds of pages, most of an hourly run. Visits, payments and goods sales bring a new
     # client's card themselves (_prepare_client_map), so only a run that re-reads history downloads the list.
     client_list = [("Клиенты", sync_clients, {})] if full_refresh else []
-    # Past shifts are read once per branch; a branch that has them costs one query, so only these passes ask.
+    # Past shifts are read once per branch; one that has them costs a few local reads and no request to YClients.
     schedule_history = [(SCHEDULE_HISTORY_STEP, sync_staff_schedule_history, {'end_date': ed})] if full_refresh else []
     return [
         ("Категории услуг", sync_service_categories, {}),
