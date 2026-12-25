@@ -14,7 +14,6 @@ Run: ``python -m scripts.seed_demo`` (or ``python scripts/seed_demo.py``).
 from __future__ import annotations
 
 import argparse
-import random
 import sys
 from pathlib import Path
 
@@ -29,14 +28,15 @@ from auth_service import generate_bootstrap_password, hash_password, normalize_e
 from config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
 from database import init_database
 from data_sources import DEMO_SOURCE_TYPE
-from demo_activity import WINDOW_DAYS, top_up_demo
+from demo_activity import BRANCH_TITLES, WINDOW_DAYS, demo_roster, negative_keys, top_up_demo
 from models import (
     Company,
+    Group,
     PortalAccount,
     PortalBranch,
     PortalUser,
+    Staff,
 )
-from seed_fake_data import seed_companies
 
 DEMO_EMAIL = 'demo@portal.local'
 DEMO_ACCOUNT_LABEL = 'Demo'
@@ -46,15 +46,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description='Provision the shared demo tenant')
     parser.add_argument('--companies', type=int, default=3, help='Demo branches to generate')
     parser.add_argument('--days', type=int, default=WINDOW_DAYS, help='Days of activity kept and generated')
-    parser.add_argument('--seed', type=int, default=42, help='Random seed for reproducible data')
-    parser.add_argument('--clients-per-company', type=int, default=240)
     parser.add_argument('--staff-per-company', type=int, default=8)
-    parser.add_argument('--goods-per-company', type=int, default=30)
     parser.add_argument('--appointments-per-day-min', type=int, default=10)
     parser.add_argument('--appointments-per-day-max', type=int, default=16)
     args = parser.parse_args()
     if args.companies < 1:
         parser.error('--companies must be >= 1')
+    if args.staff_per_company < 1:
+        parser.error('--staff-per-company must be >= 1')
     if args.days < 1:
         parser.error('--days must be >= 1')
     if args.appointments_per_day_max < args.appointments_per_day_min:
@@ -75,23 +74,50 @@ def _demo_company_ids(db, account_id: int) -> list[int]:
 
 
 def generate_demo_companies(db, args: argparse.Namespace, account_id: int) -> list[int]:
-    """Create the demo companies with their catalogs, staff and clients. Returns their ids.
+    """Create the demo branches and their staff, named as the demo shows them. Returns the branch ids.
 
-    ``seed_companies`` commits them as ``source_type='demo'`` before any activity is generated, so a mid-run failure
-    leaves them discoverable by the idempotency guard on retry instead of being re-seeded as duplicates.
+    Catalogs, clients and activity are not made here: ``top_up_demo`` adds the catalogs a branch lacks and generates
+    the days. The caller commits the branches before any activity is generated, so a top-up that fails leaves them
+    discoverable by the idempotency guard on retry instead of being created twice.
     """
-    refs = seed_companies(
-        db,
-        random.Random(args.seed),
-        companies_count=args.companies,
-        clients_per_company=args.clients_per_company,
-        staff_per_company=args.staff_per_company,
-        goods_per_company=args.goods_per_company,
-        source_type=DEMO_SOURCE_TYPE,
-        portal_account_id=account_id,
-        negative_ids=True,
-    )
-    return [ref.company.id for ref in refs]
+    # A demo whose branches were removed leaves its group behind, and (account, external_id) is unique.
+    group = db.scalar(select(Group).where(Group.portal_account_id == account_id, Group.external_id == 1))
+    if group is None:
+        group = Group(id=next(negative_keys(db, Group.id)), portal_account_id=account_id, external_id=1, title='Demo')
+        db.add(group)
+        db.flush()
+    company_keys, staff_keys = negative_keys(db, Company.id), negative_keys(db, Staff.id)
+    company_ids = []
+    for number in range(args.companies):
+        company = Company(
+            id=next(company_keys),
+            portal_account_id=account_id,
+            external_id=number + 1,
+            title=BRANCH_TITLES[number % len(BRANCH_TITLES)],
+            timezone='Europe/Moscow',
+            group_id=group.id,
+            source_type=DEMO_SOURCE_TYPE,
+        )
+        db.add(company)
+        db.flush()
+        for index, (name, position_id, position) in enumerate(demo_roster(number, args.staff_per_company)):
+            staff_id = next(staff_keys)
+            db.add(Staff(
+                id=staff_id,
+                external_id=index + 1,
+                source_type=DEMO_SOURCE_TYPE,
+                name=name,
+                position_id=position_id,
+                position=position,
+                specialization=position,
+                # Administrators are credited by the YClients user who made the booking; any number of its own will do.
+                user_id=900_000_000 - staff_id,
+                bookable=True,
+                company_id=company.id,
+            ))
+        company_ids.append(company.id)
+    db.flush()
+    return company_ids
 
 
 def get_or_create_demo_account(db) -> PortalAccount:

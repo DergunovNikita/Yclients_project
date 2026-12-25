@@ -156,9 +156,9 @@ demo owner и demo companies. Реальные компании не удаля�
 - один `PortalAccount(is_demo=True)` и по одному `PortalBranch` на компанию;
 - беспарольный демо-владелец `demo@portal.local` (`is_demo=True`).
 
-Флаги `seed_demo`: `--companies`, `--days`, `--seed`, `--clients-per-company`,
-`--staff-per-company`, `--goods-per-company`,
-`--appointments-per-day-min/--appointments-per-day-max`.
+Флаги `seed_demo`: `--companies`, `--days`, `--staff-per-company`,
+`--appointments-per-day-min/--appointments-per-day-max`. Услуги, товары, кассы и клиенты задаются самим
+генератором (`demo_activity`), отдельных флагов для них нет.
 Повторный запуск переиспользует стенд и доливает активность до сегодняшнего дня.
 
 ### Свежие даты

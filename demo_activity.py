@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from itertools import count
 
-from sqlalchemy import delete, func, or_, select, true
+from sqlalchemy import delete, func, or_, select
 
 import clock
 from dashboard_filters import factual_branch_date
@@ -60,7 +60,6 @@ DEMO_TOP_UP_STATE_KEY = 'last_demo_top_up_day'
 WINDOW_DAYS = 190
 
 # A catalog cheaper than this was made by the old generator: its activity is replaced as a whole.
-_OLD_CATALOG_PRICE = 500
 _CLIENT_POOL = 250
 _UTC_OFFSET = timedelta(hours=3)
 
@@ -122,10 +121,9 @@ def top_up_demo(db, today: date | None = None, *, window_days: int = WINDOW_DAYS
     ids = _Ids(db)
     window_start = today - timedelta(days=window_days - 1)
     generated = 0
-    for number, company in enumerate(companies):
-        upgraded = _upgrade_catalog(db, company, number)
+    for company in companies:
         _complete_catalog(db, company.id)
-        _trim(db, company.id, None if upgraded else window_start)
+        _trim(db, company.id, window_start)
         generated += _generate_branch(db, ids, company, window_start, today, visits)
         _ensure_groups(db, company)
         _ensure_plans(db, company, today)
@@ -162,7 +160,7 @@ def _demo_companies(db) -> list[Company]:
     return companies
 
 
-def _negative_keys(db, column):
+def negative_keys(db, column):
     """Demo rows take negative keys, continuing downwards: real ids are positive."""
     return count(min(db.scalar(select(func.min(column))) or 0, 0) - 1, -1)
 
@@ -170,7 +168,7 @@ def _negative_keys(db, column):
 class _Ids:
     def __init__(self, db):
         self._counters = {
-            model: _negative_keys(db, model.id)
+            model: negative_keys(db, model.id)
             for model in (Appointment, Transaction, FinancialTransaction, GoodTransaction, Comment, StaffSchedule,
                           Client)
         }
@@ -186,61 +184,39 @@ def _next_external(db, model, company_id: int):
     return count((top or 0) + 1)
 
 
-def _upgrade_catalog(db, company: Company, number: int) -> bool:
-    """Rename and reprice the catalog of an old-style demo branch and complete its staff. True when it did."""
-    services = list(db.scalars(
-        select(ServiceCatalog).where(ServiceCatalog.company_id == company.id)
-        .order_by(ServiceCatalog.service_id.desc())
-    ))
-    if services and all((service.price_min or 0) >= _OLD_CATALOG_PRICE for service in services):
-        return False
-    company.title = BRANCH_TITLES[number % len(BRANCH_TITLES)]
-    company.timezone = company.timezone or 'Europe/Moscow'
-    for index, service in enumerate(services):
-        service.title, price, _ = SERVICES[index % len(SERVICES)]
-        service.price_min = float(price)
-        service.category_title = 'Уход' if SERVICES[index % len(SERVICES)][2] is not None else 'Стрижки и борода'
-    for index, good in enumerate(db.scalars(
-        select(GoodCatalog).where(GoodCatalog.company_id == company.id).order_by(GoodCatalog.good_id.desc())
-    )):
-        title, price, _ = GOODS[index % len(GOODS)]
-        good.title = f'{title} {index // len(GOODS) + 1}'
-        good.cost, good.actual_cost, good.unit_short_title = float(price), round(price * 0.55), 'шт'
-    for index, account in enumerate(db.scalars(
-        select(AccountCatalog).where(AccountCatalog.company_id == company.id)
-        .order_by(AccountCatalog.account_id.desc())
-    )):
-        account.title = ACCOUNT_TITLES[index % len(ACCOUNT_TITLES)]
-    staff = _demo_staff(db, company.id)
-    admins = 2 if len(staff) >= 4 else int(len(staff) >= 2)
-    for index, member in enumerate(staff):
-        member.name = STAFF_NAMES[(index + number * 3) % len(STAFF_NAMES)]
-        member.position_id, member.position = ADMIN_POSITION if index < admins else LEVELS[index % len(LEVELS)]
-        member.specialization = member.position
-        member.user_id = member.user_id or 900_000_000 - member.id
-    db.flush()
-    return True
+def demo_roster(branch_number: int, size: int) -> list[tuple[str, int, str]]:
+    """Name, position id and position of each of a demo branch's `size` people; the administrators come first.
+
+    `scripts/seed_demo.py` creates the staff from it, so a new demo is staffed the way the generator expects: at
+    least one barber, and administrators once the branch is big enough to have any.
+    """
+    admins = 2 if size >= 4 else int(size >= 2)
+    return [
+        (STAFF_NAMES[(index + branch_number * 3) % len(STAFF_NAMES)],
+         *(ADMIN_POSITION if index < admins else LEVELS[index % len(LEVELS)]))
+        for index in range(size)
+    ]
 
 
 def _complete_catalog(db, company_id: int) -> None:
-    """Add the catalogs a branch has none of: the generator that made the first demo wrote no accounts or goods."""
+    """Add the catalogs a branch has none of: `scripts/seed_demo.py` creates a branch and its staff, nothing else."""
     now = clock.utcnow()
 
     def missing(model) -> bool:
         return db.scalar(select(model.company_id).where(model.company_id == company_id).limit(1)) is None
 
     if missing(ServiceCatalog):
-        for key, (title, price, group) in zip(_negative_keys(db, ServiceCatalog.service_id), SERVICES):
+        for key, (title, price, group) in zip(negative_keys(db, ServiceCatalog.service_id), SERVICES):
             db.add(ServiceCatalog(
                 company_id=company_id, service_id=key, title=title, price_min=float(price), duration=3600,
                 category_title='Уход' if group is not None else 'Стрижки и борода', updated_at=now,
             ))
     if missing(AccountCatalog):
         # Type 0 is cash, 1 cashless: Yandex Pay is a share of the cashless takings.
-        for key, title, kind in zip(_negative_keys(db, AccountCatalog.account_id), ACCOUNT_TITLES, (0, 1, 1)):
+        for key, title, kind in zip(negative_keys(db, AccountCatalog.account_id), ACCOUNT_TITLES, (0, 1, 1)):
             db.add(AccountCatalog(company_id=company_id, account_id=key, title=title, type=kind, updated_at=now))
     if missing(GoodCategoryCatalog):
-        for key, title in zip(_negative_keys(db, GoodCategoryCatalog.category_id), GOOD_CATEGORIES):
+        for key, title in zip(negative_keys(db, GoodCategoryCatalog.category_id), GOOD_CATEGORIES):
             db.add(GoodCategoryCatalog(company_id=company_id, category_id=key, title=title, updated_at=now))
         db.flush()
     if missing(GoodCatalog):
@@ -248,7 +224,7 @@ def _complete_catalog(db, company_id: int) -> None:
             select(GoodCategoryCatalog.category_id).where(GoodCategoryCatalog.company_id == company_id)
             .order_by(GoodCategoryCatalog.category_id.desc())
         ))
-        for key, (title, price, category) in zip(_negative_keys(db, GoodCatalog.good_id), GOODS):
+        for key, (title, price, category) in zip(negative_keys(db, GoodCatalog.good_id), GOODS):
             db.add(GoodCatalog(
                 company_id=company_id, good_id=key, title=title, cost=float(price), actual_cost=round(price * 0.55),
                 unit_short_title='шт', category_id=categories[category % len(categories)], updated_at=now,
@@ -264,12 +240,10 @@ def _demo_staff(db, company_id: int) -> list[Staff]:
     ))
 
 
-def _trim(db, company_id: int, before: date | None) -> None:
-    """Delete the branch's activity before `before` (all of it when None), undated goods rows always."""
+def _trim(db, company_id: int, before: date) -> None:
+    """Delete the branch's activity before `before`, undated goods rows always."""
 
     def old(column):
-        if before is None:
-            return true()
         return column < (datetime.combine(before, time.min) if column.type.python_type is datetime else before)
 
     demo = DEMO_SOURCE_TYPE
@@ -299,10 +273,8 @@ def _trim(db, company_id: int, before: date | None) -> None:
                   PlanBranchGroupSetting):
         statements.append(delete(model).where(model.company_id == company_id, old(model.period_end)))
     # The level of a month is the latest one at or before it, so the window's own month stays.
-    month = before.replace(day=1) if before else None
     statements.append(delete(StaffPositionMonth).where(
-        StaffPositionMonth.company_id == company_id,
-        *([StaffPositionMonth.month < month] if month else []),
+        StaffPositionMonth.company_id == company_id, StaffPositionMonth.month < before.replace(day=1),
     ))
     for statement in statements:
         db.execute(statement.execution_options(synchronize_session=False))
