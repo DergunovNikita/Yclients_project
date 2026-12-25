@@ -77,17 +77,16 @@ async def _validated_staff(db: AsyncSession, mappings: dict[int, int]) -> dict[i
     return rows
 
 
-async def plan_moves(db: AsyncSession, mappings: dict[int, int], *, lock: bool = False) -> list[Move]:
-    """Non-zero values of the mirror rows with the row each one is added to. `lock` takes `FOR UPDATE`."""
+async def plan_moves(db: AsyncSession, mappings: dict[int, int]) -> list[Move]:
+    """Non-zero values of the mirror rows with the row each one is added to; both sides are read `FOR UPDATE`."""
     await _validated_staff(db, mappings)
     source_stmt = (
         select(ManualFactMetric)
         .where(ManualFactMetric.staff_id.in_(sorted(mappings)), ManualFactMetric.value != 0)
         .order_by(ManualFactMetric.staff_id, ManualFactMetric.period_start, ManualFactMetric.metric_code,
                   ManualFactMetric.id)
+        .with_for_update()
     )
-    if lock:
-        source_stmt = source_stmt.with_for_update()
     sources = (await db.execute(source_stmt)).scalars().all()
 
     already_merged = (
@@ -131,9 +130,7 @@ async def plan_moves(db: AsyncSession, mappings: dict[int, int], *, lock: bool =
             ManualFactMetric.metric_code == source.metric_code,
             ManualFactMetric.period_start >= month_start,
             ManualFactMetric.period_start < _next_month(month_start),
-        )
-        if lock:
-            target_stmt = target_stmt.with_for_update()
+        ).with_for_update()
         month_rows = (await db.execute(target_stmt)).scalars().all()
         # A zero row adds nothing, so it cannot double count: the editor ignores a zero legacy row too.
         if any(_is_daily(row) != daily and row.value for row in month_rows):
@@ -176,7 +173,7 @@ async def apply_moves(
     Every manual value of the mirror rows is removed afterwards (zero ones too): the caller retires the mirror, and
     a value left on it would be counted, or shown in the editor, as a person who does not exist.
     """
-    moves = await plan_moves(db, mappings, lock=True)
+    moves = await plan_moves(db, mappings)
     now = utcnow()
     for move in moves:
         if move.target_row_id is None:

@@ -163,8 +163,9 @@ async def sync_portal_user_staff(
             await _add_portal_staff(db, name=name, role=user.role, company_id=company_id, user_id=user.id)
             changed = True
         elif _is_crm_row(row, user.id):
-            # Provisioned YClients staff: name, position and `fired` stay owned by the CRM.
-            changed |= _assign(row, bookable=True)
+            # A YClients row is the CRM's in every column: whatever is set here the next sync puts back, so each
+            # opening of the user list after it would "repair" the row again.
+            continue
         else:
             changed |= _assign(row, name=name, position=user.role, fired=0, bookable=True)
 

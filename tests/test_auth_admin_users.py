@@ -948,6 +948,16 @@ async def test_the_user_list_names_in_the_log_the_accounts_it_had_to_repair(auth
         )
     )).scalars())
     assert without_rows  # the fixture's manager and branch admin have branches and no staff row yet
+    # A YClients row tied to an account, not open for booking: the hourly sync writes that flag from the CRM, so
+    # "repairing" it here would write, commit and report it after every sync.
+    auth_db.add(PortalUser(
+        id=70, portal_account_id=1, email='linked.barber@example.com', password_hash='x', full_name='Linked',
+        role='barber', is_active=True, email_verified_at=utcnow(), created_at=utcnow(),
+    ))
+    auth_db.add(PortalUserBranch(user_id=70, company_id=1))
+    auth_db.add(Staff(id=9300, name='Linked', position='Барбер', company_id=1, fired=0, bookable=False,
+                      portal_user_id=70, external_id=9300))
+    await auth_db.commit()
     headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 1, "owner")}'}
 
     def repairs():
@@ -964,6 +974,7 @@ async def test_the_user_list_names_in_the_log_the_accounts_it_had_to_repair(auth
         second = repairs()
 
     assert [(account_id, set(user_ids)) for account_id, user_ids in first] == [(1, without_rows)]
+    assert (await auth_db.get(Staff, 9300)).bookable is False
     # Nothing left to repair: a quiet log is the evidence that no path forgets the rows.
     assert second == []
 
