@@ -422,7 +422,14 @@ async def admin_list_users(
         # mirror rows on any admin's GET — a branch_admin of tenant A writing and committing
         # rows for tenant B. See portal_staff_sync.sync_all_portal_users_staff.
         # Commit only a real repair: this is a GET, and a demo owner can reach it too.
-        if await sync_all_portal_users_staff(db, active_portal_account_id):
+        repaired_user_ids = await sync_all_portal_users_staff(db, active_portal_account_id)
+        if repaired_user_ids:
+            # Every path that changes an account is meant to write its rows itself; a line here names an account one
+            # of them forgot. Whether this repair can go is decided by this line staying silent, not by reading code.
+            logger.info(
+                'User list repaired staff mirror rows: portal_account_id=%s user_ids=%s',
+                active_portal_account_id, repaired_user_ids,
+            )
             await db.commit()
 
     payload = []

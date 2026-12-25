@@ -1,5 +1,7 @@
 """Portal user administration: who may create, list, change and delete whom, in which tenant and branches."""
 
+import logging
+
 import pytest
 from sqlalchemy import func, select
 
@@ -932,6 +934,38 @@ async def test_admin_list_users_staff_repair_is_scoped_to_its_own_tenant(auth_db
     # Tenant B's own admin opening their own page still repairs tenant B's own drift.
     assert repaired_row.company_id == 3
     assert repaired_row.fired == 0
+
+
+@pytest.mark.asyncio
+async def test_the_user_list_names_in_the_log_the_accounts_it_had_to_repair(auth_db, monkeypatch, client, caplog):
+    """A repair on this GET means some path left an account without its staff rows; the line is how it is found."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    # The `yclients` logger does not propagate to root (see api.py), so caplog needs it to for this test.
+    monkeypatch.setattr(logging.getLogger('yclients'), 'propagate', True)
+    without_rows = set((await auth_db.execute(
+        select(PortalUserBranch.user_id).where(
+            PortalUserBranch.user_id.not_in(select(Staff.portal_user_id).where(Staff.portal_user_id.is_not(None)))
+        )
+    )).scalars())
+    assert without_rows  # the fixture's manager and branch admin have branches and no staff row yet
+    headers = {'Authorization': f'Bearer {await issue_access_token(auth_db, 1, "owner")}'}
+
+    def repairs():
+        return [
+            record.args for record in caplog.records
+            if record.name == 'yclients.auth' and record.levelno == logging.INFO
+        ]
+
+    with caplog.at_level(logging.INFO, logger='yclients.auth'):
+        assert (await client.get('/auth/admin/users', headers=headers)).status_code == 200
+        first = repairs()
+        caplog.clear()
+        assert (await client.get('/auth/admin/users', headers=headers)).status_code == 200
+        second = repairs()
+
+    assert [(account_id, set(user_ids)) for account_id, user_ids in first] == [(1, without_rows)]
+    # Nothing left to repair: a quiet log is the evidence that no path forgets the rows.
+    assert second == []
 
 
 # ---------- AUTH-2: peers are managed only inside the actor's own branches ----------
