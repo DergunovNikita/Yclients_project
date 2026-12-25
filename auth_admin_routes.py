@@ -848,6 +848,9 @@ async def admin_create_staff_account(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # The rows of the other branches, now: left to the next opening of the user list, the person would be missing
+    # from those branches' filters until someone opened it.
+    await sync_portal_user_staff(db, await db.get(PortalUser, account.user_id), company_ids)
     await _audit_staff_account_created(db, actor, portal_account_id, account, company_ids)
     await db.commit()
     return {'success': True, 'data': _provisioned_payload(account)}

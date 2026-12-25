@@ -20,6 +20,7 @@ from models import (
     Staff,
 )
 from auth_helpers import _Api, _bearer
+from portal_staff_sync import is_mirror_row
 
 
 @pytest.mark.asyncio
@@ -146,6 +147,39 @@ async def test_a_staff_member_whose_number_is_somebody_elses_account_number_stil
     # The two people whose numbers these were are who they were.
     holders = (await auth_db.execute(select(PortalUser.id, PortalUser.email).where(PortalUser.id.in_([2, 3])))).all()
     assert sorted(tuple(row) for row in holders) == [(2, 'manager@example.com'), (3, 'branch@example.com')]
+
+
+@pytest.mark.asyncio
+async def test_an_account_over_several_branches_has_its_rows_there_before_anyone_opens_the_team_page(
+    auth_db, monkeypatch
+):
+    """The row in the other branch used to appear only when the user list was opened; until then the person was not
+    in that branch's filters and had nothing to enter facts against."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(Staff(id=9003, name='Chair', position='master', company_id=1, fired=0, bookable=True, external_id=9003))
+    await auth_db.commit()
+    headers = await _bearer(auth_db, 1, 'owner')
+
+    async def rows_of(user_id):
+        rows = (await auth_db.execute(select(Staff).where(Staff.portal_user_id == user_id))).scalars().all()
+        return sorted((row.company_id, row.id, is_mirror_row(row), row.fired) for row in rows)
+
+    async with _Api(auth_db) as client:
+        created = await client.post(
+            '/auth/admin/staff/9003/create-account',
+            headers=headers,
+            json={'role': 'barber', 'email': 'chair9003@example.com', 'company_ids': [1, 2]},
+        )
+        assert created.status_code == 200, created.text
+        user_id = created.json()['data']['user_id']
+        at_once = await rows_of(user_id)
+        assert (await client.get('/auth/admin/users', headers=headers)).status_code == 200
+        after_the_list = await rows_of(user_id)
+
+    # Branch 1 keeps the one YClients row and gets no mirror next to it; branch 2 gets the mirror.
+    assert [(company, mirror, fired) for company, _, mirror, fired in at_once] == [(1, False, 0), (2, True, 0)]
+    assert at_once[0][1] == 9003
+    assert after_the_list == at_once
 
 
 @pytest.mark.asyncio
