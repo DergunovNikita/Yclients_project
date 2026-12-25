@@ -6,6 +6,9 @@ import traceback
 from datetime import UTC, date, timedelta, datetime
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import func
+
 from config import (
     DEFAULT_BRANCH_TIMEZONE,
     DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD,
@@ -57,6 +60,7 @@ RECORDS_STEP = 'Записи'
 FINANCIAL_TRANSACTIONS_STEP = 'Финансовые транзакции'
 GOODS_TRANSACTIONS_STEP = 'Товарные транзакции'
 COMMENTS_STEP = 'Комментарии'
+SCHEDULE_HISTORY_STEP = 'История графиков сотрудников'
 CHECKPOINT_STEP_NAMES = frozenset({
     FULL_REFRESH_CLEANUP_STEP,
     RECORDS_STEP,
@@ -1791,6 +1795,63 @@ def sync_staff_schedules(api: YClientsAPI, db, company_id: str,
         return _abort_step(db, exc)
 
 
+# Days per request when past shifts are read; the endpoint is asked month by month.
+SCHEDULE_HISTORY_CHUNK_DAYS = 31
+
+
+def schedule_history_start(company: Company, first_appointment: date | None, today: date) -> date:
+    """First day whose shifts the administrator figures need: the day before the branch's first reportable day.
+
+    The day before, because a shift that began the evening before covers the first morning. Twin of the day the
+    dashboard demands coverage from (`admin_attribution._load_staff_schedule_coverage`): change both together.
+    """
+    first_reportable_date = company.reporting_start_date or first_appointment or today
+    return first_reportable_date - timedelta(days=1)
+
+
+def schedule_history_windows(start: date, end: date, chunk_days: int):
+    """`start..end` cut into windows, newest first: read in that order, each one touches the coverage already stored."""
+    cursor = end
+    while cursor >= start:
+        window_start = max(start, cursor - timedelta(days=chunk_days - 1))
+        yield window_start, cursor
+        cursor = window_start - timedelta(days=1)
+
+
+def sync_staff_schedule_history(api: YClientsAPI, db, company_id: str, end_date: str, *, db_company_id: int) -> bool:
+    """Read the shifts of the days before the stored coverage begins, back to the branch's first reportable day.
+
+    The regular step reads from today on, so a branch connected today has no past shifts, and the administrator
+    figures of its earlier months read as incomplete. Coverage is one contiguous interval per branch
+    (`mark_sync_source_coverage`): each window extends it backwards, so a pass that stops half-way is continued by
+    the next one from where it stopped, and a branch whose history is loaded asks YClients nothing.
+    """
+    company = db.get(Company, db_company_id)
+    first_appointment = (
+        db.query(func.min(Appointment.date)).filter(Appointment.company_id == db_company_id).scalar()
+    )
+    end = parse_date(end_date)
+    start = schedule_history_start(company, first_appointment, end)
+    state = db.get(SyncSourceState, {'company_id': db_company_id, 'source': STAFF_SCHEDULE_SOURCE})
+    if state is not None:
+        end = min(end, state.period_start - timedelta(days=1))
+    if end < start:
+        return True
+
+    print(f"\n── История графиков сотрудников: {start} .. {end} ──")
+    for window_start, window_end in schedule_history_windows(start, end, SCHEDULE_HISTORY_CHUNK_DAYS):
+        if not sync_staff_schedules(
+            api,
+            db,
+            company_id,
+            start_date=window_start.isoformat(),
+            end_date=window_end.isoformat(),
+            db_company_id=db_company_id,
+        ):
+            return False
+    return True
+
+
 # --- Основная функция ---
 
 def _failed_step(name: str, key: str) -> dict:
@@ -1838,6 +1899,8 @@ def _company_steps(company_sd: str, ed: str, schedule_end: str, full_refresh: bo
     # The client list is hundreds of pages, most of an hourly run. Visits, payments and goods sales bring a new
     # client's card themselves (_prepare_client_map), so only a run that re-reads history downloads the list.
     client_list = [("Клиенты", sync_clients, {})] if full_refresh else []
+    # Past shifts are read once per branch; a branch that has them costs one query, so only these passes ask.
+    schedule_history = [(SCHEDULE_HISTORY_STEP, sync_staff_schedule_history, {'end_date': ed})] if full_refresh else []
     return [
         ("Категории услуг", sync_service_categories, {}),
         ("Услуги", sync_services, {}),
@@ -1851,6 +1914,7 @@ def _company_steps(company_sd: str, ed: str, schedule_end: str, full_refresh: bo
         (GOODS_TRANSACTIONS_STEP, sync_goods_transactions, window),
         (COMMENTS_STEP, sync_comments, window),
         ("Графики сотрудников", sync_staff_schedules, {'start_date': ed, 'end_date': schedule_end}),
+        *schedule_history,
     ]
 
 

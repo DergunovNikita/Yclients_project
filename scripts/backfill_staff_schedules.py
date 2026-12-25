@@ -1,5 +1,9 @@
 """Backfill historical YClients staff schedules used by administrator KPIs.
 
+The sync does this itself on a branch's first pass (`sync_pipeline.sync_staff_schedule_history`); this script is for
+what that pass cannot do: a range of your choice, a branch no longer assigned to a credential, a reload of days
+already covered.
+
 By default, every real branch is loaded from its reporting start date. If that
 date is not configured, the first stored appointment is used instead.
 
@@ -22,7 +26,13 @@ from data_sources import DEMO_SOURCE_TYPE
 from database import init_database
 from models import Appointment, Company
 from sync_control import SyncControlService
-from sync_pipeline import build_api_for_credential, sync_staff_schedules
+from sync_pipeline import (
+    SCHEDULE_HISTORY_CHUNK_DAYS,
+    build_api_for_credential,
+    schedule_history_start,
+    schedule_history_windows,
+    sync_staff_schedules,
+)
 from yclients_credentials import (
     YClientsCredentialValue,
     load_active_credentials_sync,
@@ -47,7 +57,10 @@ def parse_args() -> argparse.Namespace:
         help='Use this stored credential (system.yclients_credentials.id) for every branch, '
              'e.g. for a branch no longer assigned to one',
     )
-    parser.add_argument('--chunk-days', type=int, default=31, help='Days per YClients request (default: 31)')
+    parser.add_argument(
+        '--chunk-days', type=int, default=SCHEDULE_HISTORY_CHUNK_DAYS,
+        help=f'Days per YClients request (default: {SCHEDULE_HISTORY_CHUNK_DAYS})',
+    )
     args = parser.parse_args()
     if args.chunk_days < 1 or args.chunk_days > 366:
         parser.error('--chunk-days must be between 1 and 366')
@@ -62,20 +75,8 @@ def _stored_credential(db, credential_id: int) -> YClientsCredentialValue | None
 
 def _company_start(company: Company, first_appointment: date | None, override: date | None) -> date:
     if override is not None:
-        first_reportable_date = override
-    elif company.reporting_start_date is not None:
-        first_reportable_date = company.reporting_start_date
-    else:
-        first_reportable_date = first_appointment or factual_branch_date()
-    return first_reportable_date - timedelta(days=1)
-
-
-def _windows(start: date, end: date, chunk_days: int):
-    cursor = end
-    while cursor >= start:
-        window_start = max(start, cursor - timedelta(days=chunk_days - 1))
-        yield window_start, cursor
-        cursor = window_start - timedelta(days=1)
+        return override - timedelta(days=1)
+    return schedule_history_start(company, first_appointment, factual_branch_date())
 
 
 def main() -> int:
@@ -149,7 +150,7 @@ def main() -> int:
                 label = (company.title or '').strip() or str(company.id)
                 print(f'\n[{company.id}] {label}: {start} .. {args.end}')
                 company_ok = True
-                for window_start, window_end in _windows(start, args.end, args.chunk_days):
+                for window_start, window_end in schedule_history_windows(start, args.end, args.chunk_days):
                     print(f'  window {window_start} .. {window_end}')
                     if not sync_staff_schedules(
                         api,

@@ -7,6 +7,7 @@ from helpers import sqlite_session_with_system
 from models import Appointment, Company
 from scripts import backfill_staff_schedules
 from sync_control import SyncControlService
+from sync_pipeline import schedule_history_windows
 
 
 class FakeQuery:
@@ -84,7 +85,7 @@ class FakeControl(SyncControlService):
 
 def test_backfill_windows_run_newest_first_without_gaps():
     assert list(
-        backfill_staff_schedules._windows(
+        schedule_history_windows(
             date(2025, 1, 1),
             date(2025, 3, 10),
             31,
