@@ -463,20 +463,38 @@ def test_a_new_demo_branch_of_any_size_can_be_generated_and_has_administrators_w
         assert booked_by - {0} <= desk_users
 
 
-def test_a_demo_whose_branches_were_removed_is_seeded_again():
-    """The group of the removed branches stays behind; a second group of the same account is refused by the schema."""
+def test_a_demo_account_that_kept_its_group_is_seeded_again():
+    """The group of removed branches stays behind; a second group of the same account is refused by the schema."""
     with sqlite_session_with_system() as db:
-        _account, _user, (first_id,) = provision_demo(db)
-        for model in (PortalBranch, Staff, Company):
-            db.query(model).filter(
-                (model.company_id if model is not Company else model.id) == first_id
-            ).delete(synchronize_session=False)
+        account = seed_demo.get_or_create_demo_account(db)
+        db.flush()
+        db.add(Group(id=-7, portal_account_id=account.id, external_id=1, title='Left behind'))
         db.commit()
 
         _account, _user, company_ids = provision_demo(db)
 
         assert len(company_ids) == 1
-        assert db.scalar(select(func.count(Group.id))) == 1
+        assert db.get(Company, company_ids[0]).group_id == -7
+
+
+def test_a_new_demo_opens_with_a_client_base_instead_of_the_same_few_people_every_day():
+    """Catches a fresh branch whose first weeks are a handful of clients coming daily: frequency and churn lie."""
+    with sqlite_session_with_system() as db:
+        _, (company_id,) = demo_dataset(db, window_days=7)
+
+        visits = list(db.scalars(select(Appointment.client_id).where(
+            Appointment.company_id == company_id, Appointment.attendance != 0
+        )))
+        assert len(set(visits)) > 0.8 * len(visits)
+
+        # The base is the opening of a branch, not a daily delivery: later, a client appears only with a visit.
+        known = set(db.scalars(select(Client.id).where(Client.company_id == company_id)))
+        tomorrow = TODAY + timedelta(days=1)
+        demo_activity.top_up_demo(db, tomorrow, window_days=7, visits=(4, 6))
+        came = set(db.scalars(select(Appointment.client_id).where(
+            Appointment.company_id == company_id, Appointment.date >= tomorrow
+        )))
+        assert set(db.scalars(select(Client.id).where(Client.company_id == company_id))) - known <= came
 
 
 def test_the_top_up_leaves_the_branch_and_its_people_as_the_seed_made_them():

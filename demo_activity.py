@@ -59,7 +59,7 @@ DEMO_TOP_UP_STATE_KEY = 'last_demo_top_up_day'
 # Half a year, so that a quarter has the previous one to be compared with.
 WINDOW_DAYS = 190
 
-# A catalog cheaper than this was made by the old generator: its activity is replaced as a whole.
+# A returning visit is drawn from this many of the newest clients: the older ones stop coming, which is the churn.
 _CLIENT_POOL = 250
 _UTC_OFFSET = timedelta(hours=3)
 
@@ -312,6 +312,14 @@ def _generate_branch(db, ids: _Ids, company: Company, window_start: date, today:
         booked[appointment.date].append(appointment)
     external = {model: _next_external(db, model, company.id)
                 for model in (Appointment, FinancialTransaction, GoodTransaction, Comment, Client)}
+    if not clients:
+        # A branch that opens with nobody sends the same few people in day after day, and for months loses no one.
+        rng = random.Random(f'{company.id}:clients')
+        for _ in range(_CLIENT_POOL):
+            number = next(external[Client])
+            clients.append(ids(Client))
+            db.add(Client(id=clients[-1], external_id=number, source_type=DEMO_SOURCE_TYPE, company_id=company.id,
+                          name=f'{rng.choice(CLIENT_NAMES)} {number}', visits_count=0))
 
     generated = 0
     while day <= today:
