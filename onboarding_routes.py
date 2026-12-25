@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api_types import Int32Id
 from auth_deps import forbid_demo, get_current_user
 from auth_hierarchy import TENANT_OWNER_ROLE
+from auth_service import load_portal_account_branch_ids
 from database import get_async_db
 from data_sources import (
     SOURCE_YCLIENTS,
@@ -26,7 +27,7 @@ from data_sources import (
     companies_claimed_elsewhere,
     normalize_source_type,
 )
-from models import PortalAccount, PortalBranch, PortalUser, YClientsCredential, YClientsCredentialCompany
+from models import PortalAccount, PortalUser, YClientsCredential, YClientsCredentialCompany
 from portal_audit import log_portal_audit
 from yclients_credentials import (
     CREDENTIAL_STORAGE_FAILED_DETAIL,
@@ -88,13 +89,6 @@ async def _account_credentials(db: AsyncSession, portal_account_id: int) -> list
     return list(rows.scalars().all())
 
 
-async def _account_branches(db: AsyncSession, portal_account_id: int) -> list[int]:
-    rows = await db.execute(
-        select(PortalBranch.company_id).where(PortalBranch.portal_account_id == portal_account_id)
-    )
-    return sorted(int(row[0]) for row in rows.all())
-
-
 def _step_from_state(user: PortalUser, has_credentials: bool, has_branches: bool) -> str:
     # Demo users skip the funnel: the demo tenant is preprovisioned with branches
     # but no YClients credentials, so the credential/branch checks below don't apply.
@@ -122,7 +116,7 @@ async def onboarding_state(
         branches = []
     else:
         credentials = await _account_credentials(db, user.portal_account_id)
-        branches = await _account_branches(db, user.portal_account_id)
+        branches = await load_portal_account_branch_ids(db, user.portal_account_id)
     step = _step_from_state(user, bool(credentials), bool(branches))
     if step == 'done' and user.onboarding_completed_at is None:
         user.onboarding_completed_at = utcnow()

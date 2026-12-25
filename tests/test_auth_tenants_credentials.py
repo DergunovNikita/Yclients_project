@@ -631,6 +631,36 @@ async def test_onboarding_claims_branch_from_admin_only_tenant_with_active_crede
 
 
 @pytest.mark.asyncio
+async def test_onboarding_waits_on_its_second_step_until_the_tenant_has_a_branch(auth_db, monkeypatch, client):
+    """A key is saved and no branch is picked yet: the wizard must not report itself finished."""
+    monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
+    auth_db.add(PortalAccount(id=7, label='Fresh', created_at=utcnow()))
+    auth_db.add(Company(id=3, external_id=3, title='Branch 3', group_id=1))
+    await auth_db.flush()
+    auth_db.add(
+        PortalUser(
+            id=70, portal_account_id=7, email='fresh-owner@example.com', password_hash='x', role='owner',
+            is_active=True, email_verified_at=utcnow(), created_at=utcnow(),
+        )
+    )
+    auth_db.add(
+        YClientsCredential(
+            portal_account_id=7, title='Key', partner_token_encrypted='x', login_encrypted='x',
+            password_encrypted='x', created_at=utcnow(), updated_at=utcnow(),
+        )
+    )
+    await auth_db.commit()
+    headers = {'Authorization': f"Bearer {await issue_access_token(auth_db, 70, 'owner')}"}
+
+    waiting = await client.get('/onboarding/state', headers=headers)
+    auth_db.add(PortalBranch(portal_account_id=7, company_id=3))
+    await auth_db.commit()
+    finished = await client.get('/onboarding/state', headers=headers)
+
+    assert [waiting.json()['data']['step'], finished.json()['data']['step']] == ['pending_branches', 'done']
+
+
+@pytest.mark.asyncio
 async def test_onboarding_credentials_creates_tenant_for_new_owner(auth_db, monkeypatch, client):
     monkeypatch.setattr('auth_deps.AUTH_REQUIRE_LOGIN', True)
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
