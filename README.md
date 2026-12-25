@@ -186,13 +186,6 @@ pytest --version
 ./scripts/preflight.sh
 ```
 
-Security checks для CI и ручного triage:
-
-```bash
-./scripts/security-check.sh
-./scripts/security-check.sh --strict
-```
-
 В `.github/workflows/deploy-vm.yml` перед деплоем обязательно проходят `ruff check .`, `pytest`
 и frontend-проверки (`npm test`, `scan:auth-tokens`, `build`, `scan:auth-build`).
 
@@ -211,8 +204,8 @@ Frontend audit — штатный `npm audit --audit-level=high`: любой hig
 (включая dev) делает проверку красной. Allowlist исключений не ведётся; если понадобится первая suppression,
 добавлять её отдельным решением после risk review.
 
-Локальный `./scripts/security-check.sh --strict` делает Semgrep (находки уровня ERROR) и Checkov blocking, тогда как в CI Semgrep остаётся report-only:
-это режим для ручной подготовки к ужесточению CI после triage.
+Локального двойника этих проверок нет: версии инструментов закреплены в `security.yml`, и второй их набор расходился бы с первым.
+Локально — только поиск секретов: `gitleaks git --config .gitleaks.toml --redact .`; `preflight.sh` проверяет им же изменения, подготовленные к коммиту.
 
 Краткий разбор последнего sync-лога (top slowest шаги + ошибки):
 
