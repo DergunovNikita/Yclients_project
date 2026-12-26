@@ -1,0 +1,593 @@
+/*
+ * MOCK of a side-menu layout (web/mock-shell.html). Not in the build; delete once the layout is decided.
+ * Colours are theme.css tokens. `auth.css` is imported only for the base font and box-sizing.
+ */
+
+.mock-page {
+  color: var(--text);
+}
+
+.mock-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.mock-page svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mock-page h1,
+.mock-page h2,
+.mock-page p {
+  margin: 0;
+}
+
+.mock-app {
+  --mock-side: 232px;
+  display: grid;
+  grid-template-columns: var(--mock-side) minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* ── Side menu ── */
+
+.mock-side {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  padding: 14px 10px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.mock-side__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px 10px;
+  color: var(--text-strong);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mock-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--brand);
+  color: var(--text-on-brand);
+}
+
+.mock-side__nav {
+  display: grid;
+  gap: 2px;
+}
+
+.mock-page .mock-side__heading {
+  margin-top: 12px;
+  padding: 6px 10px 4px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.mock-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mock-item:hover {
+  background: var(--surface-sunken);
+}
+
+.mock-item:focus-visible,
+.mock-burger:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
+}
+
+.mock-item.is-active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+
+.mock-item svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.mock-item__soon {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.mock-side__foot {
+  display: grid;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mock-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px;
+}
+
+.mock-user__avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface-strong);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mock-user__meta {
+  display: grid;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.mock-user__meta b {
+  font-size: 13px;
+}
+
+.mock-user__meta small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.mock-side__theme {
+  padding: 0 6px;
+}
+
+.mock-backdrop {
+  display: none;
+}
+
+/* ── Main column ── */
+
+.mock-main {
+  min-width: 0;
+}
+
+.mock-top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 60px;
+  padding: 8px 32px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px);
+}
+
+.mock-page .mock-top h1 {
+  color: var(--text-strong);
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.mock-top__title p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mock-top__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.mock-chip {
+  padding: 5px 10px;
+  border: 1px solid var(--success-border);
+  border-radius: 999px;
+  background: var(--success-bg);
+  color: var(--success-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mock-burger {
+  display: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.mock-burger svg {
+  width: 20px;
+  height: 20px;
+}
+
+.mock-draft {
+  padding: 6px 32px;
+  border-bottom: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+}
+
+.mock-content {
+  width: min(1680px, 100% - 64px);
+  margin: 20px auto 56px;
+}
+
+.mock-content > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.mock-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.mock-control {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mock-control--primary {
+  margin-left: auto;
+  border-color: var(--brand);
+  background: var(--brand);
+  color: var(--text-on-brand);
+}
+
+.mock-seg {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 3px;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: var(--surface-sunken);
+}
+
+.mock-seg span {
+  padding: 7px 12px;
+  border-radius: 8px;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mock-seg span.is-active {
+  background: var(--surface);
+  color: var(--text-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.mock-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.mock-card,
+.mock-panel {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.mock-card {
+  display: grid;
+  gap: 4px;
+}
+
+.mock-card span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mock-card strong {
+  color: var(--text-strong);
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mock-card em {
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mock-card em.is-up {
+  color: var(--success-text);
+}
+
+.mock-card em.is-down {
+  color: var(--danger-text);
+}
+
+.mock-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.mock-page .mock-panel h2 {
+  margin-bottom: 12px;
+  color: var(--text-strong);
+  font-size: 16px;
+}
+
+.mock-page .mock-note {
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.mock-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 220px;
+}
+
+.mock-chart i {
+  flex: 1;
+  border-radius: 3px 3px 0 0;
+  background: var(--chart-1);
+}
+
+.mock-scroll {
+  overflow-x: auto;
+}
+
+.mock-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.mock-table th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-align: right;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.mock-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.mock-table th:first-child,
+.mock-table td:first-child {
+  text-align: left;
+}
+
+.mock-table--wide th:nth-child(2),
+.mock-table--wide td:nth-child(2) {
+  color: var(--text-3);
+  text-align: left;
+}
+
+.mock-table--wide td:first-child {
+  font-weight: 700;
+}
+
+/* The real Plan/fact needs about this much: docs/web-ui.md says it fits from a 1280 px window (1280 − 64). */
+.mock-table--wide {
+  min-width: 1216px;
+}
+
+.mock-stub p {
+  max-width: 60ch;
+  color: var(--text-2);
+}
+
+/* The portal's quick-jump pill keeps its place at the right edge. */
+.mock-jump {
+  position: fixed;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  gap: 12px;
+  padding: 12px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  transform: translateY(-50%);
+}
+
+.mock-jump i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.mock-jump i.is-active {
+  background: var(--brand);
+}
+
+@media (min-width: 1100px) {
+  .mock-grid {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+}
+
+/* ── Icon rail: desktop only ── */
+
+@media (min-width: 901px) {
+  .mock-app[data-side='collapsed'] {
+    --mock-side: 68px;
+  }
+
+  .mock-app[data-side='collapsed'] .mock-side__label,
+  .mock-app[data-side='collapsed'] .mock-item__soon {
+    display: none;
+  }
+
+  .mock-app[data-side='collapsed'] .mock-side__heading {
+    height: 1px;
+    margin: 10px 8px 6px;
+    padding: 0;
+    overflow: hidden;
+    background: var(--border-subtle);
+    color: transparent;
+  }
+
+  .mock-app[data-side='collapsed'] .mock-item,
+  .mock-app[data-side='collapsed'] .mock-side__brand,
+  .mock-app[data-side='collapsed'] .mock-user {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .mock-app[data-side='collapsed'] .mock-collapse svg {
+    transform: scaleX(-1);
+  }
+}
+
+/* ── Phone and narrow windows: the menu is a drawer behind a button ── */
+
+@media (max-width: 900px) {
+  .mock-app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mock-side {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 30;
+    width: min(280px, 84vw);
+    box-shadow: var(--shadow-lg);
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+
+  .mock-app[data-drawer='open'] .mock-side {
+    transform: none;
+  }
+
+  .mock-app[data-drawer='open'] .mock-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+    display: block;
+    background: color-mix(in srgb, var(--tooltip-bg) 45%, transparent);
+  }
+
+  .mock-collapse,
+  .mock-jump {
+    display: none;
+  }
+
+  .mock-burger {
+    display: grid;
+  }
+
+  .mock-top,
+  .mock-draft {
+    padding-inline: 16px;
+  }
+
+  .mock-chip {
+    display: none;
+  }
+
+  .mock-content {
+    width: calc(100% - 32px);
+  }
+
+  .mock-control--primary {
+    margin-left: 0;
+  }
+
+  .mock-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mock-card strong {
+    font-size: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mock-side {
+    transition: none;
+  }
+}
