@@ -1,4 +1,5 @@
 import { idListParam, parseIdList } from '../multiSelect.js';
+import { YEAR_COMPARE_MODES } from '../period.js';
 
 // The filters a report is scoped by. The form, the request, the link and the parser all
 // walk this list, so a filter added here cannot reach one of them and quietly miss the
@@ -34,9 +35,12 @@ export function reportFiltersFromParams(params) {
   filters.granularity = filters.granularity || DEFAULT_GRANULARITY;
   const compare = comparePeriod(value('compare_start_date'), value('compare_end_date'));
   const periodPreset = value('period_preset');
+  const compareMode = value('compare_mode');
   return {
     ...filters,
     ...compare,
+    // Only the year modes are written into links; an unknown value reads as absent.
+    ...(YEAR_COMPARE_MODES.includes(compareMode) ? { compare_mode: compareMode } : {}),
     // A ticked box under a preset carries no window, only `compare_previous` (see reportComparisonRequest).
     compare_enabled: compare.compare_enabled || Boolean(periodPreset && value('compare_previous') === 'true'),
     period_preset: periodPreset,
@@ -62,12 +66,14 @@ export function reportCompareParams(filters = {}) {
  *
  * A window typed in wins. A ticked box under an Overview preset with no window asks for the
  * preset's own baseline (`compare_previous`), which the server resolves the way the Overview does.
+ * A year mode with no window asks for nothing: the preset's baseline is not a year ago.
  */
 export function reportComparisonRequest(filters = {}) {
   const window = reportCompareParams(filters);
   if (window) return window;
   const empty = !filters.compare_start_date && !filters.compare_end_date;
-  return filters.compare_enabled && filters.period_preset && empty ? { compare_previous: 'true' } : null;
+  const presetBaseline = filters.period_preset && empty && !YEAR_COMPARE_MODES.includes(filters.compare_mode);
+  return filters.compare_enabled && presetBaseline ? { compare_previous: 'true' } : null;
 }
 
 /**
@@ -111,6 +117,8 @@ export function reportSearchParams(filters = {}) {
   });
   // The link asks for exactly what the request does, so a reload keeps the comparison the page was showing.
   Object.entries(reportComparisonRequest(filters) || {}).forEach(([key, value]) => params.set(key, String(value)));
+  // Page-only: the API gets the explicit window, the mode lets a reload keep following the period.
+  if (YEAR_COMPARE_MODES.includes(filters.compare_mode)) params.set('compare_mode', filters.compare_mode);
   // Not a filter — it names the Overview preset the period came from, and so the
   // baseline the deltas are measured against. Dropping it here would let a reload
   // silently re-measure the report against a different window than the card that

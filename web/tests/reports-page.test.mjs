@@ -128,6 +128,23 @@ test('a report snapshot names the branch its data was asked for with, not what t
   assert.equal(caption.includes('Open'), true);
 });
 
+test('a snapshot of a searched table says what it was searched for', async () => {
+  await openBranchReport();
+  const rows = Array.from({ length: 8 }, (_, index) => ({ name: `row-${index}` }));
+  const table = { id: 't', title: 'T', columns: [{ key: 'name', label: 'Name', format: 'text' }], rows };
+  routes[DATA] = () => ({ data: { report_id: 'r1', title: 'R1', tables: [table] } });
+  change('report-end', '2026-08-29');
+  await settle();
+  const search = page.document.querySelector('[data-report-search]');
+  search.value = 'row-3';
+  search.dispatchEvent(new page.window.Event('input', { bubbles: true }));
+  const scroll = page.document.querySelector('.reports-table-scroll');
+  Object.defineProperty(scroll, 'clientWidth', { value: 300 });
+  page.document.querySelector('[data-report-snapshot]').click();
+  const caption = page.document.querySelector('.table-snapshot-sheet__caption p')?.textContent || '';
+  assert.equal(caption.includes('row-3'), true);
+});
+
 const person = (id, name, positionId, level) => ({
   id, name, category: 'barber', company_id: 1, company_title: 'Open', position_id: positionId, level: { key: level, title: level },
 });

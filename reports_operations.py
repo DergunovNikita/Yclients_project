@@ -635,6 +635,8 @@ async def build_staff_efficiency(req: ReportRequest) -> dict[str, Any]:
             ],
             rows,
             row_key='staff_id',
+            # The last header is long: on one line it pushes its own column past the edge of the table.
+            wrap_headers=True,
         )
     ]
     return base

@@ -631,10 +631,18 @@
           <button type="button" id="report-refresh" data-i18n="dash.refresh">Обновить</button>
           <button type="button" class="secondary" id="report-data-labels" aria-pressed="false" data-i18n="dash.values">Значения</button>
           <div class="report-compare-row">
-            <label class="checkline">
-              <input type="checkbox" id="report-compare-enabled" />
-              <span data-i18n="dash.comparePeriod">Сравнить период</span>
-            </label>
+            <div class="report-compare-base">
+              <label class="checkline">
+                <input type="checkbox" id="report-compare-enabled" />
+                <span data-i18n="dash.comparePeriod">Сравнить период</span>
+              </label>
+              <select id="report-compare-mode" data-i18n-attr="aria-label:dash.compareBase" aria-label="База сравнения">
+                <option value="previous" data-i18n="dash.compareModePrevious">Предыдущий период</option>
+                <option value="year" data-i18n="dash.compareModeYear">Год назад</option>
+                <option value="year_weekday" data-i18n="dash.compareModeYearWeekday">Год назад, те же дни недели</option>
+                <option value="custom" data-i18n="dash.compareModeCustom">Свои даты</option>
+              </select>
+            </div>
             <label>
               <span data-i18n="dash.compareWith">Сравнить с</span>
               <input type="date" id="report-compare-start" />

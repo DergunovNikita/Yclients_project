@@ -136,9 +136,4 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  /* A report's panel head wraps instead of squeezing the title between the select and the buttons. */
-  .reports-panel .reports-panel__head {
-    flex-wrap: wrap;
-  }
 }

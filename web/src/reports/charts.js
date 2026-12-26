@@ -128,8 +128,8 @@ export class ReportChartManager {
   }
 
   redraw() {
-    [...this.sources.values()].forEach(({ canvas, baseSpec, comparisonChart }) => {
-      if (canvas.isConnected) this.render(canvas, baseSpec, comparisonChart);
+    [...this.sources.values()].forEach(({ canvas, baseSpec, comparisonChart, comparisonName }) => {
+      if (canvas.isConnected) this.render(canvas, baseSpec, comparisonChart, comparisonName);
     });
   }
 
@@ -148,18 +148,20 @@ export class ReportChartManager {
     });
   }
 
-  render(canvas, baseSpec, comparisonChart = null) {
+  // `comparisonName` is what the legend puts after a comparison series: the dates of its period. The bare word
+  // «сравнение» left the reader to find out elsewhere which period the pale series stands for.
+  render(canvas, baseSpec, comparisonChart = null, comparisonName = '') {
     if (!canvas || !baseSpec) return;
     const previous = this.instances.get(baseSpec.id);
     if (previous) {
       previous.destroy();
       this.instances.delete(baseSpec.id);
     }
-    this.sources.set(baseSpec.id, { canvas, baseSpec, comparisonChart });
+    this.sources.set(baseSpec.id, { canvas, baseSpec, comparisonChart, comparisonName });
 
     // The type follows the current window alone: a comparison series must not turn bars into a line.
     const type = chartRenderType(baseSpec);
-    const spec = withComparisonDatasets(baseSpec, comparisonChart, t('reports.compareSuffix'));
+    const spec = withComparisonDatasets(baseSpec, comparisonChart, comparisonName || t('reports.compareSuffix'));
     const emptyState = chartEmptyState(spec.labels, spec.datasets);
     setChartEmptyState(canvas, emptyState);
     if (emptyState) return;

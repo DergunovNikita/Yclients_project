@@ -98,12 +98,42 @@ export function formatSignedValue(value, format = 'number') {
 
 const GRANULARITY_KEYS = new Set(['day', 'week', 'month']);
 
-/** Subtitle of an open report: its period, plus the bucket size when the report offers that choice. */
+const BUCKET_START = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A period bucket as a reader names it. The server keys a bucket by its first day whatever its size, so the bare
+ * key reads as one day even when it stands for a week or a month. Anything that is not such a key passes through.
+ */
+export function bucketLabel(key, granularity, monthStyle = 'long') {
+  const text = String(key ?? '');
+  if (!BUCKET_START.test(text)) return text;
+  if (granularity === 'week') return t('reports.weekFrom', { date: formatDate(text) });
+  if (granularity !== 'month') return formatDate(text);
+  const parts = new Intl.DateTimeFormat(intlLocale(), { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    .formatToParts(new Date(`${text}T00:00:00Z`));
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  // Three letters, as the reports that name their months on the server do («сен 2026»).
+  const month = monthStyle === 'short' ? part('month').slice(0, 3) : part('month');
+  return `${month} ${part('year')}`;
+}
+
+/** A period as the page spells it everywhere: the subtitle, the comparison table, a chart legend. */
+export function periodRange(period) {
+  return period ? `${formatDate(period.start)} – ${formatDate(period.end)}` : '';
+}
+
+/**
+ * Subtitle of an open report: its period, the bucket size when the report offers that choice, and the period it is
+ * compared with. Deltas in tables and a table's snapshot have no other line that says what they are measured against.
+ */
 export function periodSubtitle(data, meta) {
   const period = data?.period;
   if (!period) return '';
-  const range = `${formatDate(period.start)} .. ${formatDate(period.end)}`;
-  return reportFilterVisibility(meta?.filters).granularity && GRANULARITY_KEYS.has(period.granularity)
-    ? `${range} · ${t(`dash.${period.granularity}`)}`
-    : range;
+  const parts = [periodRange(period)];
+  if (reportFilterVisibility(meta?.filters).granularity && GRANULARITY_KEYS.has(period.granularity)) {
+    parts.push(t(`dash.${period.granularity}`));
+  }
+  const compared = periodRange(data.comparison?.period);
+  if (compared) parts.push(t('reports.comparedWith', { range: compared }));
+  return parts.join(' · ');
 }
