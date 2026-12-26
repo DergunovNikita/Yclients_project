@@ -719,7 +719,13 @@ async def _fetch_report_payload(
     base = {
         'report_id': definition.id,
         'title': definition.title,
-        'period': {'start': start.isoformat(), 'end': end.isoformat(), 'granularity': granularity},
+        # `today` is the business day the facts were read on: the page marks the bucket that is still running.
+        'period': {
+            'start': start.isoformat(),
+            'end': end.isoformat(),
+            'granularity': granularity,
+            'today': dashboard_filters.factual_branch_date(factual_at).isoformat(),
+        },
         'source_status': 'ready',
         'missing_sources': [],
         'cards': [],

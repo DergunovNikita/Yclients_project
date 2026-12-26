@@ -10,6 +10,7 @@ import {
   periodRange,
 } from '../format.js';
 import { escapeHtml } from '../../html.js';
+import { openBuckets } from '../openBuckets.js';
 import { intlLocale, t } from '../../i18n.js';
 import { sourceLabel } from '../registry.js';
 import { rankingRowsForMetric, tableHasRows, tableShading } from '../ranking.js';
@@ -372,6 +373,31 @@ function renderComparison(data) {
   `;
 }
 
+const OPEN_BUCKET_NOTES = { day: 'reports.openDay', week: 'reports.openWeek', month: 'reports.openMonth' };
+
+/**
+ * A chart as the page draws it. A time chart gets its bucket keys named, the buckets that are not over yet
+ * marked (`open`) and a caption naming the one still running; any other chart passes as it is.
+ */
+function shownChart(chart, period) {
+  if (chart.x_kind !== 'time') return chart;
+  const granularity = period?.granularity;
+  const keys = chart.labels || [];
+  const open = openBuckets(keys, period);
+  const noteKey = open && open.running >= 0 ? OPEN_BUCKET_NOTES[granularity] : null;
+  // The week caption says «с <дата>» itself; the axis label («нед. с …») inside it would say «неделя» twice.
+  const runningLabel = () => (granularity === 'week'
+    ? formatDate(keys[open.running])
+    : bucketLabel(keys[open.running], granularity));
+  const openNote = noteKey ? t(noteKey, { label: runningLabel() }) : '';
+  return {
+    ...chart,
+    labels: keys.map((label) => bucketLabel(label, granularity, 'short')),
+    open,
+    note: [chart.note, openNote].filter(Boolean).join(' '),
+  };
+}
+
 export function renderReportData(container, data, chartManager) {
   chartManager.clear();
   if (!data) {
@@ -384,6 +410,7 @@ export function renderReportData(container, data, chartManager) {
   // The bucket size of the page says how to read the bucket keys of its time tables and time charts.
   const granularity = data.period?.granularity;
   const tables = (data.tables || []).map((table) => (table.x_kind === 'time' ? { ...table, granularity } : table));
+  const charts = (data.charts || []).map((chart) => shownChart(chart, data.period));
   container.innerHTML = `
     ${renderCalculationScope(data.calculation_scope)}
     ${renderNotes(data.notes || [], data.missing_sources || [])}
@@ -391,17 +418,14 @@ export function renderReportData(container, data, chartManager) {
     ${renderUnevenBranches(data.comparison)}
     ${renderCards(data.cards || [])}
     ${renderComparison(data)}
-    ${renderCharts(data.charts || [])}
+    ${renderCharts(charts)}
     ${renderTables(tables, data.comparison)}
   `;
   wireTables(container, tables, data.comparison, data.report_id, typed);
   const comparisonName = periodRange(data.comparison?.period);
-  (data.charts || []).forEach((chart) => {
+  charts.forEach((chart) => {
     const comparisonChart = (data.comparison?.charts || []).find((item) => item.id === chart.id);
     const canvas = container.querySelector(`[data-report-chart="${chart.id}"]`);
-    const shown = chart.x_kind === 'time'
-      ? { ...chart, labels: (chart.labels || []).map((label) => bucketLabel(label, granularity, 'short')) }
-      : chart;
-    chartManager.render(canvas, shown, comparisonChart, comparisonName);
+    chartManager.render(canvas, chart, comparisonChart, comparisonName);
   });
 }

@@ -290,6 +290,16 @@
       text-transform: uppercase;
     }
 
+    /* A field inside a label is not part of its caption: without this it inherits the caption's small bold type
+       and a date reads smaller and heavier than the branch picker beside it. `:where` keeps the weight of a bare
+       `input`, so the 16px touch rule at the end of the file still wins. */
+    :where(label) input,
+    :where(label) select,
+    :where(label) textarea {
+      font-size: 13px;
+      font-weight: 400;
+    }
+
     input,
     select {
       width: 100%;

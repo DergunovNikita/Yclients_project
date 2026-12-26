@@ -70,11 +70,15 @@ const responsiveChartOptionsPlugin = {
     const stash = stashFor(chart);
 
     // chart.options.scales (not chart.config.options.scales) picks up an axis the chart
-    // never configured itself, like the implicit "x" scale above. Rotation/autoSkip only
-    // affect the horizontal-position scale in Chart.js, so applying them to every id is a
-    // safe no-op on ones where it doesn't apply (a horizontal bar's category "y", a "y1").
+    // never configured itself, like the implicit "x" scale above. Rotation only affects the
+    // horizontal-position scale in Chart.js, so applying it to a value axis ("y", "y1") is a
+    // safe no-op; skipping is not, which is why one kind of axis is left out below.
     const resolvedScaleIds = Object.keys(chart.options?.scales || {});
     resolvedScaleIds.forEach((axisId) => {
+      // The names beside sideways bars: each has a row of its own, and skipping would drop the very labels the
+      // bars were turned for (reports/barOrientation.js).
+      const scale = chart.scales?.[axisId];
+      if (scale?.type === 'category' && !scale.isHorizontal()) return;
       rawOptions.scales = rawOptions.scales || {};
       const rawScale = rawOptions.scales[axisId] = rawOptions.scales[axisId] || {};
       rawScale.ticks = rawScale.ticks || {};

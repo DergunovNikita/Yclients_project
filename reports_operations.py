@@ -592,11 +592,11 @@ async def build_staff_efficiency(req: ReportRequest) -> dict[str, Any]:
         ),
     })
     base['cards'] = [
-        card('Сотрудников в отчете', sum(row['staff_id'] is not None for row in rows), NUMBER_FORMAT),
+        card('Сотрудников в отчёте', sum(row['staff_id'] is not None for row in rows), NUMBER_FORMAT),
         card('Завершено записей', total_completed, NUMBER_FORMAT),
         card('Выручка услуг', total_revenue, MONEY_FORMAT),
         card(
-            'Выручка услуг / завершенная запись',
+            'Выручка услуг / завершённая запись',
             total_revenue / total_completed if total_completed else None,
             MONEY_FORMAT,
         ),
@@ -614,7 +614,7 @@ async def build_staff_efficiency(req: ReportRequest) -> dict[str, Any]:
         ),
         chart(
             'staff_completed',
-            'Завершенные записи',
+            'Завершённые записи',
             'bar',
             labels,
             [{'label': 'Записи', 'data': [row['completed'] for row in top], 'format': NUMBER_FORMAT}],
@@ -631,7 +631,7 @@ async def build_staff_efficiency(req: ReportRequest) -> dict[str, Any]:
                 ('appointments', 'Доступные записи', NUMBER_FORMAT),
                 ('clients', 'Клиентов', NUMBER_FORMAT),
                 ('revenue', 'Выручка услуг', MONEY_FORMAT),
-                ('avg_check', 'Выручка услуг / завершенная запись', MONEY_FORMAT),
+                ('avg_check', 'Выручка услуг / завершённая запись', MONEY_FORMAT),
             ],
             rows,
             row_key='staff_id',

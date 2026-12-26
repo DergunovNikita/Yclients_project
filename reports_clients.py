@@ -267,7 +267,7 @@ async def build_top_clients_pareto(req: ReportRequest) -> dict[str, Any]:
     base['charts'] = [
         chart(
             'client_pareto',
-            'Концентрация выручки по клиентским бакетам',
+            'Выручка по группам клиентов',
             'bar',
             [row['bucket'] for row in pareto_rows],
             [{'label': 'Выручка', 'data': [row['revenue'] for row in pareto_rows], 'format': MONEY_FORMAT}],
@@ -283,9 +283,9 @@ async def build_top_clients_pareto(req: ReportRequest) -> dict[str, Any]:
     base['tables'] = [
         table(
             'client_pareto',
-            'Pareto-бакеты клиентов',
+            'Группы клиентов по выручке',
             [
-                ('bucket', 'Бакет', TEXT_FORMAT),
+                ('bucket', 'Группа', TEXT_FORMAT),
                 ('clients', 'Клиентов', NUMBER_FORMAT),
                 ('clients_pct', 'Доля клиентов', PERCENT_FORMAT),
                 ('revenue', 'Выручка', MONEY_FORMAT),
@@ -313,7 +313,7 @@ async def build_top_clients_pareto(req: ReportRequest) -> dict[str, Any]:
         'title': 'Как считается',
         'text': (
             'Клиенты — те, у кого в периоде был завершённый визит или оплата услуги. Выручка — по дате оплаты услуг, '
-            'как в Обзоре. Бакеты делят клиентов по выручке за период. Частотность считает визиты клиента '
+            'как в Обзоре. Группы делят клиентов по выручке за период. Частотность считает визиты клиента '
             'в филиале за всю историю до конца периода, поэтому её доли совпадают с блоком частотности в Обзоре.'
         ),
     })
@@ -787,8 +787,8 @@ async def build_new_vs_returning_cross(req: ReportRequest) -> dict[str, Any]:
     ]
     base['notes'].append({
         'kind': 'formula',
-        'title': 'Обезличенный расчет',
-        'text': 'Отчет показывает только агрегаты по сегментам клиентов без имен, телефонов и клиентских карточек.',
+        'title': 'Обезличенный расчёт',
+        'text': 'Отчёт показывает только итоги по сегментам клиентов без имён, телефонов и клиентских карточек.',
     })
     base['notes'].append({
         'kind': 'formula',

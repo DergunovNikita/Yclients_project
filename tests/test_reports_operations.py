@@ -303,7 +303,7 @@ async def test_staff_efficiency_keeps_same_name_staff_apart_and_labels_unassigne
         None,
         2,
     )
-    assert cards(data)['Сотрудников в отчете'] == 2
+    assert cards(data)['Сотрудников в отчёте'] == 2
     labels = chart(data, 'staff_completed')['labels']
     assert len(set(labels)) == len(labels)
 
@@ -323,7 +323,7 @@ async def test_staff_efficiency_counts_completed_visits_and_people_only(async_se
     assert now_cards['Завершено записей'] == 3
     assert now_cards['Выручка услуг'] == 0
     # The unassigned bucket is a row of the table, not an employee.
-    assert now_cards['Сотрудников в отчете'] == 2
+    assert now_cards['Сотрудников в отчёте'] == 2
     rows = {row['staff_id']: row for row in table(data, 'staff')['rows']}
     assert {key: (row['completed'], row['appointments']) for key, row in rows.items()} == {
         1: (1, 1),
@@ -339,7 +339,7 @@ async def test_staff_efficiency_has_no_revenue_per_visit_without_completed_visit
     data = await report(async_session, 'staff_efficiency', company_id=1)
 
     assert cards(data)['Завершено записей'] == 0
-    assert cards(data)['Выручка услуг / завершенная запись'] is None
+    assert cards(data)['Выручка услуг / завершённая запись'] is None
     (row,) = table(data, 'staff')['rows']
     assert row['completed'] == 0 and row['avg_check'] is None
 

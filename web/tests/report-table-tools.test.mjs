@@ -223,3 +223,34 @@ test('a time table and a time chart name their buckets by the page bucket size, 
   assert.equal(name, other);
   assert.match(name, /2026/);
 });
+
+test('a time chart whose window reaches today is captioned and told which buckets are open; a finished window gets neither', () => {
+  const container = window.document.createElement('div');
+  const drawn = [];
+  const manager = { clear() {}, render: (canvas, spec) => drawn.push(spec) };
+  const keys = ['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27'];
+  const serverNote = 'Подпись сервера.';
+  const report = (today) => ({
+    report_id: 'r',
+    period: { start: keys[0], end: keys.at(-1), granularity: 'day', today },
+    charts: [
+      { id: 'by_day', type: 'line', x_kind: 'time', labels: keys, datasets: [], note: serverNote },
+      { id: 'by_name', type: 'bar', labels: keys, datasets: [] },
+    ],
+  });
+  const captions = () => Array.from(container.querySelectorAll('.reports-chart-grid section'),
+    (panel) => panel.querySelector('.reports-chart-note')?.textContent || '');
+
+  renderReportData(container, report('2026-12-26'), manager);
+  const [running, named] = captions();
+  assert.deepEqual(drawn.map((spec) => spec.open), [{ running: 2, futureFrom: 3 }, undefined]);
+  // The server's own caption stays, the page adds to it; a chart that is not about time gets nothing.
+  assert.equal(running.startsWith(serverNote), true);
+  assert.notEqual(running, serverNote);
+  assert.equal(named, '');
+
+  drawn.length = 0;
+  renderReportData(container, report('2026-12-30'), manager);
+  assert.deepEqual(drawn.map((spec) => spec.open), [null, undefined]);
+  assert.deepEqual(captions(), [serverNote, '']);
+});

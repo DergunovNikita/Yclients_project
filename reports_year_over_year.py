@@ -1035,7 +1035,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         'kind': 'formula',
         'title': 'Единая формула с Обзором и План/факт',
         'text': (
-            'Выручка, завершенные визиты и средний чек рассчитаны по тем же '
+            'Выручка, завершённые визиты и средний чек рассчитаны по тем же '
             'оплаченным компонентам и бизнес-фильтрам. Первый и последний годы '
             'показываются за их фактический период. ОПЗ считается по формуле Обзора: '
             'одно событие на визит, после которого клиент записался, поэтому месяцы '
@@ -1056,7 +1056,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         base['notes'].append({
             'kind': 'warning',
             'title': 'Есть технически неполные компоненты',
-            'text': 'Годы сохранены в отчете; доступные факты показаны вместе со статусом покрытия.',
+            'text': 'Годы сохранены в отчёте; доступные факты показаны вместе со статусом покрытия.',
         })
     base['period'] = {
         'start': activity_start.isoformat(),
@@ -1098,7 +1098,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
     base['tables'] = [
         table(
             'years',
-            'Годовые агрегаты',
+            'Итоги по годам',
             without_empty_columns([
                 ('year', 'Год', NUMBER_FORMAT),
                 ('period_start', 'С', DATE_FORMAT),
@@ -1106,34 +1106,36 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
                 ('period_status', 'Период', TEXT_FORMAT),
                 ('coverage', 'Покрытие', TEXT_FORMAT),
                 ('revenue', 'Выручка', MONEY_FORMAT),
-                ('revenue_change_pct', 'Выручка YoY', PERCENT_FORMAT),
+                ('revenue_change_pct', 'Выручка к прошлому году', PERCENT_FORMAT),
                 ('appointments', 'Визиты', NUMBER_FORMAT),
-                ('appointments_change_pct', 'Визиты YoY', PERCENT_FORMAT),
+                ('appointments_change_pct', 'Визиты к прошлому году', PERCENT_FORMAT),
                 ('avg_check', 'Средний чек', MONEY_FORMAT),
-                ('avg_check_change_pct', 'Средний чек YoY', PERCENT_FORMAT),
+                ('avg_check_change_pct', 'Средний чек к прошлому году', PERCENT_FORMAT),
                 ('unique_clients', 'Клиенты', NUMBER_FORMAT),
-                ('unique_clients_change_pct', 'Клиенты YoY', PERCENT_FORMAT),
+                ('unique_clients_change_pct', 'Клиенты к прошлому году', PERCENT_FORMAT),
                 ('service_revenue', 'Услуги', MONEY_FORMAT),
                 ('goods_revenue', 'Товары', MONEY_FORMAT),
                 ('topup_revenue', 'Пополнения', MONEY_FORMAT),
                 ('extra_service_count', 'Доп. услуги', NUMBER_FORMAT),
                 ('opz_qty', 'ОПЗ', NUMBER_FORMAT),
-                ('opz_qty_change_pct', 'ОПЗ YoY', PERCENT_FORMAT),
+                ('opz_qty_change_pct', 'ОПЗ к прошлому году', PERCENT_FORMAT),
                 ('opz_pct', 'ОПЗ %', PERCENT_FORMAT),
-                ('opz_pct_change_pct', 'ОПЗ % YoY', PERCENT_FORMAT),
+                ('opz_pct_change_pct', 'ОПЗ % к прошлому году', PERCENT_FORMAT),
                 ('opz_first_visit_qty', 'ОПЗ после первого визита', NUMBER_FORMAT),
                 ('opz_first_visit_pct', 'ОПЗ % после первого визита', PERCENT_FORMAT),
-                ('opz_first_visit_pct_change_pct', 'ОПЗ % после первого визита YoY', PERCENT_FORMAT),
+                ('opz_first_visit_pct_change_pct', 'ОПЗ % после первого визита к прошлому году', PERCENT_FORMAT),
                 ('opz_repeat_visit_qty', 'ОПЗ после повторного визита', NUMBER_FORMAT),
                 ('opz_repeat_visit_pct', 'ОПЗ % после повторного визита', PERCENT_FORMAT),
-                ('opz_repeat_visit_pct_change_pct', 'ОПЗ % после повторного визита YoY', PERCENT_FORMAT),
+                ('opz_repeat_visit_pct_change_pct', 'ОПЗ % после повторного визита к прошлому году', PERCENT_FORMAT),
             ], year_rows, {'topup_revenue'}),
             year_rows,
             row_key='year',
+            # «… к прошлому году» makes a header longer than its numbers; unwrapped it would stretch the table.
+            wrap_headers=True,
         ),
         table(
             'months',
-            'Помесячные агрегаты',
+            'Итоги по месяцам',
             without_empty_columns([
                 ('year', 'Год', NUMBER_FORMAT),
                 ('month_label', 'Месяц', TEXT_FORMAT),
