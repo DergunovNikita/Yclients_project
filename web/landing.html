@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)" />
+  <meta name="description" content="Аналитика сети барбершопов и салонов на данных YClients: выручка, план и факт, работа мастеров и администраторов." />
+  <script src="/theme-init.js"></script>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/src/theme.css" />
+  <link rel="stylesheet" href="/src/themeSwitcher.css" />
+  <title>Аналитика сети на YClients — Salon Analytics</title>
+  <link rel="icon" href="/favicon.ico" sizes="32x32" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+</head>
+<!-- DRAFT (26.12.2026): texts, product name and the form are not approved by the owner; Russian only, no data-i18n yet. -->
+<body class="landing-page">
+  <p class="landing-draft">Черновик страницы: тексты, название и форма ещё не утверждены.</p>
+
+  <header class="landing-header">
+    <div class="landing-shell landing-header__row">
+      <a class="landing-logo" href="#top">
+        <span class="landing-logo__mark" data-i18n="brand.mark">S</span>
+        <span data-i18n="brand.name">Salon Analytics</span>
+      </a>
+      <nav class="landing-nav" aria-label="Разделы страницы">
+        <a href="#features">Возможности</a>
+        <a href="#roles">Для кого</a>
+        <a href="#connect">Как подключиться</a>
+      </nav>
+      <div class="landing-header__actions">
+        <div class="auth-lang" id="lang-switcher"></div>
+        <div class="theme-switcher" id="theme-switcher"></div>
+        <a class="btn btn--ghost landing-btn landing-btn--demo" href="/login.html">Смотреть демо</a>
+        <a class="btn btn--primary landing-btn" href="/login.html">Войти</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="landing-hero">
+      <div class="landing-shell landing-hero__grid">
+        <div class="landing-hero__text">
+          <span class="landing-eyebrow">Для сетей барбершопов и салонов на YClients</span>
+          <h1>Вся сеть на одном экране: выручка, план и работа каждого сотрудника</h1>
+          <p class="landing-lead">Портал каждый час забирает данные из YClients и показывает, где сеть идёт по плану, а где теряет деньги — по филиалам, мастерам и администраторам.</p>
+
+          <form class="landing-form-card" id="landing-form" novalidate>
+            <h2>Подключить сеть</h2>
+            <div class="auth-form">
+              <div class="field">
+                <label for="lead-name">Имя</label>
+                <input type="text" id="lead-name" autocomplete="name" placeholder="Иван Иванов" required />
+              </div>
+              <div class="field">
+                <label for="lead-contact">Телефон или почта</label>
+                <input type="text" id="lead-contact" autocomplete="email" placeholder="+7 900 000-00-00" required />
+              </div>
+              <div class="landing-form-row">
+                <div class="field">
+                  <label for="lead-network">Название сети</label>
+                  <input type="text" id="lead-network" autocomplete="organization" placeholder="Как называется сеть" />
+                </div>
+                <div class="field">
+                  <label for="lead-branches">Филиалов</label>
+                  <select id="lead-branches">
+                    <option value="1">1</option>
+                    <option value="2-5" selected>2–5</option>
+                    <option value="6-10">6–10</option>
+                    <option value="11+">больше 10</option>
+                  </select>
+                </div>
+              </div>
+              <label class="landing-consent">
+                <input type="checkbox" id="lead-consent" required />
+                <span>Согласен на обработку персональных данных по <a href="#policy">политике конфиденциальности</a></span>
+              </label>
+              <button type="submit" class="btn btn--primary">Оставить заявку</button>
+              <p class="landing-form-note" id="landing-form-note" hidden>Это черновик: заявка пока никуда не отправляется.</p>
+            </div>
+            <p class="landing-form-alt">Сначала посмотреть? <a href="/login.html">Откройте демо без регистрации</a></p>
+          </form>
+        </div>
+
+        <div class="landing-preview" aria-hidden="true">
+          <div class="landing-preview__bar">
+            <span></span><span></span><span></span>
+            <b>Обзор · Все филиалы · Декабрь</b>
+          </div>
+          <div class="landing-preview__cards">
+            <div class="landing-kpi"><span>Выручка</span><strong>4 812 300 ₽</strong><em class="is-up">+6,2%</em></div>
+            <div class="landing-kpi"><span>Клиенты</span><strong>2 946</strong><em class="is-up">+3,1%</em></div>
+            <div class="landing-kpi"><span>Средний чек</span><strong>1 634 ₽</strong><em class="is-up">+3,0%</em></div>
+            <div class="landing-kpi"><span>Перезапись</span><strong>41,8%</strong><em class="is-down">−1,4 п.п.</em></div>
+          </div>
+          <div class="landing-preview__chart">
+            <div class="landing-bars">
+              <div class="landing-bars__pair"><i class="h-30"></i><i class="h-38 is-compare"></i><small>Пн</small></div>
+              <div class="landing-bars__pair"><i class="h-45"></i><i class="h-34 is-compare"></i><small>Вт</small></div>
+              <div class="landing-bars__pair"><i class="h-48"></i><i class="h-30 is-compare"></i><small>Ср</small></div>
+              <div class="landing-bars__pair"><i class="h-66"></i><i class="h-52 is-compare"></i><small>Чт</small></div>
+              <div class="landing-bars__pair"><i class="h-62"></i><i class="h-70 is-compare"></i><small>Пт</small></div>
+              <div class="landing-bars__pair"><i class="h-86"></i><i class="h-95 is-compare"></i><small>Сб</small></div>
+              <div class="landing-bars__pair"><i class="h-78"></i><i class="h-90 is-compare"></i><small>Вс</small></div>
+            </div>
+            <p class="landing-legend"><i></i>Визиты <i class="is-compare"></i>Год назад</p>
+          </div>
+          <div class="landing-preview__plan">
+            <p>План месяца</p>
+            <div class="landing-plan-row"><span>Центр</span><div class="landing-meter"><i class="w-104"></i></div><b>104%</b></div>
+            <div class="landing-plan-row"><span>Север</span><div class="landing-meter"><i class="w-92"></i></div><b>92%</b></div>
+            <div class="landing-plan-row"><span>Юг</span><div class="landing-meter"><i class="w-78"></i></div><b>78%</b></div>
+          </div>
+          <p class="landing-preview__note">Демо-данные</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="landing-strip">
+      <div class="landing-shell landing-strip__grid">
+        <div class="landing-tile">
+          <h3>План и факт в одной таблице</h3>
+          <p>Филиалы, мастера и администраторы рядом: план, факт, остаток и процент выполнения.</p>
+        </div>
+        <div class="landing-tile">
+          <h3>18 отчётов без лишнего</h3>
+          <p>Выручка, клиенты, услуги, команда, загрузка по дням и часам. Каждый отчёт отвечает на один вопрос.</p>
+        </div>
+        <div class="landing-tile">
+          <h3>Демо без регистрации</h3>
+          <p>Откройте демо-сеть и посмотрите портал целиком до подключения своей.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="landing-section" id="features">
+      <div class="landing-shell">
+        <h2>Что внутри</h2>
+        <p class="landing-section__lead">Портал только читает данные YClients и ничего в нём не меняет.</p>
+        <div class="landing-grid">
+          <article class="landing-card">
+            <h3>Обзор сети</h3>
+            <p>Выручка, клиенты, средний чек и перезаписи за выбранный период. Рядом — прошлый период или прошлый год.</p>
+          </article>
+          <article class="landing-card">
+            <h3>План и факт</h3>
+            <p>Один план на филиал, мастеров и администраторов. Видно, сколько осталось до цели и кто отстаёт.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Отчёты</h3>
+            <p>Финансы, клиенты, услуги, команда, загрузка. Таблицы сортируются, любую можно отправить картинкой или PDF.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Администраторы</h3>
+            <p>Кто записывает клиентов на следующий визит, кто продаёт дополнительные услуги, у кого какие смены.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Свои группы услуг</h3>
+            <p>Вы сами решаете, какие услуги считать дополнительными и как объединять их в группы для планов.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Роли и доступы</h3>
+            <p>Каждый видит только своё: управляющий — свои филиалы, мастер — свои цифры. Деньги можно скрыть по ролям.</p>
+          </article>
+          <article class="landing-card">
+            <h3>С телефона</h3>
+            <p>Работает в браузере телефона, без установки приложения. Есть светлая и тёмная тема.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Чего нет в YClients</h3>
+            <p>Планы, отзывы и другие цифры, которые ведутся вручную, вносятся прямо в портале и попадают в отчёты.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="landing-section landing-section--alt" id="roles">
+      <div class="landing-shell">
+        <h2>Кому что видно</h2>
+        <div class="landing-grid landing-grid--roles">
+          <article class="landing-card">
+            <h3>Владелец сети</h3>
+            <p>Вся сеть и каждый филиал: выручка, выполнение плана, сравнение филиалов и периодов.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Управляющий</h3>
+            <p>Свои филиалы и команда: кто идёт по плану, у кого падает чек или перезапись.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Администратор</h3>
+            <p>Свои смены: записи на следующий визит, дополнительные услуги, отзывы.</p>
+          </article>
+          <article class="landing-card">
+            <h3>Мастер</h3>
+            <p>Свой план и свои показатели за месяц — без цифр коллег.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="landing-section" id="connect">
+      <div class="landing-shell">
+        <h2>Как подключиться</h2>
+        <ol class="landing-steps">
+          <li>
+            <h3>Оставляете заявку</h3>
+            <p>Или сначала открываете демо и смотрите портал на демо-сети.</p>
+          </li>
+          <li>
+            <h3>Подключаем ваш YClients</h3>
+            <p>Нужен доступ к филиалам сети. История за прошлые периоды загрузится сама.</p>
+          </li>
+          <li>
+            <h3>Приглашаете команду</h3>
+            <p>Управляющие, администраторы и мастера получают письмо со ссылкой и видят только своё.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="landing-final">
+      <div class="landing-shell landing-final__box">
+        <h2>Посмотрите портал на демо-сети</h2>
+        <p>Без регистрации и без подключения YClients.</p>
+        <div class="landing-final__actions">
+          <a class="btn btn--primary landing-btn" href="/login.html">Смотреть демо</a>
+          <a class="btn btn--ghost landing-btn" href="#landing-form">Подключить сеть</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="landing-footer" id="policy">
+    <div class="landing-shell landing-footer__row">
+      <span>© 2026 Salon Analytics</span>
+      <span>Политика конфиденциальности и контакты появятся здесь</span>
+    </div>
+  </footer>
+
+  <script type="module" src="/src/landing.js"></script>
+</body>
+</html>

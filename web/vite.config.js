@@ -29,6 +29,7 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         input: {
           main: resolve(rootDir, 'index.html'),
+          landing: resolve(rootDir, 'landing.html'),
           login: resolve(rootDir, 'login.html'),
           register: resolve(rootDir, 'register.html'),
           forgot: resolve(rootDir, 'forgot-password.html'),

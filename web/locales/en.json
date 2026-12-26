@@ -3,6 +3,9 @@
     "name": "Salon Analytics",
     "mark": "S"
   },
+  "landing": {
+    "title": "Salon network analytics on YClients"
+  },
   "language": {
     "label": "Language",
     "ru": "Русский",
