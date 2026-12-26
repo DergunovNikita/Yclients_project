@@ -86,11 +86,13 @@ const dataLabelsPlugin = {
     const { ctx } = chart;
     ctx.save();
     ctx.font = '600 11px Inter, ui-sans-serif, system-ui, sans-serif';
-    ctx.fillStyle = chartColor('chart-label');
     // A sideways bar ends on the right, so its value goes after the end, not above it. In a sideways stack the
     // next segment starts there, and the value would read as that segment's: it goes inside its own.
     const sideways = chart.options.indexAxis === 'y';
     const insideSegment = sideways && chart.options.scales?.x?.stacked === true;
+    // The label colour is picked against the page; on a series fill it all but disappears. The surface colour is
+    // the one each theme's series colours are picked to stand out from.
+    ctx.fillStyle = chartColor(insideSegment ? 'surface' : 'chart-label');
     ctx.textAlign = sideways && !insideSegment ? 'left' : 'center';
 
     chart.data.datasets.forEach((dataset, datasetIndex) => {
