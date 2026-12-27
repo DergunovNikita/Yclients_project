@@ -8,8 +8,6 @@
  *                <html data-side-nav> says which, set by theme-init.js before the first paint;
  *   below it     a drawer behind the `#side-nav-open` button, so the page keeps the whole window. The upper bound is
  *                1365.98px, not 1365: a zoomed window can be a fraction of a pixel wide of it.
- * The typeface is the system one on every page: Team and Settings load Inter (auth.css), the dashboard does not, and
- * a menu that inherited the page's face would change between them.
  * The menu is `position: fixed` and the page still scrolls with the window: a scrolling wrapper would break the sticky
  * table heads and report filters (docs/web-ui.md).
  */
@@ -30,7 +28,6 @@
   border-right: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 14px;
   line-height: 1.4;
 }

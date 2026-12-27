@@ -1,6 +1,6 @@
 {
-  "name": "Salon Analytics",
-  "short_name": "Salon Analytics",
+  "name": "SOAP Platform",
+  "short_name": "SOAP",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

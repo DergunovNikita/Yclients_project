@@ -147,7 +147,6 @@ Chart.register(
 );
 Chart.register(dataLabelsPlugin);
 Chart.defaults.animation = false;
-Chart.defaults.font.family = 'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
 function compareStyle(colorIndex) {
   const color = seriesColor(colorIndex);
