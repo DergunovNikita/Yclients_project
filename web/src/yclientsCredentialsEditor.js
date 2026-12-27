@@ -1,6 +1,7 @@
 // The YClients keys of the Team page: the list, the form that creates or edits a key, the connection check and the
 // deletion. admin.js owns the page; this module owns the editor and reaches the page only through `host`. The owner's
-// «Sources» tab in the settings is a second surface on purpose and shares no code with this one.
+// «Sources» tab in the settings is a second surface on purpose; the two share only how a key's application token is
+// described (`sourceSecrets.js`).
 import { fieldsSnapshot } from './adminPage.js';
 import { renderAlert } from './errorDetails.js';
 import { withBusyButton } from './formHelpers.js';
@@ -175,6 +176,9 @@ export function createYclientsCredentialsEditor({ els, host }) {
   async function save(event) {
     event.preventDefault();
     hideError();
+    // YClients shows a token once: dropping the stored copy is asked about, like deleting the key itself.
+    const dropToken = Boolean(editingId) && dropAppToken.checked && !appToken.value.trim();
+    if (dropToken && !confirm(t('admin.dropAppTokenConfirm'))) return;
     try {
       await withBusyButton(saveBtn, async () => {
         const company_ids = Array.from(branchSelect.selectedOptions).map((option) => Number(option.value));
@@ -193,7 +197,7 @@ export function createYclientsCredentialsEditor({ els, host }) {
         // A secret left empty is left out: sent as an empty string it would wipe the stored one — which is exactly
         // what the «remove the application token» box asks for, and nothing else may.
         Object.assign(payload, draftSecrets());
-        if (editingId && !payload.app_token && dropAppToken.checked) {
+        if (dropToken) {
           payload.app_token = '';
         }
         if (!editingId && !hasCompleteScheme(payload)) {

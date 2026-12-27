@@ -5,8 +5,9 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from conftest import issue_access_token
+from data_sources import APP_TOKEN_BRANCHES_DETAIL
 from models import YClientsCredential
-from yclients_credentials import decrypt_secret
+from yclients_credentials import decrypt_secret, new_credential
 
 APP_TOKEN = 'application-jwt-secret'
 LOGIN = {'partner_token': 'partner', 'login': 'login', 'password': 'password'}
@@ -24,6 +25,10 @@ class _FakeYClients:
 
     def authenticate(self):
         return self.secrets[3] == APP_TOKEN or self.secrets[:3] == ('partner', 'login', 'password')
+
+    def get_groups(self):
+        # What YClients answers an application token whatever it is connected to (measured 2026-12-28).
+        return []
 
 
 @pytest_asyncio.fixture
@@ -96,3 +101,75 @@ async def test_removing_the_token_returns_a_credential_with_a_login_to_the_old_s
     assert [item['has_app_token'] for item in removed.json()['data']] == [False]
     # Created on the token; after the removal the same credential is checked on its login, with no token at all.
     assert _FakeYClients.built == [('partner', 'login', 'password', APP_TOKEN), ('partner', 'login', 'password', None)]
+
+
+async def _stored_schemes(client, owner) -> list[bool]:
+    return [item['has_app_token'] for item in (await client.get(CREDENTIALS_URL, headers=owner)).json()['data']]
+
+
+@pytest.mark.asyncio
+async def test_a_working_credential_moves_to_a_token_only_after_yclients_accepts_it(owner, client):
+    """The cut-over itself. From the save on every run goes by the token and the stored login is not tried, so a
+    mistyped token must be refused at the save, not found by the next sync."""
+    created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'company_ids': [1]})
+    credential_url = f"{CREDENTIALS_URL}/{created.json()['data']['id']}"
+
+    refused = await client.patch(credential_url, headers=owner, json={'app_token': 'mistyped'})
+
+    assert refused.status_code == 400
+    assert await _stored_schemes(client, owner) == [False]
+
+    moved = await client.patch(credential_url, headers=owner, json={'app_token': APP_TOKEN})
+    checked = await client.post(f'{credential_url}/test', headers=owner)
+
+    assert (moved.status_code, checked.status_code) == (200, 200)
+    assert await _stored_schemes(client, owner) == [True]
+    assert _FakeYClients.built == [
+        ('partner', 'login', 'password', None),  # created on its login
+        ('', '', '', 'mistyped'),
+        ('', '', '', APP_TOKEN),  # asked before the save
+        ('', '', '', APP_TOKEN),  # the saved credential is checked by its token, the login is not sent
+    ]
+
+
+@pytest.mark.asyncio
+async def test_spaces_instead_of_a_token_do_not_remove_the_stored_one(owner, client):
+    """Only an empty string asks to go back to the login; a slip of the keyboard must not drop a token that
+    YClients shows once."""
+    created = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN, **LOGIN, 'company_ids': [1]}
+    )
+
+    refused = await client.patch(
+        f"{CREDENTIALS_URL}/{created.json()['data']['id']}", headers=owner, json={'app_token': '   '}
+    )
+
+    assert refused.status_code == 422
+    assert await _stored_schemes(client, owner) == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_token_credential_with_no_branches_named_is_refused_not_saved_empty(owner, client, auth_db):
+    """YClients lists no networks to an application token: saved on that answer the credential would have no
+    branches, sync nothing and still look connected."""
+    created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN})
+
+    assert created.status_code == 400
+    assert created.json()['detail'] == APP_TOKEN_BRANCHES_DETAIL
+    assert (await auth_db.execute(select(YClientsCredential))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_a_credential_left_without_secrets_can_still_be_renamed_and_switched_off(owner, client, auth_db):
+    """The «no secrets left» refusal guards a change of secrets; applied to every edit it would leave such a row
+    (a token-only credential after a rolled-back release) impossible to switch off."""
+    stranded = new_credential(1, 'Stranded', '', '', '')
+    auth_db.add(stranded)
+    await auth_db.commit()
+
+    edited = await client.patch(
+        f'{CREDENTIALS_URL}/{stranded.id}', headers=owner, json={'title': 'Switched off', 'is_active': False}
+    )
+
+    assert edited.status_code == 200
+    assert [(item['title'], item['is_active']) for item in edited.json()['data']] == [('Switched off', False)]

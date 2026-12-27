@@ -133,7 +133,7 @@
     "loadingState": "Loading state…",
     "step1Eyebrow": "Step 1 of 2",
     "step1Title": "YClients access tokens",
-    "step1Subhead": "Issue an application token in the YClients developer cabinet (“My applications” → “API tokens”) and connect the application to your branches. We encrypt the token and use it for synchronisation only.",
+    "step1Subhead": "Create a partner key and login/password in the YClients admin panel. We encrypt them and use them only for syncing.",
     "integrationTitle": "Integration name",
     "partnerToken": "Partner token",
     "login": "Login",
@@ -150,10 +150,7 @@
     "doneCta": "Open workspace",
     "noBranches": "YClients returned no branches.",
     "branchFallback": "Branch",
-    "selectOne": "Select at least one branch",
-    "appToken": "Application token",
-    "legacyHint": "Partner token, login and password are the previous scheme; YClients switches it off on 25.01.2027. Fill them in only if you have no application token yet.",
-    "secretsRequired": "Enter an application token — or a partner token, login and password"
+    "selectOne": "Select at least one branch"
   },
   "settings": {
     "brandSuffix": "Settings",
@@ -804,7 +801,9 @@
     "dismissedInYclientsHint": "Every linked YClients employee is dismissed, so sign-in is closed. Access returns after a rehire in YClients or once the row is unlinked.",
     "invitesUnavailable": "Invite e-mails are not sent from this server: hand the login and password to the person directly.",
     "invitesUnavailableShort": "Mail is not set up",
-    "dropAppToken": "Remove the application token (go back to the login and password)"
+    "dropAppToken": "Remove the application token (go back to the login and password)",
+    "credAppToken": "Application token",
+    "dropAppTokenConfirm": "Remove the stored application token? The key goes back to the login and password, and YClients shows a token only once — to bring it back you will have to issue a new one."
   },
   "authErrors": {
     "invalidCredentials": "Invalid email or password.",

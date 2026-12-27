@@ -1,10 +1,17 @@
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 
 from clock import utcnow
-from data_sources import SOURCE_YCLIENTS, YClientsDataSourceAdapter, normalize_source_type
+from data_sources import (
+    APP_TOKEN_BRANCHES_DETAIL,
+    SOURCE_YCLIENTS,
+    SourceSecrets,
+    YClientsDataSourceAdapter,
+    normalize_source_type,
+)
 from models import Company, Group, KpiGroup, KpiGroupService, PortalAccount, PortalBranch, PortalUser
 
 
@@ -59,6 +66,30 @@ def test_yclients_adapter_handles_empty_groups():
     )
 
     assert adapter.list_branches() == []
+
+
+def test_an_application_token_that_lists_no_networks_is_not_an_empty_network():
+    """YClients answers a token with an empty list whatever it is connected to: read as «no branches», it would
+    save a credential that syncs nothing and looks connected."""
+    class TokenAPI(FakeYClientsAPI):
+        def __init__(self, *args, app_token=None, **kwargs):
+            super().__init__(*args, **kwargs)
+
+    adapter = YClientsDataSourceAdapter('', '', '', app_token='app-jwt', api_factory=TokenAPI)
+
+    with pytest.raises(HTTPException) as caught:
+        adapter.list_branches()
+
+    assert (caught.value.status_code, caught.value.detail) == (400, APP_TOKEN_BRANCHES_DETAIL)
+
+
+@pytest.mark.parametrize('half', [{'login': 'user'}, {'partner_token': 'partner', 'password': 'secret'}])
+def test_half_a_login_is_refused_even_next_to_a_token(half):
+    """Stored, it would look like a way back to the old scheme that does not work."""
+    with pytest.raises(ValidationError):
+        SourceSecrets(app_token='app-jwt', **half)
+
+    assert SourceSecrets(app_token='app-jwt').secrets()['app_token'] == 'app-jwt'
 
 
 def test_a_failed_group_request_is_not_an_empty_network():

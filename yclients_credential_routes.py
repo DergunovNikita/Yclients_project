@@ -10,7 +10,7 @@ import asyncio
 from typing import NoReturn
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,7 @@ from auth_scope import (
 )
 from auth_service import load_portal_account_branch_ids
 from data_sources import (
+    APP_TOKEN_BRANCHES_DETAIL,
     DATA_SOURCE_FAILED_DETAIL,
     SOURCE_YCLIENTS,
     SourceSecrets,
@@ -82,6 +83,13 @@ class YClientsCredentialUpdateRequest(BaseModel):
     app_token: str | None = Field(default=None, max_length=4096)
     is_active: bool | None = None
     company_ids: list[Int32Id] | None = Field(default=None, max_length=MAX_BODY_ITEMS)
+
+    @field_validator('app_token')
+    @classmethod
+    def _only_an_empty_string_removes(cls, value: str | None) -> str | None:
+        if value and not value.strip():
+            raise ValueError('app_token is blank')
+        return value
 
 
 async def _load_credential(
@@ -277,15 +285,18 @@ async def admin_create_yclients_credentials(
         try:
             company_ids = await _sync_credential_companies_from_yclients(db, portal_account_id, adapter)
         except Exception as exc:
-            # A 409 here says which locations another tenant already holds; masking it as an
-            # authentication failure would send the caller to fix the wrong thing.
-            claimed = isinstance(exc, HTTPException) and exc.status_code == 409
+            # A 409 here says which locations another tenant already holds, and an application token that lists
+            # no branches is not a wrong token; masking either as an authentication failure would send the caller
+            # to fix the wrong thing.
+            own_detail = isinstance(exc, HTTPException) and (
+                exc.status_code == 409 or exc.detail == APP_TOKEN_BRANCHES_DETAIL
+            )
             await _raise_credential_failure(
                 db,
                 actor,
                 'yclients_credentials.create_failed',
                 exc,
-                detail=exc.detail if claimed else CREDENTIAL_TEST_FAILED_DETAIL,
+                detail=exc.detail if own_detail else CREDENTIAL_TEST_FAILED_DETAIL,
                 portal_account_id=portal_account_id,
             )
     await _validate_credential_companies(db, portal_account_id, company_ids)
@@ -343,6 +354,21 @@ async def admin_update_yclients_credentials(
     if body.source_type is not None:
         normalize_source_type(body.source_type)
     credential = await _load_credential(db, credential_id, actor, x_portal_account_id)
+    new_app_token = (body.app_token or '').strip()
+    if new_app_token:
+        # From the next run on the token replaces the login: a mistyped one would stop the tenant's sync, and the
+        # stored login would not be tried. YClients is asked before anything is saved.
+        try:
+            await asyncio.to_thread(_authenticated_adapter, body.source_type, {'app_token': new_app_token})
+        except Exception as exc:
+            await _raise_credential_failure(
+                db,
+                actor,
+                'yclients_credentials.update_failed',
+                exc,
+                portal_account_id=credential.portal_account_id,
+                target_id=credential.id,
+            )
     if body.portal_account_id is not None and body.portal_account_id != credential.portal_account_id:
         if actor.role != PLATFORM_ADMIN_ROLE:
             raise HTTPException(status_code=403, detail='Cannot move credentials between tenants')
@@ -352,7 +378,7 @@ async def admin_update_yclients_credentials(
         await _validate_credential_companies(db, body.portal_account_id, body.company_ids)
         credential.portal_account_id = body.portal_account_id
     try:
-        update_credential_secrets(
+        secrets_changed = update_credential_secrets(
             credential,
             title=body.title,
             partner_token=body.partner_token,
@@ -372,7 +398,8 @@ async def admin_update_yclients_credentials(
             target_id=credential.id,
         )
 
-    if not credential.app_token_encrypted and not has_login_secrets(credential):
+    # Only a change of secrets can strand the credential; a rename of one that is already stranded must still pass.
+    if secrets_changed and not credential.app_token_encrypted and not has_login_secrets(credential):
         raise HTTPException(status_code=400, detail=CREDENTIAL_WITHOUT_SECRETS_DETAIL)
 
     if body.company_ids is not None:
@@ -391,12 +418,7 @@ async def admin_update_yclients_credentials(
         metadata={
             'company_ids': body.company_ids,
             'is_active': credential.is_active,
-            'secrets_rotated': any([
-                body.partner_token is not None,
-                body.login is not None,
-                body.password is not None,
-                body.app_token is not None,
-            ]),
+            'secrets_rotated': secrets_changed,
         },
     )
     await db.commit()

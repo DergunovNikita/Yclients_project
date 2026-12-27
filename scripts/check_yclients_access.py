@@ -32,8 +32,9 @@ import requests
 from clock import utcnow
 from yclients_api import YClientsAPI, partner_headers
 
-ROOT_URL = 'https://partner-api.yclients.ru'
-BASE_URL = f'{ROOT_URL}/api/v1'
+# The host the sync itself uses in the JWT scheme; the marketplace methods live at its root, not under /api/v1.
+BASE_URL = YClientsAPI.APP_BASE_URL
+ROOT_URL = BASE_URL.removesuffix('/api/v1')
 TOKEN_ENV = 'YCLIENTS_APP_TOKEN'
 PARTNER_TOKEN_ENV = 'YCLIENTS_PARTNER_TOKEN'
 # Well under the documented limit of 5 requests a second per address.
@@ -121,7 +122,7 @@ def describe_token(token: str) -> str:
     try:
         claims = jwt.decode(token, options={'verify_signature': False})
     except jwt.PyJWTError:
-        return 'не похож на JWT — проверьте, что в файле новый токен приложения'
+        return 'не похож на JWT — проверьте, что в файле новый токен'
     expires = claims.get('exp')
     if isinstance(expires, int | float) and not isinstance(expires, bool):
         expiry = f'действует до {datetime.fromtimestamp(expires, UTC).date().isoformat()}'
@@ -289,19 +290,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    token = read_token(args.token_file)
+    # Both tokens are read before the first request: a missing file must not stop the run halfway.
+    token = None if args.connection_only else read_token(args.token_file)
+    partner_token = read_token(args.partner_token_file, PARTNER_TOKEN_ENV) if args.ask_connection else None
     day = args.day or utcnow().date() - timedelta(days=1)
     print(f'Адрес: {ROOT_URL}')
-    print(f'Токен приложения: {describe_token(token)}')
     outcomes: list[Outcome] = []
     with requests.Session() as session:
-        if args.ask_connection:
-            partner_token = read_token(args.partner_token_file, PARTNER_TOKEN_ENV)
+        if partner_token:
             print(f'Токен партнёра: {describe_token(partner_token)}')
             print('\nПодключение приложения к филиалам')
             outcomes += run_connection_checks(session, partner_token, args.application_id, args.company_ids)
-        if not args.connection_only:
-            print(f'\nДень для записей, оплат, товаров, отзывов, графиков и аналитики: {day.isoformat()}')
+        if token:
+            print(f'\nТокен приложения: {describe_token(token)}')
+            print(f'День для записей, оплат, товаров, отзывов, графиков и аналитики: {day.isoformat()}')
             outcomes += run_checks(session, token, args.company_ids, day)
     failed = sum(1 for outcome in outcomes if not outcome.ok)
     print(f'\nИтог: прошло {len(outcomes) - failed} из {len(outcomes)}')

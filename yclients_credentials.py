@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 import jwt
 from cryptography.fernet import Fernet
@@ -19,7 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from clock import utcnow
-from config import IS_PRODUCTION, PORTAL_CREDENTIALS_ENCRYPTION_KEY, PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD
+from config import (
+    DEFAULT_BRANCH_TIMEZONE,
+    IS_PRODUCTION,
+    PORTAL_CREDENTIALS_ENCRYPTION_KEY,
+    PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD,
+)
 from models import Company, YClientsCredential, YClientsCredentialCompany
 
 logger = logging.getLogger('yclients.credentials')
@@ -85,8 +91,10 @@ def app_token_expiry_notice(credential: YClientsCredentialValue) -> str | None:
     expires_at = app_token_expiry(credential.app_token) if credential.app_token else None
     if not _expires_soon(expires_at):
         return None
+    # The same calendar day the portal shows next to the credential (web/src/timestamps.js, BRANCH_TIME_ZONE).
+    shown = expires_at.replace(tzinfo=UTC).astimezone(ZoneInfo(DEFAULT_BRANCH_TIMEZONE))
     return (
-        f'Токен приложения YClients «{credential.title}» действует до {expires_at:%d.%m.%Y} — '
+        f'Токен приложения YClients «{credential.title}» действует до {shown:%d.%m.%Y} — '
         'выпустите новый в кабинете разработчика и сохраните его в портале'
     )
 
@@ -217,6 +225,7 @@ def decrypted_credential(
         if app_old:
             credential.app_token_encrypted = encrypt_secret(app_token)
             credential.updated_at = utcnow()
+            _reencrypt_login_secrets(credential)
         return YClientsCredentialValue(
             id=credential.id,
             title=credential.title,
@@ -244,6 +253,24 @@ def decrypted_credential(
         company_ids=tuple(sorted(int(item) for item in company_ids)),
         portal_account_id=credential.portal_account_id,
     )
+
+
+def _reencrypt_login_secrets(credential: YClientsCredential) -> None:
+    """Move the unused login of a token credential to the current key, as far as it can still be read.
+
+    They are the way back to the old scheme: left under the old key, they would be lost when that key is retired.
+    A secret that cannot be decrypted stays as it is — the token works without it.
+    """
+    for column in ('partner_token_encrypted', 'login_encrypted', 'password_encrypted'):
+        stored = getattr(credential, column)
+        if not stored:
+            continue
+        try:
+            value, under_old_key = _decrypt_secret_with_source(stored)
+        except Exception:
+            continue
+        if under_old_key:
+            setattr(credential, column, encrypt_secret(value))
 
 
 def _record_decrypt_failure(credential: YClientsCredential, exc: Exception) -> None:
@@ -466,12 +493,19 @@ def update_credential_secrets(
     password: str | None = None,
     app_token: str | None = None,
     is_active: bool | None = None,
-) -> None:
-    """Change what is given. An empty `app_token` removes the stored one: the credential goes back to the login."""
+) -> bool:
+    """Change what is given; returns whether a stored secret changed.
+
+    An empty `app_token` removes the stored one: the credential goes back to the login. Removing a token that is not
+    there changes nothing, so it must not clear the error state of a credential that still fails.
+    """
+    secrets_changed = partner_token is not None or login is not None or password is not None
     if app_token is not None:
         app_token = app_token.strip()
-        credential.app_token_encrypted = _encrypted_or_none(app_token)
-        credential.app_token_expires_at = app_token_expiry(app_token) if app_token else None
+        if app_token or credential.app_token_encrypted:
+            credential.app_token_encrypted = _encrypted_or_none(app_token)
+            credential.app_token_expires_at = app_token_expiry(app_token) if app_token else None
+            secrets_changed = True
     if title is not None:
         credential.title = title.strip()
     if partner_token is not None:
@@ -482,11 +516,12 @@ def update_credential_secrets(
         credential.password_encrypted = encrypt_secret(password)
     if is_active is not None:
         credential.is_active = bool(is_active)
-    if partner_token is not None or login is not None or password is not None or app_token is not None:
+    if secrets_changed:
         credential.needs_reauth = False
         credential.last_error = None
         credential.last_error_at = None
     credential.updated_at = utcnow()
+    return secrets_changed
 
 
 def _mark_credential_success(credential: YClientsCredential) -> None:

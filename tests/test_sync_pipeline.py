@@ -1032,8 +1032,9 @@ def test_an_application_token_that_sees_no_networks_keeps_the_stored_branches_an
         assert sync_pipeline.sync_groups_and_companies(FakeGroupsAPI([]), db, 7) is False
 
 
-def test_execute_sync_reports_a_token_in_its_last_month_without_failing_anything(monkeypatch):
-    """The line is the owner's only early warning: it must leave the run with its result, for each such credential."""
+def test_execute_sync_reports_only_the_tokens_in_their_last_month(monkeypatch):
+    """The line is the owner's only early warning: it must leave the run with its result, and a token with a
+    year ahead of it must not add noise to every hourly message."""
     with sqlite_session_with_system([Group.__table__, Company.__table__]) as db:
         def credential(credential_id, expires_at):
             token = jwt.encode({'exp': int(expires_at.replace(tzinfo=UTC).timestamp())}, 'k' * 32, algorithm='HS256')

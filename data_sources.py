@@ -26,13 +26,15 @@ SOURCE_YCLIENTS = 'yclients'
 DEMO_SOURCE_TYPE = 'demo'
 SUPPORTED_SOURCE_TYPES = (SOURCE_YCLIENTS,)
 DATA_SOURCE_FAILED_DETAIL = 'Data source authentication failed'
+APP_TOKEN_BRANCHES_DETAIL = 'An application token does not list branches: choose the branches explicitly'
 
 
 class SourceSecrets(BaseModel):
     """Secrets of a YClients source as a request carries them: one complete scheme, or both.
 
     The JWT scheme is an application token alone; the old one — a partner token with a user's login and password
-    (YClients switches it off on 2027-01-25). Half of the old trio without a token cannot authenticate.
+    (YClients switches it off on 2027-01-25). Half of the old trio cannot authenticate and is refused even next to a
+    token: stored, it would look like a way back that does not work.
     """
 
     partner_token: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -43,8 +45,10 @@ class SourceSecrets(BaseModel):
     @model_validator(mode='after')
     def _one_complete_scheme(self):
         has_token = bool((self.app_token or '').strip())
-        has_login = bool((self.partner_token or '').strip() and (self.login or '').strip() and self.password)
-        if not has_token and not has_login:
+        login_parts = [bool((self.partner_token or '').strip()), bool((self.login or '').strip()), bool(self.password)]
+        if any(login_parts) and not all(login_parts):
+            raise ValueError('partner_token, login and password are given together')
+        if not has_token and not all(login_parts):
             raise ValueError('app_token, or partner_token with login and password, is required')
         return self
 
@@ -195,6 +199,10 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
         if groups is None:
             # A failed request is not an empty network: callers would save a credential with no branches.
             raise HTTPException(status_code=400, detail=DATA_SOURCE_FAILED_DETAIL)
+        if not groups and self.app_token:
+            # YClients answers an application token with an empty list of networks whatever it is connected to:
+            # saved on that answer, a credential would have no branches and look healthy.
+            raise HTTPException(status_code=400, detail=APP_TOKEN_BRANCHES_DETAIL)
         items: list[DataSourceBranch] = []
         for group_data in groups:
             group_id = group_data.get('id')

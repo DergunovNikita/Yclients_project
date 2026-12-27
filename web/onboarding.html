@@ -41,7 +41,7 @@
         <div id="step-credentials" hidden>
           <span class="auth-card__eyebrow" data-i18n="onboarding.step1Eyebrow">Шаг 1 из 2</span>
           <h1 data-i18n="onboarding.step1Title">Токены доступа к YClients</h1>
-          <p class="auth-subhead" data-i18n="onboarding.step1Subhead">Выпустите токен приложения в кабинете разработчика YClients («Мои приложения» → «API-токены») и подключите приложение к своим филиалам. Мы зашифруем токен и используем его только для синхронизации.</p>
+          <p class="auth-subhead" data-i18n="onboarding.step1Subhead">Создайте партнёрский ключ и логин/пароль в админке YClients. Мы зашифруем их и используем только для синхронизации.</p>
           <div class="alert error" id="creds-error" hidden></div>
           <form class="auth-form" id="creds-form">
             <div class="field">
@@ -49,21 +49,16 @@
               <input type="text" id="title" value="YClients integration" maxlength="255" />
             </div>
             <div class="field">
-              <label for="app_token" data-i18n="onboarding.appToken">Токен приложения</label>
-              <input type="password" id="app_token" autocomplete="off" />
-            </div>
-            <p class="auth-subhead" data-i18n="onboarding.legacyHint">Partner token, логин и пароль — прежний способ, YClients отключает его 25.01.2027. Заполняйте их, только если токена приложения ещё нет.</p>
-            <div class="field">
               <label for="partner_token" data-i18n="onboarding.partnerToken">Partner token</label>
-              <input type="password" id="partner_token" autocomplete="off" />
+              <input type="password" id="partner_token" required autocomplete="off" />
             </div>
             <div class="field">
               <label for="login" data-i18n="onboarding.login">Логин</label>
-              <input type="text" id="login" autocomplete="off" />
+              <input type="text" id="login" required autocomplete="off" />
             </div>
             <div class="field">
               <label for="password" data-i18n="common.password">Пароль</label>
-              <input type="password" id="password" autocomplete="new-password" />
+              <input type="password" id="password" required autocomplete="new-password" />
             </div>
             <button type="submit" class="btn btn--primary" id="creds-submit" data-i18n="onboarding.credsSubmit">Проверить и сохранить</button>
           </form>

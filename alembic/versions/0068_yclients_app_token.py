@@ -6,8 +6,10 @@ secrets of the old scheme be NULL, so a credential can be created with the token
 existing rows keep their secrets and keep working the old way until a token is saved for them, and the previous
 release reads the migrated schema unchanged during a deploy.
 
-Downgrade drops the two columns and makes the old three NOT NULL again; a credential that has only a token gets
-empty strings there — the old code cannot run it either way, and it shows up as «needs re-authentication».
+Downgrade drops the two columns — every stored application token with them, and YClients shows a token only once —
+and makes the old three NOT NULL again; a credential that has only a token gets empty strings there: the old code
+cannot run it either way, and it shows up as «needs re-authentication». After 2027-01-25 the old scheme no longer
+works, so a downgrade then stops the sync until the tokens are issued again.
 
 Revision ID: 0068_yclients_app_token
 Revises: 0067_capability_overrides
