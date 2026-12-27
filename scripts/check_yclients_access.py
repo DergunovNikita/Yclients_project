@@ -5,8 +5,13 @@ the application token, sent alone as ``Authorization: Bearer <jwt>`` to the part
 of those methods once per branch for a single day and prints only the HTTP status and the number of rows — never
 the rows themselves and never the token. It writes nothing and does not touch the database.
 
-The token is read from a file or from ``YCLIENTS_APP_TOKEN``, never from the command line (which would leave it
-in the shell history and in ``ps``). Branch ids are YClients ids (``companies.external_id``).
+An application reads a branch only after it is connected to it. With ``--partner-token-file`` the script first
+asks the marketplace, with the partner token, where the application is installed, and prints the fields of that
+connection record (its own status, not branch data); ``--connection-only`` stops there.
+
+Tokens are read from files or from ``YCLIENTS_APP_TOKEN`` / ``YCLIENTS_PARTNER_TOKEN``, never from the command
+line (which would leave them in the shell history and in ``ps``). Branch ids are YClients ids
+(``companies.external_id``).
 
 Run: ``python -m scripts.check_yclients_access --token-file ~/.yclients_app_token --company-ids 111,222``
 """
@@ -25,14 +30,18 @@ import requests
 from clock import utcnow
 from yclients_api import YClientsAPI, partner_headers
 
-BASE_URL = 'https://partner-api.yclients.ru/api/v1'
+ROOT_URL = 'https://partner-api.yclients.ru'
+BASE_URL = f'{ROOT_URL}/api/v1'
 TOKEN_ENV = 'YCLIENTS_APP_TOKEN'
+PARTNER_TOKEN_ENV = 'YCLIENTS_PARTNER_TOKEN'
 # Well under the documented limit of 5 requests a second per address.
 REQUEST_PAUSE_SECONDS = 0.5
 TIMEOUT_SECONDS = 30
 NOTE_LIMIT = 150
 # A refused token fails every method the same way: the remaining requests would only spend the rate limit.
 STOP_STATUSES = (None, 401)
+# A connection record may carry the notification key the marketplace stores for a branch.
+SECRET_FIELD_MARKERS = ('key', 'token', 'secret', 'hash', 'password')
 
 
 @dataclass(frozen=True)
@@ -40,6 +49,7 @@ class Check:
     label: str
     path: str
     params: dict = field(default_factory=dict)
+    base: str = BASE_URL
 
 
 @dataclass(frozen=True)
@@ -84,6 +94,35 @@ def company_checks(company_id: int, day: date) -> list[Check]:
     ]
 
 
+def connection_checks(app_id: int, company_ids: list[int]) -> list[Check]:
+    """Marketplace methods that say where the application is installed; they live outside ``/api/v1``."""
+    return [
+        Check(
+            'Филиалы, подключившие приложение',
+            f'marketplace/application/{app_id}/salons',
+            {'page': 1, 'count': 100},
+            base=ROOT_URL,
+        ),
+        *(
+            Check(
+                f'Подключение в филиале {company_id}',
+                f'marketplace/salon/{company_id}/application/{app_id}',
+                base=ROOT_URL,
+            )
+            for company_id in company_ids
+        ),
+    ]
+
+
+def application_id(token: str) -> int | None:
+    """The application a token was issued for, read from its claims with the signature unchecked."""
+    try:
+        value = jwt.decode(token, options={'verify_signature': False}).get('application_id')
+    except jwt.PyJWTError:
+        return None
+    return int(value) if str(value).isdigit() else None
+
+
 def describe_token(token: str) -> str:
     """What the token says about itself, signature unchecked: its expiry day and claim names, never the values."""
     try:
@@ -111,7 +150,7 @@ def probe(session: requests.Session, token: str, check: Check) -> tuple[Outcome,
     headers = {**partner_headers(token), 'User-Agent': YClientsAPI._UA}
     try:
         response = session.get(
-            f'{BASE_URL}/{check.path}', headers=headers, params=check.params, timeout=TIMEOUT_SECONDS
+            f'{check.base}/{check.path}', headers=headers, params=check.params, timeout=TIMEOUT_SECONDS
         )
     except requests.RequestException as exc:
         # Only the class: the text of a requests error can quote the request.
@@ -133,6 +172,42 @@ def _print_outcome(outcome: Outcome) -> None:
     rows = f', строк: {outcome.rows}' if outcome.rows is not None else ''
     note = f' — {outcome.note}' if outcome.note else ''
     print(f'  {mark} {outcome.check.label}: {status}{rows}{note}')
+
+
+def _connection_summary(data: object, token: str) -> str:
+    """The plain fields of an application's connection record, without anything that looks like a secret."""
+    status = data.get('connection_status') if isinstance(data, dict) else None
+    if not isinstance(status, dict):
+        return ''
+    parts = [
+        f'{key}={value}'
+        for key, value in sorted(status.items())
+        if isinstance(value, str | int | float | bool)
+        and not any(marker in key.lower() for marker in SECRET_FIELD_MARKERS)
+    ]
+    return ', '.join(parts).replace(token, '***')[:NOTE_LIMIT]
+
+
+def run_connection_checks(
+    session: requests.Session,
+    partner_token: str,
+    app_id: int,
+    company_ids: list[int],
+    pause: float = REQUEST_PAUSE_SECONDS,
+) -> list[Outcome]:
+    outcomes = []
+    for check in connection_checks(app_id, company_ids):
+        time.sleep(pause)
+        outcome, data = probe(session, partner_token, check)
+        outcomes.append(outcome)
+        _print_outcome(outcome)
+        summary = _connection_summary(data, partner_token)
+        if summary:
+            print(f'    {summary}')
+        if outcome.status in STOP_STATUSES:
+            print('  Токен партнёра не принят или адрес недоступен — остальные филиалы не спрашивались.')
+            break
+    return outcomes
 
 
 def _listed_company_ids(groups: object) -> set[int]:
@@ -175,13 +250,13 @@ def run_checks(
     return outcomes
 
 
-def read_token(token_file: str | None) -> str:
+def read_token(token_file: str | None, env: str = TOKEN_ENV) -> str:
     if token_file:
         token = Path(token_file).expanduser().read_text(encoding='utf-8').strip()
     else:
-        token = os.environ.get(TOKEN_ENV, '').strip()
+        token = os.environ.get(env, '').strip()
     if not token:
-        raise SystemExit(f'Нет токена: передайте --token-file или переменную {TOKEN_ENV}')
+        raise SystemExit(f'Нет токена: передайте файл с токеном или переменную {env}')
     return token
 
 
@@ -202,6 +277,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         '--company-ids', required=True, type=_company_ids, help='YClients branch ids separated by commas'
     )
     parser.add_argument('--day', type=date.fromisoformat, help='Day to ask dated lists for (default: yesterday, UTC)')
+    parser.add_argument(
+        '--partner-token-file',
+        help=f'File holding the partner token: also ask where the application is installed (or {PARTNER_TOKEN_ENV})',
+    )
+    parser.add_argument(
+        '--connection-only', action='store_true', help='Ask only where the application is installed, no branch data'
+    )
     return parser.parse_args(argv)
 
 
@@ -209,11 +291,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     token = read_token(args.token_file)
     day = args.day or utcnow().date() - timedelta(days=1)
-    print(f'Адрес: {BASE_URL}')
-    print(f'Токен: {describe_token(token)}')
-    print(f'День для записей, оплат, товаров, отзывов, графиков и аналитики: {day.isoformat()}')
+    ask_connection = bool(args.connection_only or args.partner_token_file or os.environ.get(PARTNER_TOKEN_ENV))
+    print(f'Адрес: {ROOT_URL}')
+    print(f'Токен приложения: {describe_token(token)}')
+    outcomes: list[Outcome] = []
     with requests.Session() as session:
-        outcomes = run_checks(session, token, args.company_ids, day)
+        if ask_connection:
+            partner_token = read_token(args.partner_token_file, PARTNER_TOKEN_ENV)
+            app_id = application_id(token)
+            if app_id is None:
+                raise SystemExit('В токене приложения нет номера приложения — спросить о подключении не о чем')
+            print(f'Токен партнёра: {describe_token(partner_token)}')
+            print('\nПодключение приложения к филиалам')
+            outcomes += run_connection_checks(session, partner_token, app_id, args.company_ids)
+        if not args.connection_only:
+            print(f'\nДень для записей, оплат, товаров, отзывов, графиков и аналитики: {day.isoformat()}')
+            outcomes += run_checks(session, token, args.company_ids, day)
     failed = sum(1 for outcome in outcomes if not outcome.ok)
     print(f'\nИтог: прошло {len(outcomes) - failed} из {len(outcomes)}')
     return 1 if failed else 0

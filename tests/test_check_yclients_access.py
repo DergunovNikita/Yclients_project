@@ -7,11 +7,15 @@ import inspect
 from datetime import date
 
 import jwt
+import pytest
 
 import scripts.check_yclients_access as access_check
 from yclients_api import YClientsAPI
 
 TOKEN = 'application-token-value'
+PARTNER_TOKEN = 'partner-token-value'
+APP_ID = 42
+APP_JWT = jwt.encode({'application_id': APP_ID, 'exp': 1830000000}, 'k' * 32, algorithm='HS256')
 DAY = date(2026, 12, 20)
 
 
@@ -126,6 +130,68 @@ def test_the_token_description_names_claims_without_their_values():
 
 def test_a_token_that_is_not_a_jwt_is_described_instead_of_raising():
     assert TOKEN not in access_check.describe_token(TOKEN)
+
+
+def _run_main(tmp_path, monkeypatch, answer, *extra, app_token=APP_JWT):
+    """Run the script with both token files against a fake session; returns the exit code and the session."""
+    app_file = tmp_path / 'app'
+    app_file.write_text(f'{app_token}\n', encoding='utf-8')
+    partner_file = tmp_path / 'partner'
+    partner_file.write_text(f'{PARTNER_TOKEN}\n', encoding='utf-8')
+    session = _Session(answer)
+    monkeypatch.setattr(access_check.requests, 'Session', lambda: session)
+    monkeypatch.setattr(access_check.time, 'sleep', lambda _seconds: None)
+    argv = ['--token-file', str(app_file), '--partner-token-file', str(partner_file), '--day', DAY.isoformat()]
+    return access_check.main([*argv, '--company-ids', '7,8', *extra]), session
+
+
+def test_each_token_goes_only_to_its_own_methods(tmp_path, monkeypatch):
+    """The partner token on a branch method, or the application token on the marketplace, reads as «no rights»."""
+    _exit_code, session = _run_main(tmp_path, monkeypatch, _granted)
+
+    marketplace = [call for call in session.calls if '/marketplace/' in call[0]]
+    branch_data = [call for call in session.calls if '/marketplace/' not in call[0]]
+    assert marketplace and branch_data
+    for url, headers, _params in marketplace:
+        assert url.startswith('https://partner-api.yclients.ru/marketplace/')
+        assert headers['Authorization'] == f'Bearer {PARTNER_TOKEN}'
+    for url, headers, _params in branch_data:
+        assert url.startswith('https://partner-api.yclients.ru/api/v1/')
+        assert headers['Authorization'] == f'Bearer {APP_JWT}'
+
+
+def test_connection_only_reads_no_branch_data(tmp_path, monkeypatch):
+    """The owner approves this run as a handful of status questions; it must not fan out into the data reads."""
+    _exit_code, session = _run_main(tmp_path, monkeypatch, _granted, '--connection-only')
+
+    assert len(session.calls) == 3
+    assert all(f'/application/{APP_ID}' in url for url, _headers, _params in session.calls)
+
+
+def test_a_secret_looking_connection_field_is_not_printed(tmp_path, monkeypatch, capsys):
+    record = {'connection_status': {'status': 'active', 'api_key': 'notification-key-to-hide'}}
+
+    _run_main(
+        tmp_path, monkeypatch, lambda _path: _Response(200, {'success': True, 'data': record}), '--connection-only'
+    )
+
+    output = capsys.readouterr().out
+    assert 'active' in output
+    assert 'notification-key-to-hide' not in output
+    assert PARTNER_TOKEN not in output
+
+
+def test_a_rejected_partner_token_stops_after_the_first_question(tmp_path, monkeypatch):
+    exit_code, session = _run_main(tmp_path, monkeypatch, lambda _path: _refused(401), '--connection-only')
+
+    assert exit_code == 1
+    assert len(session.calls) == 1
+
+
+def test_a_token_without_an_application_asks_the_marketplace_nothing(tmp_path, monkeypatch):
+    """Without the application's number the request would go out for «application/None»."""
+    with pytest.raises(SystemExit):
+        _run_main(tmp_path, monkeypatch, _granted, '--connection-only', app_token=TOKEN)
 
 
 def _sync_client_paths() -> set[str]:
