@@ -26,6 +26,7 @@ from auth_service import load_portal_account_branch_ids
 from data_sources import (
     DATA_SOURCE_FAILED_DETAIL,
     SOURCE_YCLIENTS,
+    SourceSecrets,
     authenticated_adapter_from_payload,
     normalize_source_type,
 )
@@ -36,6 +37,7 @@ from yclients_credentials import (
     CREDENTIAL_STORAGE_FAILED_DETAIL,
     CredentialsConfigError,
     decrypted_credential,
+    has_login_secrets,
     list_credential_payloads,
     mark_credential_failure_async,
     mark_credential_success_async,
@@ -49,28 +51,23 @@ CREDENTIAL_PAYLOAD_INVALID_DETAIL = 'Invalid credential request'
 CREDENTIAL_TEST_FAILED_DETAIL = DATA_SOURCE_FAILED_DETAIL
 CREDENTIAL_DECRYPT_FAILED_DETAIL = 'Stored credentials could not be decrypted'
 CREDENTIAL_SOURCE_UNSUPPORTED_DETAIL = 'Unsupported credential source type'
+CREDENTIAL_WITHOUT_SECRETS_DETAIL = 'The credential would be left without an application token or a login'
 
 
-class YClientsCredentialCreateRequest(BaseModel):
+class YClientsCredentialCreateRequest(SourceSecrets):
     source_type: str = Field(default=SOURCE_YCLIENTS, min_length=1, max_length=32)
     title: str = Field(min_length=1, max_length=255)
     portal_account_id: Int32Id | None = None
-    partner_token: str = Field(min_length=1, max_length=4096)
-    login: str = Field(min_length=1, max_length=255)
-    password: str = Field(min_length=1, max_length=255)
     is_active: bool = True
     company_ids: list[Int32Id] = Field(default_factory=list, max_length=MAX_BODY_ITEMS)
 
 
-class YClientsCredentialTestRequest(BaseModel):
+class YClientsCredentialTestRequest(SourceSecrets):
     """Body of the unsaved-credentials check; a bad body is answered with a generic 400, not a 422."""
 
     model_config = ConfigDict(extra='forbid')
 
     source_type: str | None = Field(default=None, min_length=1, max_length=32)
-    partner_token: str = Field(min_length=1, max_length=4096)
-    login: str = Field(min_length=1, max_length=255)
-    password: str = Field(min_length=1, max_length=255)
 
 
 class YClientsCredentialUpdateRequest(BaseModel):
@@ -80,6 +77,9 @@ class YClientsCredentialUpdateRequest(BaseModel):
     partner_token: str | None = Field(default=None, min_length=1, max_length=4096)
     login: str | None = Field(default=None, min_length=1, max_length=255)
     password: str | None = Field(default=None, min_length=1, max_length=255)
+    # An empty string removes the stored token: the credential goes back to its login (the way back before YClients
+    # switches the old scheme off).
+    app_token: str | None = Field(default=None, max_length=4096)
     is_active: bool | None = None
     company_ids: list[Int32Id] | None = Field(default=None, max_length=MAX_BODY_ITEMS)
 
@@ -206,18 +206,13 @@ async def _validate_credential_companies(
         raise HTTPException(status_code=403, detail=f'Companies outside tenant: {missing}')
 
 
-def _authenticated_adapter(source_type: str | None, partner_token: str, login: str, password: str):
-    """Blocking YClients login; call through `asyncio.to_thread`."""
-    return authenticated_adapter_from_payload(
-        source_type,
-        partner_token=partner_token,
-        login=login,
-        password=password,
-    )
+def _authenticated_adapter(source_type: str | None, secrets: dict):
+    """Blocking YClients check of the secrets (`SourceSecrets.secrets()`); call through `asyncio.to_thread`."""
+    return authenticated_adapter_from_payload(source_type, **secrets)
 
 
-def _test_source_credentials(source_type: str | None, partner_token: str, login: str, password: str) -> dict:
-    adapter = _authenticated_adapter(source_type, partner_token, login, password)
+def _test_source_credentials(source_type: str | None, secrets: dict) -> dict:
+    adapter = _authenticated_adapter(source_type, secrets)
     return {
         'success': True,
         'source_type': adapter.source_type,
@@ -272,9 +267,7 @@ async def admin_create_yclients_credentials(
             raise HTTPException(status_code=400, detail='portal_account_id does not match X-Portal-Account-Id')
     portal_account_id = await _validated_credential_account_id(db, actor, x_portal_account_id or body.portal_account_id)
     try:
-        adapter = await asyncio.to_thread(
-            _authenticated_adapter, source_type, body.partner_token, body.login, body.password
-        )
+        adapter = await asyncio.to_thread(_authenticated_adapter, source_type, body.secrets())
     except Exception as exc:
         await _raise_credential_failure(
             db, actor, 'yclients_credentials.create_failed', exc, portal_account_id=portal_account_id
@@ -297,13 +290,15 @@ async def admin_create_yclients_credentials(
             )
     await _validate_credential_companies(db, portal_account_id, company_ids)
     try:
+        secrets = body.secrets()
         credential = new_credential(
             portal_account_id,
             body.title,
-            body.partner_token,
-            body.login,
-            body.password,
+            secrets['partner_token'],
+            secrets['login'],
+            secrets['password'],
             body.is_active,
+            app_token=secrets['app_token'],
         )
     except CredentialsConfigError as exc:
         await _raise_credential_failure(
@@ -363,6 +358,7 @@ async def admin_update_yclients_credentials(
             partner_token=body.partner_token,
             login=body.login,
             password=body.password,
+            app_token=body.app_token,
             is_active=body.is_active,
         )
     except CredentialsConfigError as exc:
@@ -375,6 +371,9 @@ async def admin_update_yclients_credentials(
             portal_account_id=credential.portal_account_id,
             target_id=credential.id,
         )
+
+    if not credential.app_token_encrypted and not has_login_secrets(credential):
+        raise HTTPException(status_code=400, detail=CREDENTIAL_WITHOUT_SECRETS_DETAIL)
 
     if body.company_ids is not None:
         await _validate_credential_companies(db, credential.portal_account_id, body.company_ids)
@@ -396,6 +395,7 @@ async def admin_update_yclients_credentials(
                 body.partner_token is not None,
                 body.login is not None,
                 body.password is not None,
+                body.app_token is not None,
             ]),
         },
     )
@@ -459,9 +459,13 @@ async def admin_test_saved_yclients_credentials(
         await db.commit()  # the failure audit below rolls back whatever is pending
         await _raise_credential_failure(db, actor, exc=exc, detail=CREDENTIAL_DECRYPT_FAILED_DETAIL, **failure)
     try:
-        result = await asyncio.to_thread(
-            _test_source_credentials, SOURCE_YCLIENTS, value.partner_token, value.login, value.password
-        )
+        secrets = {
+            'partner_token': value.partner_token,
+            'login': value.login,
+            'password': value.password,
+            'app_token': value.app_token,
+        }
+        result = await asyncio.to_thread(_test_source_credentials, SOURCE_YCLIENTS, secrets)
     except Exception as exc:
         await mark_credential_failure_async(db, credential.id, CREDENTIAL_TEST_FAILED_DETAIL)
         await db.commit()  # the failure audit below rolls back whatever is pending
@@ -527,9 +531,7 @@ async def admin_test_yclients_credentials_payload(
         )
         raise HTTPException(status_code=exc.status_code, detail=CREDENTIAL_SOURCE_UNSUPPORTED_DETAIL) from exc
     try:
-        result = await asyncio.to_thread(
-            _test_source_credentials, source_type, request.partner_token, request.login, request.password
-        )
+        result = await asyncio.to_thread(_test_source_credentials, source_type, request.secrets())
     except Exception as exc:
         await _raise_credential_failure(
             db, actor, action, exc, portal_account_id=portal_account_id, source_type=source_type

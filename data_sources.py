@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from fastapi import HTTPException
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,36 @@ SOURCE_YCLIENTS = 'yclients'
 DEMO_SOURCE_TYPE = 'demo'
 SUPPORTED_SOURCE_TYPES = (SOURCE_YCLIENTS,)
 DATA_SOURCE_FAILED_DETAIL = 'Data source authentication failed'
+
+
+class SourceSecrets(BaseModel):
+    """Secrets of a YClients source as a request carries them: one complete scheme, or both.
+
+    The JWT scheme is an application token alone; the old one — a partner token with a user's login and password
+    (YClients switches it off on 2027-01-25). Half of the old trio without a token cannot authenticate.
+    """
+
+    partner_token: str | None = Field(default=None, min_length=1, max_length=4096)
+    login: str | None = Field(default=None, min_length=1, max_length=255)
+    password: str | None = Field(default=None, min_length=1, max_length=255)
+    app_token: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @model_validator(mode='after')
+    def _one_complete_scheme(self):
+        has_token = bool((self.app_token or '').strip())
+        has_login = bool((self.partner_token or '').strip() and (self.login or '').strip() and self.password)
+        if not has_token and not has_login:
+            raise ValueError('app_token, or partner_token with login and password, is required')
+        return self
+
+    def secrets(self) -> dict:
+        """Keyword arguments for `adapter_from_payload`: a missing secret of the old scheme is an empty string."""
+        return {
+            'partner_token': self.partner_token or '',
+            'login': self.login or '',
+            'password': self.password or '',
+            'app_token': (self.app_token or '').strip() or None,
+        }
 
 
 async def companies_claimed_elsewhere(
