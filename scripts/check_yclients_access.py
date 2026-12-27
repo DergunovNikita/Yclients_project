@@ -1,0 +1,223 @@
+"""Read-only check that a YClients application token (JWT) can read everything the portal reads.
+
+YClients switches partner tokens off on 2027-01-25: every method the sync and the dashboard call then needs
+the application token, sent alone as ``Authorization: Bearer <jwt>`` to the partner host. This script asks each
+of those methods once per branch for a single day and prints only the HTTP status and the number of rows — never
+the rows themselves and never the token. It writes nothing and does not touch the database.
+
+The token is read from a file or from ``YCLIENTS_APP_TOKEN``, never from the command line (which would leave it
+in the shell history and in ``ps``). Branch ids are YClients ids (``companies.external_id``).
+
+Run: ``python -m scripts.check_yclients_access --token-file ~/.yclients_app_token --company-ids 111,222``
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import jwt
+import requests
+
+from clock import utcnow
+from yclients_api import YClientsAPI, partner_headers
+
+BASE_URL = 'https://partner-api.yclients.ru/api/v1'
+TOKEN_ENV = 'YCLIENTS_APP_TOKEN'
+# Well under the documented limit of 5 requests a second per address.
+REQUEST_PAUSE_SECONDS = 0.5
+TIMEOUT_SECONDS = 30
+NOTE_LIMIT = 150
+# A refused token fails every method the same way: the remaining requests would only spend the rate limit.
+STOP_STATUSES = (None, 401)
+
+
+@dataclass(frozen=True)
+class Check:
+    label: str
+    path: str
+    params: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Outcome:
+    check: Check
+    status: int | None
+    ok: bool
+    rows: int | None
+    note: str
+
+
+GROUPS_CHECK = Check('Сети и филиалы', 'groups')
+
+
+def company_checks(company_id: int, day: date) -> list[Check]:
+    """One request per method the sync client and the dashboard analytics call for a branch.
+
+    Dated lists ask for one day and one page; the undated ones (clients, goods) for a single row: the answer
+    only has to prove access, and the less personal data travels the better.
+    """
+    window = {'start_date': day.isoformat(), 'end_date': day.isoformat()}
+    one_page = {'page': 1, 'count': YClientsAPI.MAX_PER_PAGE, **window}
+    one_row = {'page': 1, 'count': 1}
+    return [
+        Check('Категории услуг', f'company/{company_id}/service_categories'),
+        Check('Услуги', f'company/{company_id}/services'),
+        Check('Сотрудники', f'company/{company_id}/staff'),
+        Check('Клиенты', f'clients/{company_id}', one_row),
+        Check('Кассы', f'accounts/{company_id}'),
+        Check('Категории товаров', f'company/{company_id}/goods_categories/0'),
+        Check('Товары', f'goods/{company_id}', one_row),
+        Check('Записи', f'records/{company_id}', one_page),
+        Check('Оплаты', f'transactions/{company_id}', one_page),
+        Check('Товарные операции', f'storages/transactions/{company_id}', one_page),
+        Check('Отзывы', f'comments/{company_id}/', one_page),
+        Check('Графики сотрудников', f'company/{company_id}/staff/schedule', window),
+        Check(
+            'Аналитика',
+            f'company/{company_id}/analytics/overall/',
+            {'date_from': day.isoformat(), 'date_to': day.isoformat()},
+        ),
+    ]
+
+
+def describe_token(token: str) -> str:
+    """What the token says about itself, signature unchecked: its expiry day and claim names, never the values."""
+    try:
+        claims = jwt.decode(token, options={'verify_signature': False})
+    except jwt.PyJWTError:
+        return 'не похож на JWT — проверьте, что в файле новый токен приложения'
+    expires = claims.get('exp')
+    if isinstance(expires, int | float) and not isinstance(expires, bool):
+        expiry = f'действует до {datetime.fromtimestamp(expires, UTC).date().isoformat()}'
+    else:
+        expiry = 'срок действия не указан'
+    return f'{expiry}; поля: {", ".join(sorted(claims))}'
+
+
+def _refusal_text(body: object, token: str) -> str:
+    meta = body.get('meta') if isinstance(body, dict) else None
+    message = meta.get('message') if isinstance(meta, dict) else None
+    if not message:
+        return 'ответ без пояснения'
+    return str(message).replace(token, '***')[:NOTE_LIMIT]
+
+
+def probe(session: requests.Session, token: str, check: Check) -> tuple[Outcome, object]:
+    """Ask one method once. Returns the outcome and the answer's `data`, which the caller must not print."""
+    headers = {**partner_headers(token), 'User-Agent': YClientsAPI._UA}
+    try:
+        response = session.get(
+            f'{BASE_URL}/{check.path}', headers=headers, params=check.params, timeout=TIMEOUT_SECONDS
+        )
+    except requests.RequestException as exc:
+        # Only the class: the text of a requests error can quote the request.
+        return Outcome(check, None, False, None, exc.__class__.__name__), None
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    data = body.get('data') if isinstance(body, dict) else None
+    ok = response.status_code == 200 and isinstance(body, dict) and body.get('success') is True
+    rows = len(data) if isinstance(data, list) else None
+    note = '' if ok else _refusal_text(body, token)
+    return Outcome(check, response.status_code, ok, rows, note), data
+
+
+def _print_outcome(outcome: Outcome) -> None:
+    mark = '✓' if outcome.ok else '✗'
+    status = outcome.status if outcome.status is not None else 'нет ответа'
+    rows = f', строк: {outcome.rows}' if outcome.rows is not None else ''
+    note = f' — {outcome.note}' if outcome.note else ''
+    print(f'  {mark} {outcome.check.label}: {status}{rows}{note}')
+
+
+def _listed_company_ids(groups: object) -> set[int]:
+    return {
+        company.get('id')
+        for group in (groups if isinstance(groups, list) else [])
+        if isinstance(group, dict)
+        for company in group.get('companies') or []
+        if isinstance(company, dict)
+    }
+
+
+def run_checks(
+    session: requests.Session,
+    token: str,
+    company_ids: list[int],
+    day: date,
+    pause: float = REQUEST_PAUSE_SECONDS,
+) -> list[Outcome]:
+    outcome, groups = probe(session, token, GROUPS_CHECK)
+    outcomes = [outcome]
+    _print_outcome(outcome)
+    if outcome.status in STOP_STATUSES:
+        print('  Токен не принят или адрес недоступен — филиалы не проверялись.')
+        return outcomes
+    if outcome.ok:
+        listed = _listed_company_ids(groups)
+        print(
+            f'  филиалов в ответе: {len(listed)}, из запрошенных найдено: '
+            f'{len(listed & set(company_ids))} из {len(company_ids)}'
+        )
+    # A refused network list does not decide the branches: an application token may read them and not the list.
+    for company_id in company_ids:
+        print(f'\nФилиал {company_id}')
+        for check in company_checks(company_id, day):
+            time.sleep(pause)
+            outcome, _data = probe(session, token, check)
+            outcomes.append(outcome)
+            _print_outcome(outcome)
+    return outcomes
+
+
+def read_token(token_file: str | None) -> str:
+    if token_file:
+        token = Path(token_file).expanduser().read_text(encoding='utf-8').strip()
+    else:
+        token = os.environ.get(TOKEN_ENV, '').strip()
+    if not token:
+        raise SystemExit(f'Нет токена: передайте --token-file или переменную {TOKEN_ENV}')
+    return token
+
+
+def _company_ids(value: str) -> list[int]:
+    try:
+        ids = [int(item) for item in value.split(',') if item.strip()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('ids must be integers separated by commas') from exc
+    if not ids:
+        raise argparse.ArgumentTypeError('at least one id is required')
+    return list(dict.fromkeys(ids))
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='Check what a YClients application token can read')
+    parser.add_argument('--token-file', help=f'File holding the token (otherwise the {TOKEN_ENV} variable)')
+    parser.add_argument(
+        '--company-ids', required=True, type=_company_ids, help='YClients branch ids separated by commas'
+    )
+    parser.add_argument('--day', type=date.fromisoformat, help='Day to ask dated lists for (default: yesterday, UTC)')
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    token = read_token(args.token_file)
+    day = args.day or utcnow().date() - timedelta(days=1)
+    print(f'Адрес: {BASE_URL}')
+    print(f'Токен: {describe_token(token)}')
+    print(f'День для записей, оплат, товаров, отзывов, графиков и аналитики: {day.isoformat()}')
+    with requests.Session() as session:
+        outcomes = run_checks(session, token, args.company_ids, day)
+    failed = sum(1 for outcome in outcomes if not outcome.ok)
+    print(f'\nИтог: прошло {len(outcomes) - failed} из {len(outcomes)}')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
