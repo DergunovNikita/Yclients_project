@@ -1,0 +1,323 @@
+/*
+ * Side menu of the portal (sideNav.js), shared by the dashboard, Team and Settings. Linked from <head>, like theme.css:
+ * the frame is on screen before the page script runs. Self-contained: the dashboard does not load auth.css.
+ *
+ * Three shapes by window width, tied to Plan/fact (1216px of table + the 64px gutters of `.shell` + a classic 17px
+ * scrollbar):
+ *   from 1366px  the menu takes its own column (`body.has-side-nav` is padded by it): full (232px) or icon rail (68px);
+ *                <html data-side-nav> says which, set by theme-init.js before the first paint;
+ *   below it     a drawer behind the `#side-nav-open` button, so the page keeps the whole window. The upper bound is
+ *                1365.98px, not 1365: a zoomed window can be a fraction of a pixel wide of it.
+ * The typeface is the system one on every page: Team and Settings load Inter (auth.css), the dashboard does not, and
+ * a menu that inherited the page's face would change between them.
+ * The menu is `position: fixed` and the page still scrolls with the window: a scrolling wrapper would break the sticky
+ * table heads and report filters (docs/web-ui.md).
+ */
+
+:root {
+  --side-nav-width: 232px;
+}
+
+.side-nav {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 24; /* under the jump nav (25) and the save dock (30) */
+  display: flex;
+  flex-direction: column;
+  width: var(--side-nav-width);
+  padding: 14px 10px calc(14px + env(safe-area-inset-bottom, 0px));
+  overflow: hidden auto;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* Scoped to the items: the theme switcher in the foot keeps the size of its own icons. */
+.side-nav__item svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.side-nav__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px 10px;
+  color: var(--text-strong);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.side-nav__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--brand);
+  color: var(--text-on-brand);
+  font-weight: 800;
+}
+
+.side-nav__menu,
+.side-nav__group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+/* A group whose every item is closed to this person leaves with its heading. */
+.side-nav__group:not(:has(.side-nav__item:not([hidden]))) {
+  display: none;
+}
+
+.side-nav__heading {
+  margin: 12px 0 0;
+  padding: 6px 10px 4px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Links and the collapse button; every property the dashboard's bare `button` rule sets is set here too. */
+.side-nav__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.side-nav__item:hover {
+  background: var(--surface-sunken);
+}
+
+.side-nav__item:focus-visible,
+.side-nav-burger:focus-visible {
+  outline: 2px solid var(--brand-text);
+  outline-offset: 2px;
+}
+
+.side-nav__item.active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+
+.side-nav__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-nav__foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.side-nav__foot::before {
+  content: '';
+  margin: 0 6px 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.side-nav__user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px;
+}
+
+.side-nav__avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface-strong);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.side-nav__user-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.25;
+}
+
+.side-nav__user-meta b,
+.side-nav__user-meta small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-nav__user-meta b {
+  font-size: 13px;
+}
+
+.side-nav__user-meta small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.side-nav__switchers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+}
+
+.side-nav-backdrop {
+  display: none;
+}
+
+/* The button that opens the drawer lives in the page's own header and shows only in the drawer shape. */
+.side-nav-burger {
+  display: none;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.side-nav-burger svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+/* ── Its own column: full menu or icon rail ── */
+
+@media (min-width: 1366px) {
+  body.has-side-nav {
+    padding-left: var(--side-nav-width);
+  }
+
+  :root[data-side-nav='collapsed'] {
+    --side-nav-width: 68px;
+  }
+
+  :root[data-side-nav='collapsed'] .side-nav__label {
+    display: none;
+  }
+
+  :root[data-side-nav='collapsed'] .side-nav__heading {
+    height: 1px;
+    margin: 10px 8px 6px;
+    padding: 0;
+    overflow: hidden;
+    background: var(--border-subtle);
+    color: transparent;
+  }
+
+  :root[data-side-nav='collapsed'] .side-nav__group:first-child .side-nav__heading {
+    visibility: hidden;
+    margin-block: 0;
+  }
+
+  :root[data-side-nav='collapsed'] .side-nav__item,
+  :root[data-side-nav='collapsed'] .side-nav__brand,
+  :root[data-side-nav='collapsed'] .side-nav__user,
+  :root[data-side-nav='collapsed'] .side-nav__switchers {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  /* The three theme buttons stand in a column: the rail is narrower than their row. */
+  :root[data-side-nav='collapsed'] .side-nav .theme-switcher__group {
+    flex-direction: column;
+    border-radius: 16px;
+  }
+
+  :root[data-side-nav='collapsed'] .side-nav .auth-lang {
+    display: none;
+  }
+
+  :root[data-side-nav='collapsed'] .side-nav__collapse svg {
+    transform: scaleX(-1);
+  }
+}
+
+/* ── A drawer behind the button ── */
+
+@media (max-width: 1365.98px) {
+  .side-nav {
+    z-index: 61; /* over the page's menus (40) and docks, under dialogs and the sign-in window */
+    width: min(280px, 84vw);
+    box-shadow: var(--shadow-lg);
+    transform: translateX(-100%);
+    /* Hidden, not only moved away: a closed drawer must not take Tab. */
+    visibility: hidden;
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
+  }
+
+  :root[data-side-drawer='open'] .side-nav {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.2s ease;
+  }
+
+  :root[data-side-drawer='open'] .side-nav-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: block;
+    background: var(--overlay);
+    touch-action: none; /* a swipe on the dimmed page does not scroll it under the drawer */
+  }
+
+  .side-nav__collapse {
+    display: none;
+  }
+
+  .side-nav-burger {
+    display: inline-grid;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-nav,
+  :root[data-side-drawer='open'] .side-nav {
+    transition: none;
+  }
+}

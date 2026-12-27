@@ -41,12 +41,17 @@
       width: min(1680px, calc(100% - 64px));
     }
 
+    /* The header of a view: the drawer button (sideNav.css shows it on narrow windows), the section name, the data status. */
     .topbar {
       display: flex;
-      justify-content: space-between;
       align-items: flex-start;
       gap: 16px;
       margin-bottom: 20px;
+    }
+
+    .topbar__title {
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     h1 {
@@ -62,13 +67,6 @@
       font-size: 14px;
     }
 
-    .status-head {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 8px;
-    }
-
     .status {
       display: flex;
       flex-direction: column;
@@ -77,39 +75,6 @@
       min-width: 190px;
       color: var(--muted);
       font-size: 13px;
-    }
-
-    .user-profile {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      margin-top: 2px;
-    }
-
-    .user-profile__name {
-      color: var(--text-2);
-      font-size: 12px;
-      font-weight: 600;
-      line-height: 1.3;
-      text-align: center;
-      max-width: 160px;
-    }
-
-    .user-profile__meta {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 2px;
-      max-width: 160px;
-    }
-
-    .user-profile__role {
-      color: var(--muted);
-      font-size: 11px;
-      font-weight: 500;
-      line-height: 1.25;
-      text-align: center;
     }
 
     .tenant-switcher {
@@ -145,32 +110,6 @@
       line-height: 1.25;
     }
 
-    .user-icon-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 40px;
-      height: 40px;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: var(--surface);
-      color: var(--text-3);
-      text-decoration: none;
-      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    .user-icon-btn:hover {
-      background: var(--surface-muted);
-      border-color: var(--border-hover);
-      color: var(--brand-text);
-      box-shadow: var(--shadow-sm);
-    }
-
-    .user-icon-btn svg {
-      width: 20px;
-      height: 20px;
-    }
-
     #sync-state.sync-state--warning { color: var(--warn-strong); font-weight: 600; }
 
     .toolbar {
@@ -203,32 +142,6 @@
       .overview-toolbar.toolbar--level {
         grid-template-columns: minmax(220px, 1.1fr) repeat(2, minmax(120px, 1fr)) repeat(3, minmax(160px, 1.2fr)) auto;
       }
-    }
-
-    .tabs {
-      display: flex;
-      gap: 8px;
-      margin-bottom: 16px;
-      /* Horizontal scroll strip: seven tabs don't fit at phone widths, and this keeps
-         desktop identical since nothing overflows there. Vertical padding keeps focus
-         outlines from being clipped by the overflow box. */
-      overflow-x: auto;
-      padding: 3px 0;
-      scrollbar-width: thin;
-    }
-
-    .tabs::-webkit-scrollbar {
-      height: 6px;
-    }
-
-    .tabs::-webkit-scrollbar-thumb {
-      background: var(--input-border);
-      border-radius: 999px;
-    }
-
-    .tabs .tab {
-      flex: 0 0 auto;
-      white-space: nowrap;
     }
 
     .segmented {
@@ -598,6 +511,7 @@
     .appointments-warning.visible { display: block; }
 
     .demo-banner {
+      margin-bottom: 12px;
       padding: 10px 16px;
       background: var(--warn-bg);
       border-bottom: 1px solid var(--warn-border);
@@ -1870,10 +1784,11 @@
 
     @media (max-width: 900px) {
       .topbar {
-        flex-direction: column;
+        flex-wrap: wrap;
       }
 
       .status {
+        flex-basis: 100%;
         align-items: flex-start;
       }
 
@@ -1973,21 +1888,6 @@
         flex-wrap: wrap;
         align-items: center;
         min-width: 0;
-      }
-
-      .user-profile {
-        flex-direction: row;
-        align-items: center;
-      }
-
-      .user-profile__meta {
-        align-items: flex-start;
-      }
-
-      .user-profile__name,
-      .user-profile__role {
-        text-align: left;
-        overflow-wrap: anywhere;
       }
 
       .tenant-switcher {

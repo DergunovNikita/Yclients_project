@@ -68,6 +68,7 @@ after(async () => {
 test('settings.js evaluates and loads the profile without an exception, a rejection or an error banner', () => {
   assert.deepEqual(failures, []);
   assert.equal(count('GET /auth/me'), 1);
+  assert.equal(doc.querySelector('[data-side-nav-user]').hidden, false, 'the side menu must be told who signed in');
   assert.equal(byId('password-error').hidden, true);
   assert.equal(count(`GET ${PATH}`), 0, 'the branch order is read when its tab opens, not before');
   assert.equal(tabCloseIsPrevented(), false);

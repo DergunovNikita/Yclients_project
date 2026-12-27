@@ -9,33 +9,27 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/src/theme.css" />
   <link rel="stylesheet" href="/src/themeSwitcher.css" />
+  <link rel="stylesheet" href="/src/sideNav.css" />
   <title>Настройки — Salon Analytics</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/src/settings.css" />
 </head>
-<body class="admin-page settings-page">
-  <header class="admin-topbar">
-    <div class="admin-topbar__brand">
-      <span class="admin-topbar__brand-mark" data-i18n="brand.mark">S</span>
-      <span><span data-i18n="brand.name">Salon Analytics</span> · <span data-i18n="settings.brandSuffix">Настройки</span></span>
-    </div>
-    <div class="admin-topbar__nav">
-      <div class="auth-lang" id="lang-switcher"></div>
-      <div class="theme-switcher" id="theme-switcher"></div>
-      <a href="/" class="btn btn--ghost" data-i18n="common.toDashboard">К дашборду</a>
-      <button type="button" class="btn btn--danger btn--sm" id="logout" data-i18n="common.logout">Выйти</button>
-    </div>
-  </header>
+<body class="admin-page settings-page has-side-nav">
+  <!-- Filled by src/sideNav.js: one menu for the dashboard, Team and Settings. -->
+  <aside class="side-nav" id="side-nav"></aside>
 
   <main class="admin-shell settings-shell">
+    <header class="settings-head">
+      <button type="button" class="side-nav-burger" id="side-nav-open" aria-controls="side-nav" data-i18n-attr="aria-label:nav.openMenu" aria-label="Открыть меню"></button>
+      <button type="button" class="btn btn--danger btn--sm" id="logout" data-i18n="common.logout">Выйти</button>
+    </header>
     <nav class="settings-tabs" role="tablist">
       <button type="button" class="settings-tab is-active" data-tab="profile" role="tab" data-i18n="settings.tabProfile">Профиль</button>
       <button type="button" class="settings-tab" data-tab="security" role="tab" data-i18n="settings.tabSecurity">Безопасность и сессии</button>
       <button type="button" class="settings-tab" data-tab="sources" role="tab" hidden data-i18n="settings.tabSources">Источники YClients</button>
       <button type="button" class="settings-tab" data-tab="branches" role="tab" hidden data-i18n="settings.tabBranches">Филиалы</button>
-      <a href="/admin.html" class="settings-tab settings-tab--link" data-tab="team" hidden data-i18n="settings.tabTeam">Команда</a>
     </nav>
 
     <section class="settings-panel" data-panel="profile">

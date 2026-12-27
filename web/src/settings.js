@@ -7,14 +7,16 @@ import {
   requireAuthRedirect,
   clearLocalSession,
   guardUnsavedPage,
-  USER_ADMIN_ROLES,
 } from './auth.js';
 import { createBranchOrderEditor } from './branchOrderEditor.js';
 import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { initAppPage, roleLabel, t } from './i18n.js';
+import { mountSideNav } from './sideNav.js';
 import { formatBranchDateTime } from './timestamps.js';
 
+// Before initAppPage: the menu holds the theme and language switchers it mounts.
+const sideNav = mountSideNav({ current: 'settings' });
 initAppPage();
 
 const els = {
@@ -65,7 +67,6 @@ function selectTab(name) {
 
 els.tabs.forEach((tab) => {
   tab.addEventListener('click', (event) => {
-    if (tab.tagName === 'A') return;
     event.preventDefault();
     selectTab(tab.dataset.tab);
   });
@@ -77,6 +78,7 @@ async function loadProfile() {
   try {
     const me = await loadCurrentUser();
     currentUser = me.data;
+    sideNav.setUser(currentUser);
     els.profileName.textContent = currentUser.full_name || '—';
     els.profileEmail.textContent = currentUser.email || '—';
     els.profileRole.textContent = roleLabel(currentUser.role);
@@ -87,7 +89,6 @@ async function loadProfile() {
     const ownerOrAdmin = currentUser.role === 'owner' || currentUser.role === 'platform_admin';
     document.querySelector('[data-tab="sources"]').hidden = !ownerOrAdmin;
     document.querySelector('[data-tab="branches"]').hidden = !ownerOrAdmin;
-    document.querySelector('[data-tab="team"]').hidden = !USER_ADMIN_ROLES.includes(currentUser.role);
   } catch (error) {
     showError(els.profileError, `${t('settings.profileLoadError')}: ${error.message}`);
   }

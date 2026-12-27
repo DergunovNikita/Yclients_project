@@ -6,6 +6,18 @@
   "landing": {
     "title": "Аналитика сети на YClients"
   },
+  "nav": {
+    "label": "Меню портала",
+    "groupAnalytics": "Аналитика",
+    "groupInput": "Ввод данных",
+    "groupManage": "Управление",
+    "reviewFacts": "Отзывы",
+    "team": "Команда",
+    "settings": "Настройки",
+    "collapse": "Свернуть меню",
+    "toggle": "Свернуть или развернуть меню",
+    "openMenu": "Открыть меню"
+  },
   "language": {
     "label": "Язык",
     "ru": "Русский",
@@ -90,7 +102,6 @@
   "common": {
     "email": "Email",
     "password": "Пароль",
-    "toDashboard": "К дашборду",
     "logout": "Выйти",
     "refresh": "Обновить",
     "cancel": "Отмена",
@@ -156,11 +167,9 @@
     "selectOne": "Выберите хотя бы один филиал"
   },
   "settings": {
-    "brandSuffix": "Настройки",
     "tabProfile": "Профиль",
     "tabSecurity": "Безопасность и сессии",
     "tabSources": "Источники YClients",
-    "tabTeam": "Команда",
     "branchOrderTitle": "Порядок филиалов",
     "branchOrderHint": "В этом порядке филиалы идут в выборе филиала, План/факте, настройках и отчётах. По умолчанию — по дате открытия. Филиалы, ушедшие из сети, здесь не показываются.",
     "branchOrderReset": "Сбросить к порядку открытия",
@@ -220,9 +229,7 @@
     "credCreated2": "Интеграция создана. Филиалы подтянутся из YClients автоматически."
   },
   "dash": {
-    "title": "Панель аналитики",
     "subhead": "Метрики по филиалам и услугам",
-    "settings": "Настройки",
     "businessNetwork": "Бизнес-сеть",
     "syncNoData": "данные актуальны: нет данных",
     "noBase": "нет базы",
@@ -434,7 +441,6 @@
     "currentServices": "Актуальные услуги",
     "reviewFacts": "Отзывы факт",
     "reportsCatalog": "Каталог отчётов",
-    "ariaSections": "Разделы дашборда",
     "ariaOverviewFilters": "Фильтры обзора",
     "ariaQuickPeriods": "Быстрые периоды обзора",
     "ariaVisits": "Посещения и доп. услуги",
@@ -666,8 +672,6 @@
     "newNetworkInvited": "Сеть «{name}» создана, приглашение отправлено на {email}.",
     "newNetworkInviteFailed": "Сеть «{name}» создана, но письмо на {email} не отправлено. Повторите отправку в списке «Ожидающие приглашения».",
     "newNetworkNoMail": "Сеть «{name}» создана. Передайте владельцу логин {email} и пароль лично.",
-    "brandSuffix": "Пользователи",
-    "backSettings": "К личному кабинету",
     "jumpTenant": "Сеть",
     "jumpUsers": "Пользователи",
     "jumpInitialPasswords": "Начальные пароли",

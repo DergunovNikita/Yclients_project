@@ -6,6 +6,18 @@
   "landing": {
     "title": "Analisi della rete su YClients"
   },
+  "nav": {
+    "label": "Menu del portale",
+    "groupAnalytics": "Analisi",
+    "groupInput": "Inserimento dati",
+    "groupManage": "Gestione",
+    "reviewFacts": "Recensioni",
+    "team": "Team",
+    "settings": "Impostazioni",
+    "collapse": "Comprimi menu",
+    "toggle": "Comprimi o espandi il menu",
+    "openMenu": "Apri menu"
+  },
   "language": {
     "label": "Lingua",
     "ru": "Русский",
@@ -90,7 +102,6 @@
   "common": {
     "email": "Email",
     "password": "Password",
-    "toDashboard": "Alla dashboard",
     "logout": "Esci",
     "refresh": "Aggiorna",
     "cancel": "Annulla",
@@ -156,11 +167,9 @@
     "selectOne": "Seleziona almeno una filiale"
   },
   "settings": {
-    "brandSuffix": "Impostazioni",
     "tabProfile": "Profilo",
     "tabSecurity": "Sicurezza e sessioni",
     "tabSources": "Fonti YClients",
-    "tabTeam": "Team",
     "branchOrderTitle": "Ordine delle sedi",
     "branchOrderHint": "Le sedi seguono questo ordine nel selettore, in Piano/consuntivo, nelle impostazioni e nei report. Per impostazione predefinita: per data di apertura. Le sedi uscite dalla rete non sono mostrate.",
     "branchOrderReset": "Ripristina l'ordine di apertura",
@@ -220,9 +229,7 @@
     "credCreated2": "Integrazione creata. Le filiali verranno recuperate da YClients automaticamente."
   },
   "dash": {
-    "title": "Dashboard di analisi",
     "subhead": "Metriche per filiale e servizio",
-    "settings": "Impostazioni",
     "businessNetwork": "Rete aziendale",
     "syncNoData": "aggiornamento dati: nessun dato",
     "noBase": "nessuna base",
@@ -434,7 +441,6 @@
     "currentServices": "Servizi attuali",
     "reviewFacts": "Consuntivo recensioni",
     "reportsCatalog": "Catalogo dei report",
-    "ariaSections": "Sezioni della dashboard",
     "ariaOverviewFilters": "Filtri panoramica",
     "ariaQuickPeriods": "Periodi rapidi panoramica",
     "ariaVisits": "Visite e servizi extra",
@@ -666,8 +672,6 @@
     "newNetworkInvited": "Rete «{name}» creata, invito inviato a {email}.",
     "newNetworkInviteFailed": "Rete «{name}» creata, ma l’email a {email} non è stata inviata. Ripeti l’invio dall’elenco «Inviti in attesa».",
     "newNetworkNoMail": "Rete «{name}» creata. Consegna di persona al titolare il login {email} e la password.",
-    "brandSuffix": "Utenti",
-    "backSettings": "Torna all'area personale",
     "jumpTenant": "Rete",
     "jumpUsers": "Utenti",
     "jumpInitialPasswords": "Password iniziali",

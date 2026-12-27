@@ -92,6 +92,8 @@ const floatingSaveShown = () => !byId('floating-editor-save').hidden;
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
 const count = (key) => page.requestsTo(key).length;
 const pathname = () => page.window.location.pathname;
+// Any other section of the side menu: leaving the page goes through the same guard whichever link is taken.
+const settingsLink = () => doc.querySelector('#side-nav [data-page-link="settings"]');
 // The browser asks before closing the tab exactly when the event is cancelled.
 const tabCloseIsPrevented = () => {
   const event = new page.window.Event('beforeunload', { cancelable: true });
@@ -120,6 +122,7 @@ test('admin.js evaluates and initializes without an exception, a rejection or an
   assert.deepEqual(failures, []);
   assert.equal(byId('error').hidden, true);
   assert.equal(pathname(), '/');
+  assert.equal(doc.querySelector('[data-side-nav-user]').hidden, false, 'the side menu must be told who signed in');
 });
 
 test('the tenant picked before the page opened survives it: the lists are read for that tenant, not for the first one', () => {
@@ -150,7 +153,7 @@ test('Save sends the PUT; while it is in flight leaving is blocked and the tab-c
   const [put] = page.requestsTo(`PUT ${MATRIX_PATH}`);
   assert.equal(typeof put.body, 'object');
 
-  click(byId('back-settings'));
+  click(settingsLink());
   await new Promise((resolve) => { setImmediate(resolve); });
   assert.equal(dialog().open, false, 'isBlocked must stop the leave while saving');
   assert.equal(pathname(), '/');
@@ -165,7 +168,7 @@ test('Save sends the PUT; while it is in flight leaving is blocked and the tab-c
 
 test('leaving with a ticked box asks first; staying keeps the box and the page (isDirty -> confirm)', async () => {
   tick();
-  click(byId('back-settings'));
+  click(settingsLink());
   await until(() => dialog().open, 'the unsaved-changes dialog');
   dialog().close('stay');
   await until(() => !dialog().open, 'the dialog to close');
@@ -216,7 +219,7 @@ test('after the tenant switch the old tenant table is gone and cannot be saved w
 test('leaving on request discards the ticked box before navigating (onDiscard -> discard)', async () => {
   tick();
   assert.equal(floatingSaveShown(), true);
-  click(byId('back-settings'));
+  click(settingsLink());
   await until(() => dialog().open, 'the unsaved-changes dialog');
   dialog().close('leave');
   await until(() => !floatingSaveShown(), 'the matrix to be discarded');

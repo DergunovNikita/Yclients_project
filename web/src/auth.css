@@ -497,48 +497,12 @@ textarea {
   }
 }
 
-/* ── Admin page shell: settings.html wears it too; the rest of the admin page is admin.css ── */
+/* ── Admin page shell: settings.html wears it too; the rest of the admin page is admin.css, the side menu is sideNav.css ── */
 
 .admin-page {
   min-height: 100vh;
   min-height: 100dvh;
   background: var(--bg);
-}
-
-.admin-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px clamp(16px, 3vw, 32px);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.admin-topbar__brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.admin-topbar__brand-mark {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--brand-soft);
-  color: var(--brand-text);
-  font-weight: 800;
-}
-
-.admin-topbar__nav {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 8px;
 }
 
 .admin-page .btn {
@@ -552,25 +516,6 @@ textarea {
 .admin-page .btn--primary {
   width: auto;
   margin-top: 0;
-}
-
-.admin-topbar__nav .btn {
-  width: auto;
-  margin-top: 0;
-  white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .admin-topbar {
-    flex-wrap: wrap;
-    row-gap: 10px;
-  }
-
-  .admin-topbar__nav {
-    flex-wrap: wrap;
-    width: 100%;
-    justify-content: flex-end;
-  }
 }
 
 /* 32px each side is the permanent gutter of the jump nav pill (jumpNav.css), the same as `.shell` on the dashboard. */
