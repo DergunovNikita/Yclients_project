@@ -6,13 +6,16 @@ import { renderAlert } from './errorDetails.js';
 import { withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { t } from './i18n.js';
+import { appTokenStatus, hasCompleteScheme, sourceSecrets } from './sourceSecrets.js';
+import { formatBranchDate } from './timestamps.js';
 import { createUnsavedChangesGuard } from './unsavedChanges.js';
 
 const KEYS_PATH = '/auth/admin/yclients-credentials';
 
 /**
- * @param els   the elements of the section: section, body, error, form, title, partnerToken, login, password,
- *              branchSelect, branchDropdown (the enhanced select), active, testDraftBtn, cancelEditBtn, saveBtn
+ * @param els   the elements of the section: section, body, error, form, title, appToken, dropAppToken (checkbox) and
+ *              its label, partnerToken, login, password, branchSelect, branchDropdown (the enhanced select), active,
+ *              testDraftBtn, cancelEditBtn, saveBtn
  * @param host  the page services: authFetch, withLoader, tenantGuard, reread, canManage, branchTitles,
  *              renderBranchOptions, selectedPortalAccountId, isPlatformAdmin, showSuccess, confirmLeave
  */
@@ -23,6 +26,9 @@ export function createYclientsCredentialsEditor({ els, host }) {
     error,
     form,
     title,
+    appToken,
+    dropAppToken,
+    dropAppTokenLabel,
     partnerToken,
     login,
     password,
@@ -68,6 +74,7 @@ export function createYclientsCredentialsEditor({ els, host }) {
       ? credentials
           .map((credential) => {
             const secretStatus = [
+              appTokenStatus(credential, formatBranchDate),
               credential.has_partner_token ? 'token' : null,
               credential.has_login ? 'login' : null,
               credential.has_password ? 'password' : null,
@@ -101,7 +108,7 @@ export function createYclientsCredentialsEditor({ els, host }) {
     });
   }
 
-  const fields = [title, partnerToken, login, password, branchSelect, active];
+  const fields = [title, appToken, dropAppToken, partnerToken, login, password, branchSelect, active];
   let baseline = fieldsSnapshot(fields);
 
   // Typed but not saved: the form differs from how it was filled when it was emptied or opened for a key.
@@ -112,6 +119,7 @@ export function createYclientsCredentialsEditor({ els, host }) {
     editingId = null;
     form.reset();
     active.checked = true;
+    dropAppTokenLabel.hidden = true;
     renderBranchOptions(branchSelect, branchDropdown);
     cancelEditBtn.hidden = true;
     saveBtn.textContent = t('admin.save');
@@ -125,6 +133,12 @@ export function createYclientsCredentialsEditor({ els, host }) {
     editingId = credentialId;
     hideError();
     title.value = credential.title || '';
+    appToken.value = '';
+    dropAppToken.checked = false;
+    // The way back to the login exists only while both are stored: a token-only key has nothing to return to.
+    dropAppTokenLabel.hidden = !(
+      credential.has_app_token && credential.has_partner_token && credential.has_login && credential.has_password
+    );
     partnerToken.value = '';
     login.value = '';
     password.value = '';
@@ -136,17 +150,20 @@ export function createYclientsCredentialsEditor({ els, host }) {
     title.focus();
   }
 
+  const draftSecrets = () => sourceSecrets({
+    appToken: appToken.value,
+    partnerToken: partnerToken.value,
+    login: login.value,
+    password: password.value,
+  });
+
   async function testDraft() {
     hideError();
     try {
       await withBusyButton(testDraftBtn, async () => {
         await authFetch(`${KEYS_PATH}/test`, {
           method: 'POST',
-          body: JSON.stringify({
-            partner_token: partnerToken.value.trim(),
-            login: login.value.trim(),
-            password: password.value,
-          }),
+          body: JSON.stringify(draftSecrets()),
         });
         showSuccess(t('admin.credentialsValid'));
       });
@@ -173,18 +190,13 @@ export function createYclientsCredentialsEditor({ els, host }) {
           }
           payload.portal_account_id = Number(portalAccountId);
         }
-        // A secret left empty is left out: sent as an empty string it would wipe the stored one. The password is not
-        // trimmed, a space can be part of it.
-        if (partnerToken.value.trim()) {
-          payload.partner_token = partnerToken.value.trim();
+        // A secret left empty is left out: sent as an empty string it would wipe the stored one — which is exactly
+        // what the «remove the application token» box asks for, and nothing else may.
+        Object.assign(payload, draftSecrets());
+        if (editingId && !payload.app_token && dropAppToken.checked) {
+          payload.app_token = '';
         }
-        if (login.value.trim()) {
-          payload.login = login.value.trim();
-        }
-        if (password.value) {
-          payload.password = password.value;
-        }
-        if (!editingId && (!payload.partner_token || !payload.login || !payload.password)) {
+        if (!editingId && !hasCompleteScheme(payload)) {
           throw new Error(t('admin.newCredentialsRequired'));
         }
         const editedId = editingId;

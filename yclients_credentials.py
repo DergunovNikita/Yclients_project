@@ -7,7 +7,7 @@ import hashlib
 import logging
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Iterable
 
@@ -23,6 +23,8 @@ from config import IS_PRODUCTION, PORTAL_CREDENTIALS_ENCRYPTION_KEY, PORTAL_CRED
 from models import Company, YClientsCredential, YClientsCredentialCompany
 
 logger = logging.getLogger('yclients.credentials')
+# A YClients JWT lives a year at most and is replaced by hand in the developer cabinet: a month of notice.
+APP_TOKEN_EXPIRY_WARNING = timedelta(days=30)
 
 
 class CredentialsConfigError(RuntimeError):
@@ -63,6 +65,12 @@ def app_token_expiry(token: str) -> datetime | None:
         return datetime.fromtimestamp(expires, UTC).replace(tzinfo=None)
     except (OverflowError, OSError, ValueError):
         return None
+
+
+def app_token_expires_soon(credential: YClientsCredential) -> bool:
+    """Whether the stored token is within the warning window of its expiry (or already past it)."""
+    expires_at = credential.app_token_expires_at
+    return bool(credential.app_token_encrypted and expires_at and expires_at - utcnow() <= APP_TOKEN_EXPIRY_WARNING)
 
 
 def has_login_secrets(credential: YClientsCredential) -> bool:
@@ -170,6 +178,7 @@ def credential_payload(
         'app_token_expires_at': (
             credential.app_token_expires_at.isoformat() if credential.app_token_expires_at else None
         ),
+        'app_token_expires_soon': app_token_expires_soon(credential),
         'last_used_at': credential.last_used_at.isoformat() if credential.last_used_at else None,
         'last_error_at': credential.last_error_at.isoformat() if credential.last_error_at else None,
         'last_error': credential.last_error,

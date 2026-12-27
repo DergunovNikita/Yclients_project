@@ -258,3 +258,19 @@ def test_a_token_only_credential_stores_no_login_secrets_and_knows_when_the_toke
     assert payload['app_token_expires_at'] == expires_at.isoformat()
     # A value that is not a JWT is still stored (YClients decides whether it works); it just has no known expiry.
     assert new_credential(1, 'Main', '', '', '', app_token='opaque').app_token_expires_at is None
+
+
+def test_a_token_is_flagged_once_it_is_a_month_from_expiry_and_stays_flagged_after_it(monkeypatch):
+    """The warning must come while there is still time to issue a new token, and must not vanish when it is too late."""
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'first-key')
+    credential = new_credential(1, 'Main', '', '', '', app_token=_jwt(datetime(2027, 12, 27, 21, 0, 0)))
+
+    def flagged_on(now: datetime) -> bool:
+        monkeypatch.setattr('yclients_credentials.utcnow', lambda: now)
+        return credential_payload(credential, [])['app_token_expires_soon']
+
+    assert flagged_on(datetime(2027, 11, 20, 12, 0, 0)) is False
+    assert flagged_on(datetime(2027, 12, 1, 12, 0, 0)) is True
+    assert flagged_on(datetime(2028, 1, 5, 12, 0, 0)) is True
+    # A credential that still logs in has no token to expire.
+    assert credential_payload(new_credential(1, 'Old', 'p', 'l', 'pw'), [])['app_token_expires_soon'] is False

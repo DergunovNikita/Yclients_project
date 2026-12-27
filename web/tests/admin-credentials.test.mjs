@@ -9,11 +9,14 @@ const { createPage, until } = await import('./helpers/page-env.mjs');
 const ME = { id: 1, email: 'root@example.test', full_name: 'Root', role: 'platform_admin', portal_account_id: null, company_ids: [] };
 const ADMIN_META = { role: 'platform_admin', assignable_roles: ['owner'], invites_deliverable: true };
 const ACCOUNTS = [{ id: 1, label: 'Alpha', branch_count: 1 }, { id: 2, label: 'Beta', branch_count: 1 }];
-const key = (id, title, companyIds = []) => ({
+const key = (id, title, companyIds = [], extra = {}) => ({
   id, title, is_active: true, company_ids: companyIds, has_partner_token: true, has_login: true, has_password: true,
+  ...extra,
 });
+// Key 5 has moved to an application token and still holds its login: the only kind that can go back.
+const MOVED = { has_app_token: true, app_token_expires_at: '2027-12-27T21:00:00', app_token_expires_soon: false };
 // What the server holds, by tenant; a DELETE the server accepts removes the row.
-const keysOf = { 1: [key(5, 'Alpha keys', [7]), key(6, 'Alpha spare')], 2: [key(9, 'Beta keys')] };
+const keysOf = { 1: [key(5, 'Alpha keys', [7], MOVED), key(6, 'Alpha spare')], 2: [key(9, 'Beta keys')] };
 
 const KEYS_PATH = '/auth/admin/yclients-credentials';
 const tenantOf = (request) => request.headers?.['X-Portal-Account-Id'];
@@ -72,11 +75,13 @@ const listed = () => [...doc.querySelectorAll('#yclients-credentials-body [data-
 const rowButton = (action, id) => doc.querySelector(`#yclients-credentials-body [data-${action}-yclients-credential="${id}"]`);
 const formError = () => byId('yclients-credentials-error');
 const submit = () => fire(byId('yclients-credentials-form'), 'submit');
-const FIELDS = { title: 'title', token: 'partner-token', login: 'login', password: 'password' };
+const FIELDS = { title: 'title', appToken: 'app-token', token: 'partner-token', login: 'login', password: 'password' };
 const field = (name) => byId(`yclients-credential-${FIELDS[name]}`);
 const typed = () => Object.fromEntries(Object.keys(FIELDS).map((name) => [name, field(name).value]));
 const type = (values) => Object.entries(values).forEach(([name, value]) => { field(name).value = value; });
-const EMPTY = { title: '', token: '', login: '', password: '' };
+const EMPTY = { title: '', appToken: '', token: '', login: '', password: '' };
+const dropTokenBox = () => byId('yclients-credential-drop-app-token');
+const dropTokenOffered = () => !byId('yclients-credential-drop-app-token-label').hidden;
 const editing = () => !byId('cancel-yclients-credential-edit').hidden;
 // The browser asks before closing the tab exactly when the event is cancelled.
 const tabCloseIsPrevented = () => {
@@ -177,6 +182,35 @@ test('the password goes out as typed, the token and the login without the spaces
   assert.deepEqual(typed(), EMPTY);
 });
 
+test('an application token alone makes a new key: no partner token, login or password is asked for or sent', async () => {
+  const sentBefore = count(`POST ${KEYS_PATH}`);
+  type({ title: 'On a token', appToken: ' app-jwt ' });
+  submit();
+  await until(() => count(`POST ${KEYS_PATH}`) === sentBefore + 1, 'the key to be sent');
+
+  assert.deepEqual(page.requestsTo(`POST ${KEYS_PATH}`).at(-1).body, {
+    title: 'On a token', is_active: true, company_ids: [], portal_account_id: 1, app_token: 'app-jwt',
+  });
+  await until(() => !byId('save-yclients-credential').disabled, 'the form to settle');
+  assert.deepEqual(typed(), EMPTY);
+});
+
+test('the way back to the login is offered only to a key that still has one, and sends an empty token', async () => {
+  click(rowButton('edit', 6));
+  assert.equal(dropTokenOffered(), false, 'a key without an application token has nothing to remove');
+  click(rowButton('edit', 5));
+  assert.equal(dropTokenOffered(), true);
+
+  const sentBefore = count(`PATCH ${KEYS_PATH}/5`);
+  dropTokenBox().checked = true;
+  submit();
+  await until(() => count(`PATCH ${KEYS_PATH}/5`) === sentBefore + 1, 'the edit to be sent');
+
+  assert.equal(page.requestsTo(`PATCH ${KEYS_PATH}/5`).at(-1).body.app_token, '');
+  await until(() => !editing(), 'the form to close the edit');
+  assert.equal(dropTokenOffered(), false);
+});
+
 test('a stored key is checked by its id and nothing is deleted on the way; a key that does not connect says so', async () => {
   click(rowButton('test', 5));
   // The button is busy until the answer is handled; a click on it before that would be swallowed.
@@ -216,7 +250,7 @@ test('a refused deletion keeps the key on screen and says so', async () => {
 });
 
 test('opening a key over a started form asks first; staying keeps what was typed, leaving carries no typed secret over', async () => {
-  const started = { title: 'Half typed', token: 'half-partner', login: 'half', password: 'half-secret' };
+  const started = { title: 'Half typed', appToken: 'half-jwt', token: 'half-partner', login: 'half', password: 'half-secret' };
   type(started);
   assert.equal(tabCloseIsPrevented(), true);
 

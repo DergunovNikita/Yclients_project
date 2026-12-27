@@ -126,11 +126,13 @@
       <div class="alert error" id="yclients-credentials-error" hidden></div>
       <form class="admin-toolbar admin-toolbar--create" id="yclients-credentials-form">
         <label><span data-i18n="admin.credName">Название</span><input type="text" id="yclients-credential-title" required autocomplete="off" placeholder="Основная сеть" data-i18n-attr="placeholder:admin.credNamePlaceholder" /></label>
+        <label><span data-i18n="onboarding.appToken">Токен приложения</span><input type="password" id="yclients-credential-app-token" name="yclients_app_token" autocomplete="new-password" /></label>
         <label>Partner token<input type="password" id="yclients-credential-partner-token" name="yclients_partner_token" autocomplete="new-password" /></label>
         <label><span data-i18n="admin.credLogin">YClients login</span><input type="text" id="yclients-credential-login" name="yclients_login" autocomplete="off" /></label>
         <label><span data-i18n="admin.credPassword">YClients password</span><input type="password" id="yclients-credential-password" name="yclients_password" autocomplete="new-password" /></label>
         <label><span data-i18n="admin.branches">Филиалы</span><select id="yclients-credential-branches" multiple></select></label>
         <label><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Активен</span></label>
+        <label id="yclients-credential-drop-app-token-label" hidden><input type="checkbox" id="yclients-credential-drop-app-token" /> <span data-i18n="admin.dropAppToken">Убрать токен приложения (вернуться к логину и паролю)</span></label>
         <button type="button" class="btn btn--ghost" id="test-yclients-credential-draft" data-i18n="admin.test">Проверить</button>
         <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" hidden data-i18n="common.cancel">Отмена</button>
         <button type="submit" class="btn btn--primary" id="save-yclients-credential" data-i18n="admin.save">Сохранить</button>

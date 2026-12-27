@@ -133,7 +133,7 @@
     "loadingState": "Загружаем состояние…",
     "step1Eyebrow": "Шаг 1 из 2",
     "step1Title": "Токены доступа к YClients",
-    "step1Subhead": "Создайте партнёрский ключ и логин/пароль в админке YClients. Мы зашифруем их и используем только для синхронизации.",
+    "step1Subhead": "Выпустите токен приложения в кабинете разработчика YClients («Мои приложения» → «API-токены») и подключите приложение к своим филиалам. Мы зашифруем токен и используем его только для синхронизации.",
     "integrationTitle": "Название интеграции",
     "partnerToken": "Partner token",
     "login": "Логин",
@@ -150,7 +150,10 @@
     "doneCta": "Открыть кабинет",
     "noBranches": "YClients не вернул филиалов.",
     "branchFallback": "Филиал",
-    "selectOne": "Выберите хотя бы один филиал"
+    "selectOne": "Выберите хотя бы один филиал",
+    "appToken": "Токен приложения",
+    "legacyHint": "Partner token, логин и пароль — прежний способ, YClients отключает его 25.01.2027. Заполняйте их, только если токена приложения ещё нет.",
+    "secretsRequired": "Укажите токен приложения — или partner token, логин и пароль"
   },
   "settings": {
     "brandSuffix": "Настройки",
@@ -185,7 +188,7 @@
     "sessionsTitle": "Активные сессии",
     "logoutAll": "Выйти со всех устройств",
     "sourcesTitle": "Источники YClients",
-    "sourcesHint": "Каждая запись — отдельный набор partner_token / login / password. Один филиал может принадлежать только одной записи.",
+    "sourcesHint": "Каждая запись — отдельное подключение YClients: токен приложения или, до 25.01.2027, partner_token / login / password. Один филиал может принадлежать только одной записи.",
     "existingTitle": "Существующие интеграции",
     "addTitle": "Добавить интеграцию",
     "credTitleLabel": "Название",
@@ -783,7 +786,7 @@
     "realStaffEmailRequired": "Укажите реальный email сотрудника",
     "credentialsValid": "YClients credentials корректны",
     "selectTenantForCredentials": "Выберите business tenant для YClients credentials",
-    "newCredentialsRequired": "Для нового credentials нужны partner token, login и password",
+    "newCredentialsRequired": "Для нового подключения нужен токен приложения — или partner token, login и password",
     "credentialsUpdated": "YClients credentials обновлены",
     "credentialsSaved": "YClients credentials сохранены",
     "credentialsDeleted": "YClients credentials удалены",
@@ -800,7 +803,8 @@
     "dismissedInYclients": "Уволен в YClients · доступ закрыт",
     "dismissedInYclientsHint": "Все привязанные сотрудники YClients уволены, вход закрыт. Доступ вернётся после восстановления в YClients или открепления строки.",
     "invitesUnavailable": "Письма с приглашением на этом сервере не отправляются: передайте логин и пароль сотруднику лично.",
-    "invitesUnavailableShort": "Почта не настроена"
+    "invitesUnavailableShort": "Почта не настроена",
+    "dropAppToken": "Убрать токен приложения (вернуться к логину и паролю)"
   },
   "authErrors": {
     "invalidCredentials": "Неверный email или пароль.",
@@ -906,5 +910,10 @@
     "moduleFailed": "Не удалось загрузить модуль снимка — обновите страницу",
     "pdfFailed": "Не удалось подготовить PDF",
     "shareFailed": "Не удалось отправить. Скачайте файл и отправьте его вручную"
+  },
+  "sources": {
+    "appToken": "токен приложения",
+    "appTokenUntil": "токен приложения до {date}",
+    "appTokenExpiring": "токен приложения истекает {date} — выпустите новый в кабинете разработчика YClients"
   }
 }
