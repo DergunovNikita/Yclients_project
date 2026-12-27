@@ -15,7 +15,6 @@ from yclients_api import YClientsAPI
 TOKEN = 'application-token-value'
 PARTNER_TOKEN = 'partner-token-value'
 APP_ID = 42
-APP_JWT = jwt.encode({'application_id': APP_ID, 'exp': 1830000000}, 'k' * 32, algorithm='HS256')
 DAY = date(2026, 12, 20)
 
 
@@ -132,16 +131,18 @@ def test_a_token_that_is_not_a_jwt_is_described_instead_of_raising():
     assert TOKEN not in access_check.describe_token(TOKEN)
 
 
-def _run_main(tmp_path, monkeypatch, answer, *extra, app_token=APP_JWT):
+def _run_main(tmp_path, monkeypatch, answer, *extra, application_id=APP_ID):
     """Run the script with both token files against a fake session; returns the exit code and the session."""
     app_file = tmp_path / 'app'
-    app_file.write_text(f'{app_token}\n', encoding='utf-8')
+    app_file.write_text(f'{TOKEN}\n', encoding='utf-8')
     partner_file = tmp_path / 'partner'
     partner_file.write_text(f'{PARTNER_TOKEN}\n', encoding='utf-8')
     session = _Session(answer)
     monkeypatch.setattr(access_check.requests, 'Session', lambda: session)
     monkeypatch.setattr(access_check.time, 'sleep', lambda _seconds: None)
     argv = ['--token-file', str(app_file), '--partner-token-file', str(partner_file), '--day', DAY.isoformat()]
+    if application_id is not None:
+        argv += ['--application-id', str(application_id)]
     return access_check.main([*argv, '--company-ids', '7,8', *extra]), session
 
 
@@ -157,7 +158,7 @@ def test_each_token_goes_only_to_its_own_methods(tmp_path, monkeypatch):
         assert headers['Authorization'] == f'Bearer {PARTNER_TOKEN}'
     for url, headers, _params in branch_data:
         assert url.startswith('https://partner-api.yclients.ru/api/v1/')
-        assert headers['Authorization'] == f'Bearer {APP_JWT}'
+        assert headers['Authorization'] == f'Bearer {TOKEN}'
 
 
 def test_connection_only_reads_no_branch_data(tmp_path, monkeypatch):
@@ -188,10 +189,10 @@ def test_a_rejected_partner_token_stops_after_the_first_question(tmp_path, monke
     assert len(session.calls) == 1
 
 
-def test_a_token_without_an_application_asks_the_marketplace_nothing(tmp_path, monkeypatch):
-    """Without the application's number the request would go out for «application/None»."""
+def test_a_connection_question_without_the_application_number_is_refused(tmp_path, monkeypatch):
+    """The number is not in the token (its claim is a UUID): without it the request would ask for «application/None»."""
     with pytest.raises(SystemExit):
-        _run_main(tmp_path, monkeypatch, _granted, '--connection-only', app_token=TOKEN)
+        _run_main(tmp_path, monkeypatch, _granted, '--connection-only', application_id=None)
 
 
 def _sync_client_paths() -> set[str]:

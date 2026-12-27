@@ -5,9 +5,11 @@ the application token, sent alone as ``Authorization: Bearer <jwt>`` to the part
 of those methods once per branch for a single day and prints only the HTTP status and the number of rows — never
 the rows themselves and never the token. It writes nothing and does not touch the database.
 
-An application reads a branch only after it is connected to it. With ``--partner-token-file`` the script first
-asks the marketplace, with the partner token, where the application is installed, and prints the fields of that
-connection record (its own status, not branch data); ``--connection-only`` stops there.
+An application reads a branch only after it is connected to it. With ``--partner-token-file`` and
+``--application-id`` the script first asks the marketplace, with the partner token, where the application is
+installed, and prints the fields of that connection record (its own status, not branch data);
+``--connection-only`` stops there. The marketplace knows an application by its number (the digits in the
+application's link); the ``application_id`` claim inside an application token is a different, UUID identifier.
 
 Tokens are read from files or from ``YCLIENTS_APP_TOKEN`` / ``YCLIENTS_PARTNER_TOKEN``, never from the command
 line (which would leave them in the shell history and in ``ps``). Branch ids are YClients ids
@@ -112,15 +114,6 @@ def connection_checks(app_id: int, company_ids: list[int]) -> list[Check]:
             for company_id in company_ids
         ),
     ]
-
-
-def application_id(token: str) -> int | None:
-    """The application a token was issued for, read from its claims with the signature unchecked."""
-    try:
-        value = jwt.decode(token, options={'verify_signature': False}).get('application_id')
-    except jwt.PyJWTError:
-        return None
-    return int(value) if str(value).isdigit() else None
 
 
 def describe_token(token: str) -> str:
@@ -282,28 +275,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f'File holding the partner token: also ask where the application is installed (or {PARTNER_TOKEN_ENV})',
     )
     parser.add_argument(
+        '--application-id', type=int, help='Marketplace number of the application (the digits in its link)'
+    )
+    parser.add_argument(
         '--connection-only', action='store_true', help='Ask only where the application is installed, no branch data'
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.ask_connection = bool(args.connection_only or args.partner_token_file or args.application_id)
+    if args.ask_connection and args.application_id is None:
+        parser.error('--application-id is required to ask where the application is installed')
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     token = read_token(args.token_file)
     day = args.day or utcnow().date() - timedelta(days=1)
-    ask_connection = bool(args.connection_only or args.partner_token_file or os.environ.get(PARTNER_TOKEN_ENV))
     print(f'Адрес: {ROOT_URL}')
     print(f'Токен приложения: {describe_token(token)}')
     outcomes: list[Outcome] = []
     with requests.Session() as session:
-        if ask_connection:
+        if args.ask_connection:
             partner_token = read_token(args.partner_token_file, PARTNER_TOKEN_ENV)
-            app_id = application_id(token)
-            if app_id is None:
-                raise SystemExit('В токене приложения нет номера приложения — спросить о подключении не о чем')
             print(f'Токен партнёра: {describe_token(partner_token)}')
             print('\nПодключение приложения к филиалам')
-            outcomes += run_connection_checks(session, partner_token, app_id, args.company_ids)
+            outcomes += run_connection_checks(session, partner_token, args.application_id, args.company_ids)
         if not args.connection_only:
             print(f'\nДень для записей, оплат, товаров, отзывов, графиков и аналитики: {day.isoformat()}')
             outcomes += run_checks(session, token, args.company_ids, day)
