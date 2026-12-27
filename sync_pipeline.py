@@ -24,6 +24,7 @@ from data_sources import SOURCE_YCLIENTS, adapter_from_payload
 from yclients_api import YClientsAPI
 from yclients_credentials import (
     YClientsCredentialValue,
+    app_token_expiry_notice,
     load_active_credentials_sync,
     mark_credential_failure_sync,
     mark_credential_success_sync,
@@ -784,6 +785,11 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
 
     groups = api.get_groups()
     if not groups:
+        if groups is not None and getattr(api, 'app_token', None):
+            # YClients answers an application token with an empty list of networks (measured 2026-12-28), while the
+            # branches themselves read fine: the stored branches stay as they are, and nothing here is broken.
+            print("  Токен приложения не видит список сетей — филиалы остаются как сохранены")
+            return True
         return False
 
     print(f"  Найдено сетей: {len(groups)}")
@@ -1994,6 +2000,8 @@ def execute_sync(
 
     db = database.get_db()
     step_results: list[dict] = []
+    # What the owner must act on though no step failed; travels with the result into the notification.
+    notices: list[str] = []
     overall_success = False
     companies_count = 0
 
@@ -2083,6 +2091,10 @@ def execute_sync(
             print(f"\n{'=' * 60}")
             print(f"  Тенант {tenant_label}")
             print(f"{'=' * 60}")
+            notice = app_token_expiry_notice(credential)
+            if notice:
+                print(f"! {notice}")
+                notices.append(notice)
 
             auth_error: str | None = None
             try:
@@ -2242,6 +2254,7 @@ def execute_sync(
         'window_start': (result_window_start or default_start).isoformat(),
         'window_end': ed,
         'companies_count': companies_count,
+        'notices': notices,
     }
 
 

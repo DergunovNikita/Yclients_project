@@ -67,10 +67,28 @@ def app_token_expiry(token: str) -> datetime | None:
         return None
 
 
+def _expires_soon(expires_at: datetime | None) -> bool:
+    return expires_at is not None and expires_at - utcnow() <= APP_TOKEN_EXPIRY_WARNING
+
+
 def app_token_expires_soon(credential: YClientsCredential) -> bool:
     """Whether the stored token is within the warning window of its expiry (or already past it)."""
-    expires_at = credential.app_token_expires_at
-    return bool(credential.app_token_encrypted and expires_at and expires_at - utcnow() <= APP_TOKEN_EXPIRY_WARNING)
+    return bool(credential.app_token_encrypted) and _expires_soon(credential.app_token_expires_at)
+
+
+def app_token_expiry_notice(credential: YClientsCredentialValue) -> str | None:
+    """Line for the sync log and its notification while the token is in the warning window; None otherwise.
+
+    The sync is the only thing that runs every hour: without this line the owner would learn about an expired
+    token from the first failed run.
+    """
+    expires_at = app_token_expiry(credential.app_token) if credential.app_token else None
+    if not _expires_soon(expires_at):
+        return None
+    return (
+        f'Токен приложения YClients «{credential.title}» действует до {expires_at:%d.%m.%Y} — '
+        'выпустите новый в кабинете разработчика и сохраните его в портале'
+    )
 
 
 def has_login_secrets(credential: YClientsCredential) -> bool:

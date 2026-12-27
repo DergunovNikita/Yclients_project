@@ -47,6 +47,7 @@ def run_sync_job(
     notifier = TelegramNotifier(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)
     scoped = bool(portal_account_id or credential_id or company_ids)
     step_results = []
+    notices: list[str] = []
     warning_count = 0
     finished_status = 'failed'
     finished_message = 'Sync interrupted'
@@ -127,6 +128,7 @@ def run_sync_job(
                         database=database,
                     )
                     step_results = list(sync_result.get('step_results', []))
+                    notices = list(sync_result.get('notices', []))
 
                     warning_count = sum(1 for item in step_results if not item.get('success'))
                     finished_status = 'success' if sync_result.get('success') else 'failed'
@@ -182,6 +184,7 @@ def run_sync_job(
                     log_path=log_path,
                     warning_count=warning_count,
                     error_message=None if finished_status == 'success' else finished_message,
+                    notices=notices,
                 )
                 notifier.send(message)
             except Exception:
