@@ -18,7 +18,7 @@ from portal_tenant_ownership import (
     reassign_branch_from_admin_only_tenant,
 )
 from yclients_api import YClientsAPI
-from yclients_credentials import decrypt_secret
+from yclients_credentials import decrypted_credential
 
 SOURCE_YCLIENTS = 'yclients'
 # The invented branches of the demo tenant: no adapter serves them, a sync and a production write skip them.
@@ -130,33 +130,30 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
         login: str,
         password: str,
         *,
+        app_token: str | None = None,
         api_factory: Callable[..., YClientsAPI] | None = None,
         **api_kwargs,
     ):
         self.partner_token = partner_token
         self.login = login
         self.password = password
+        # Set → the JWT scheme: the client works on this token alone and the three above are not used.
+        self.app_token = app_token or None
         self._api_factory = api_factory or YClientsAPI
         self._api_kwargs = api_kwargs
         self._api = None
 
     @classmethod
     def from_credential(cls, credential: YClientsCredential, **api_kwargs) -> 'YClientsDataSourceAdapter':
-        return cls(
-            decrypt_secret(credential.partner_token_encrypted),
-            decrypt_secret(credential.login_encrypted),
-            decrypt_secret(credential.password_encrypted),
-            **api_kwargs,
-        )
+        value = decrypted_credential(credential)
+        return cls(value.partner_token, value.login, value.password, app_token=value.app_token, **api_kwargs)
 
     def build_sync_client(self):
         if self._api is None:
-            self._api = self._api_factory(
-                self.partner_token,
-                self.login,
-                self.password,
-                **self._api_kwargs,
-            )
+            api_kwargs = dict(self._api_kwargs)
+            if self.app_token:
+                api_kwargs['app_token'] = self.app_token
+            self._api = self._api_factory(self.partner_token, self.login, self.password, **api_kwargs)
         return self._api
 
     def authenticate(self) -> bool:
@@ -300,21 +297,23 @@ def normalize_source_type(source_type: str | None) -> str:
 def adapter_from_payload(
     source_type: str | None,
     *,
-    partner_token: str,
-    login: str,
-    password: str,
+    partner_token: str = '',
+    login: str = '',
+    password: str = '',
+    app_token: str | None = None,
     **api_kwargs,
 ) -> DataSourceAdapter:
     normalize_source_type(source_type)  # the only supported type is YClients; anything else is a 400
-    return YClientsDataSourceAdapter(partner_token, login, password, **api_kwargs)
+    return YClientsDataSourceAdapter(partner_token, login, password, app_token=app_token, **api_kwargs)
 
 
 def authenticated_adapter_from_payload(
     source_type: str | None,
     *,
-    partner_token: str,
-    login: str,
-    password: str,
+    partner_token: str = '',
+    login: str = '',
+    password: str = '',
+    app_token: str | None = None,
     **api_kwargs,
 ) -> DataSourceAdapter:
     """Build an adapter for the given credentials and reject them if they do not authenticate."""
@@ -323,6 +322,7 @@ def authenticated_adapter_from_payload(
         partner_token=partner_token,
         login=login,
         password=password,
+        app_token=app_token,
         **api_kwargs,
     )
     if not adapter.authenticate():

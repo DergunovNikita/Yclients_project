@@ -206,3 +206,17 @@ async def test_a_company_taken_over_by_another_tenant_loses_the_old_tenants_grou
     await async_session.commit()
 
     assert (await async_session.execute(select(KpiGroupService))).scalars().all() == []
+
+
+def test_the_adapter_hands_the_application_token_to_the_client_only_when_there_is_one():
+    """A credential of the JWT scheme builds a client on its token; the old scheme builds it exactly as before."""
+    built = []
+
+    def factory(*args, **kwargs):
+        built.append(kwargs)
+        return FakeYClientsAPI(*args)
+
+    YClientsDataSourceAdapter('', '', '', app_token='app-jwt', api_factory=factory, timeout=5).build_sync_client()
+    YClientsDataSourceAdapter('partner', 'login', 'password', api_factory=factory, timeout=5).build_sync_client()
+
+    assert built == [{'timeout': 5, 'app_token': 'app-jwt'}, {'timeout': 5}]

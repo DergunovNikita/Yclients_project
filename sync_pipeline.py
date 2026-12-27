@@ -653,6 +653,7 @@ def build_api_for_credential(credential: YClientsCredentialValue) -> YClientsAPI
         partner_token=credential.partner_token,
         login=credential.login,
         password=credential.password,
+        app_token=credential.app_token,
         request_delay=YCLIENTS_REQUEST_DELAY,
         timeout=YCLIENTS_TIMEOUT,
         retry_total=YCLIENTS_RETRY_TOTAL,

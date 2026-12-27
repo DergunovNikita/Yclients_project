@@ -7,9 +7,11 @@ import hashlib
 import logging
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Iterable
 
+import jwt
 from cryptography.fernet import Fernet
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -42,6 +44,32 @@ class YClientsCredentialValue:
     password: str
     company_ids: tuple[int, ...] = ()
     portal_account_id: int | None = None
+    # Set on a credential of the JWT scheme: it is then the only secret, the three above are empty and unused.
+    app_token: str | None = None
+
+
+def app_token_expiry(token: str) -> datetime | None:
+    """When a YClients JWT stops working (naive UTC), read from its `exp` claim with the signature unchecked.
+
+    The signature is YClients' to check; the date only feeds the «token is about to expire» warning.
+    """
+    try:
+        expires = jwt.decode(token, options={'verify_signature': False}).get('exp')
+    except jwt.PyJWTError:
+        return None
+    if isinstance(expires, bool) or not isinstance(expires, int | float):
+        return None
+    try:
+        return datetime.fromtimestamp(expires, UTC).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def has_login_secrets(credential: YClientsCredential) -> bool:
+    """Whether the credential can still work the old way: partner token, login and password are all stored."""
+    return bool(
+        credential.partner_token_encrypted and credential.login_encrypted and credential.password_encrypted
+    )
 
 
 @lru_cache(maxsize=4)
@@ -104,6 +132,10 @@ def encrypt_secret(value: str) -> str:
     return _fernet().encrypt(value.encode('utf-8')).decode('ascii')
 
 
+def _encrypted_or_none(value: str) -> str | None:
+    return encrypt_secret(value) if value else None
+
+
 def _decrypt_secret_with_source(value: str) -> tuple[str, bool]:
     encrypted = value.encode('ascii')
     try:
@@ -134,6 +166,10 @@ def credential_payload(
         'has_partner_token': bool(credential.partner_token_encrypted),
         'has_login': bool(credential.login_encrypted),
         'has_password': bool(credential.password_encrypted),
+        'has_app_token': bool(credential.app_token_encrypted),
+        'app_token_expires_at': (
+            credential.app_token_expires_at.isoformat() if credential.app_token_expires_at else None
+        ),
         'last_used_at': credential.last_used_at.isoformat() if credential.last_used_at else None,
         'last_error_at': credential.last_error_at.isoformat() if credential.last_error_at else None,
         'last_error': credential.last_error,
@@ -147,6 +183,23 @@ def decrypted_credential(
     credential: YClientsCredential,
     company_ids: Iterable[int] = (),
 ) -> YClientsCredentialValue:
+    if credential.app_token_encrypted:
+        # The JWT works alone, so the old three are not read: a key they can no longer be decrypted with (a rotated
+        # one, a copy of the base without the production key) does not stop a credential that has moved on.
+        app_token, app_old = _decrypt_secret_with_source(credential.app_token_encrypted)
+        if app_old:
+            credential.app_token_encrypted = encrypt_secret(app_token)
+            credential.updated_at = utcnow()
+        return YClientsCredentialValue(
+            id=credential.id,
+            title=credential.title,
+            partner_token='',
+            login='',
+            password='',
+            company_ids=tuple(sorted(int(item) for item in company_ids)),
+            portal_account_id=credential.portal_account_id,
+            app_token=app_token,
+        )
     partner_token, partner_old = _decrypt_secret_with_source(credential.partner_token_encrypted)
     login, login_old = _decrypt_secret_with_source(credential.login_encrypted)
     password, password_old = _decrypt_secret_with_source(credential.password_encrypted)
@@ -357,14 +410,20 @@ def new_credential(
     login: str,
     password: str,
     is_active: bool = True,
+    *,
+    app_token: str | None = None,
 ) -> YClientsCredential:
+    """A credential of either scheme: an application token alone, the old three secrets, or both (a way back)."""
     now = utcnow()
+    app_token = (app_token or '').strip()
     return YClientsCredential(
         portal_account_id=portal_account_id,
         title=title.strip(),
-        partner_token_encrypted=encrypt_secret(partner_token.strip()),
-        login_encrypted=encrypt_secret(login.strip()),
-        password_encrypted=encrypt_secret(password),
+        partner_token_encrypted=_encrypted_or_none(partner_token.strip()),
+        login_encrypted=_encrypted_or_none(login.strip()),
+        password_encrypted=_encrypted_or_none(password),
+        app_token_encrypted=_encrypted_or_none(app_token),
+        app_token_expires_at=app_token_expiry(app_token) if app_token else None,
         is_active=is_active,
         created_at=now,
         updated_at=now,
@@ -378,8 +437,14 @@ def update_credential_secrets(
     partner_token: str | None = None,
     login: str | None = None,
     password: str | None = None,
+    app_token: str | None = None,
     is_active: bool | None = None,
 ) -> None:
+    """Change what is given. An empty `app_token` removes the stored one: the credential goes back to the login."""
+    if app_token is not None:
+        app_token = app_token.strip()
+        credential.app_token_encrypted = _encrypted_or_none(app_token)
+        credential.app_token_expires_at = app_token_expiry(app_token) if app_token else None
     if title is not None:
         credential.title = title.strip()
     if partner_token is not None:
@@ -390,7 +455,7 @@ def update_credential_secrets(
         credential.password_encrypted = encrypt_secret(password)
     if is_active is not None:
         credential.is_active = bool(is_active)
-    if partner_token is not None or login is not None or password is not None:
+    if partner_token is not None or login is not None or password is not None or app_token is not None:
         credential.needs_reauth = False
         credential.last_error = None
         credential.last_error_at = None

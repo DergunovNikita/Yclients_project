@@ -1,11 +1,13 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
+import jwt
 import pytest
 from cryptography.fernet import InvalidToken
 
 from helpers import sqlite_session_with_system
 from models import PortalAccount, YClientsCredential, YClientsCredentialCompany
 from yclients_credentials import (
+    credential_payload,
     decrypt_secret,
     decrypted_credential,
     encrypt_secret,
@@ -16,6 +18,8 @@ from yclients_credentials import (
     mark_credential_failure_sync,
     mark_credential_success_async,
     mark_credential_success_sync,
+    new_credential,
+    update_credential_secrets,
 )
 
 
@@ -193,3 +197,64 @@ def test_a_rotated_key_decrypts_through_the_old_key_and_the_stored_value_is_reen
     # Re-encrypted under the new key: it no longer needs the old one.
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', '')
     assert decrypt_secret(credential.login_encrypted) == 'login-1'
+
+
+def _jwt(expires_at: datetime) -> str:
+    """A token that expires at the given naive-UTC moment, as the portal stores it."""
+    return jwt.encode({'exp': int(expires_at.replace(tzinfo=UTC).timestamp())}, 'k' * 32, algorithm='HS256')
+
+
+def test_a_credential_with_an_application_token_is_read_without_its_login_secrets(monkeypatch):
+    """The JWT works alone, so secrets the current key cannot open must not stop the credential.
+
+    Catches the loader decrypting the old three anyway: after a key change (or on a copy of the base made with
+    another key) every tenant that has already moved to the token would be skipped as «decrypt failed».
+    """
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'first-key')
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY_OLD', '')
+    credential = _credential(
+        partner_token_encrypted='sealed-with-another-key',
+        login_encrypted='sealed-with-another-key',
+        password_encrypted='sealed-with-another-key',
+        app_token_encrypted=encrypt_secret('app-jwt'),
+    )
+
+    value = decrypted_credential(credential, [3, 1])
+
+    assert value.app_token == 'app-jwt'
+    assert (value.partner_token, value.login, value.password) == ('', '', '')
+    assert value.company_ids == (1, 3)
+
+
+def test_removing_the_application_token_returns_the_credential_to_its_login(monkeypatch):
+    """The way back before YClients switches the old tokens off: an empty token, and the login is used again."""
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'first-key')
+    expires_at = datetime(2027, 12, 27, 21, 0, 0)
+    credential = new_credential(1, 'Main', 'partner-1', 'login-1', 'password-1', app_token=_jwt(expires_at))
+    assert decrypted_credential(credential).app_token is not None
+    credential.needs_reauth = True
+
+    update_credential_secrets(credential, app_token='')
+
+    value = decrypted_credential(credential)
+    assert value.app_token is None
+    assert (value.partner_token, value.login, value.password) == ('partner-1', 'login-1', 'password-1')
+    assert credential.app_token_expires_at is None
+    assert credential.needs_reauth is False
+
+
+def test_a_token_only_credential_stores_no_login_secrets_and_knows_when_the_token_expires(monkeypatch):
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'first-key')
+    expires_at = datetime(2027, 12, 27, 21, 0, 0)
+
+    credential = new_credential(1, 'Main', '', '', '', app_token=_jwt(expires_at))
+
+    payload = credential_payload(credential, [])
+    assert (credential.partner_token_encrypted, credential.login_encrypted, credential.password_encrypted) == (
+        None, None, None,
+    )
+    assert payload['has_app_token'] is True
+    assert payload['has_login'] is False
+    assert payload['app_token_expires_at'] == expires_at.isoformat()
+    # A value that is not a JWT is still stored (YClients decides whether it works); it just has no known expiry.
+    assert new_credential(1, 'Main', '', '', '', app_token='opaque').app_token_expires_at is None
