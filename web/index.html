@@ -58,7 +58,7 @@
       <a class="tab" href="#review-facts" data-view-link="reviewFacts" data-i18n="dash.tabReviewFacts">Отзывы факт</a>
       <a class="tab" href="#opz-facts" data-view-link="opzFacts" data-i18n="dash.tabOpzFacts" hidden>ОПЗ доп.</a>
       <a class="tab" href="#yandex-pay" data-view-link="yandexPay" data-i18n="dash.tabYandexPay" hidden>Яндекс Пэй</a>
-      <a class="tab" href="/reports" data-view-link="reports" data-i18n="dash.tabReports">Отчеты</a>
+      <a class="tab" href="/reports" data-view-link="reports" data-i18n="dash.tabReports">Отчёты</a>
     </nav>
 
     <div class="alert" id="error"></div>
@@ -543,10 +543,10 @@
     </section>
 
     <section class="view" id="reports-view">
-      <section class="toolbar reports-toolbar" id="reports-catalog-toolbar" data-i18n-attr="aria-label:dash.ariaCatalogFilters" aria-label="Фильтры каталога отчетов">
+      <section class="toolbar reports-toolbar" id="reports-catalog-toolbar" data-i18n-attr="aria-label:dash.ariaCatalogFilters" aria-label="Фильтры каталога отчётов">
         <label>
           <span data-i18n="dash.search">Поиск</span>
-          <input type="search" id="reports-search" placeholder="Название или ID отчета" data-i18n-attr="placeholder:dash.searchReport" autocomplete="off" />
+          <input type="search" id="reports-search" placeholder="Название или ID отчёта" data-i18n-attr="placeholder:dash.searchReport" autocomplete="off" />
         </label>
         <label>
           <span data-i18n="dash.group">Группа</span>
@@ -575,7 +575,7 @@
 
       <div class="panel wide" id="reports-catalog-panel">
         <div class="panel-title">
-          <h2 data-i18n="dash.reportsCatalog">Каталог отчетов</h2>
+          <h2 data-i18n="dash.reportsCatalog">Каталог отчётов</h2>
           <span class="meta" id="reports-count"></span>
         </div>
         <div id="reports-catalog"></div>
@@ -584,13 +584,13 @@
       <section class="reports-viewer" id="reports-viewer" aria-live="polite">
         <div class="reports-viewer__head">
           <div>
-            <h2 id="reports-viewer-title" data-i18n="dash.report">Отчет</h2>
+            <h2 id="reports-viewer-title" data-i18n="dash.report">Отчёт</h2>
             <p class="subhead" id="reports-viewer-subtitle"></p>
           </div>
           <button type="button" class="secondary" id="reports-viewer-back" data-i18n="dash.toCatalog">К каталогу</button>
         </div>
 
-        <section class="report-filter-row" data-i18n-attr="aria-label:dash.ariaReportFilters" aria-label="Фильтры отчета">
+        <section class="report-filter-row" data-i18n-attr="aria-label:dash.ariaReportFilters" aria-label="Фильтры отчёта">
           <label>
             <span data-i18n="dash.month">Месяц</span>
             <input
@@ -621,7 +621,7 @@
             <select id="report-level" multiple></select>
           </label>
           <label>
-            <span data-i18n="dash.granularity">Гранулярность</span>
+            <span data-i18n="dash.granularity">Детализация</span>
             <select id="report-granularity">
               <option value="day" data-i18n="dash.day">День</option>
               <option value="week" data-i18n="dash.week">Неделя</option>
@@ -631,10 +631,18 @@
           <button type="button" id="report-refresh" data-i18n="dash.refresh">Обновить</button>
           <button type="button" class="secondary" id="report-data-labels" aria-pressed="false" data-i18n="dash.values">Значения</button>
           <div class="report-compare-row">
-            <label class="checkline">
-              <input type="checkbox" id="report-compare-enabled" />
-              <span data-i18n="dash.comparePeriod">Сравнить период</span>
-            </label>
+            <div class="report-compare-base">
+              <label class="checkline">
+                <input type="checkbox" id="report-compare-enabled" />
+                <span data-i18n="dash.comparePeriod">Сравнить период</span>
+              </label>
+              <select id="report-compare-mode" data-i18n-attr="aria-label:dash.compareBase" aria-label="База сравнения">
+                <option value="previous" data-i18n="dash.compareModePrevious">Предыдущий период</option>
+                <option value="year" data-i18n="dash.compareModeYear">Год назад</option>
+                <option value="year_weekday" data-i18n="dash.compareModeYearWeekday">Год назад, те же дни недели</option>
+                <option value="custom" data-i18n="dash.compareModeCustom">Свои даты</option>
+              </select>
+            </div>
             <label>
               <span data-i18n="dash.compareWith">Сравнить с</span>
               <input type="date" id="report-compare-start" />
@@ -677,7 +685,7 @@
   >
     <div class="unsaved-changes-dialog__content">
       <h2 id="unsaved-changes-title" data-i18n="dash.unsavedChangesTitle">Несохранённые изменения</h2>
-      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохраненные изменения будут потеряны</p>
+      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохранённые изменения будут потеряны</p>
       <form method="dialog" class="unsaved-changes-dialog__actions">
         <button type="submit" class="secondary" value="leave" data-i18n="dash.unsavedChangesLeave">Перейти</button>
         <button type="submit" value="stay" data-i18n="dash.unsavedChangesStay" autofocus>Остаться</button>

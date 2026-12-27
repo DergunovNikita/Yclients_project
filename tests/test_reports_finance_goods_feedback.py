@@ -197,6 +197,20 @@ async def test_financial_and_goods_periods_keep_quiet_days_on_the_axis(async_ses
 
 
 @pytest.mark.asyncio
+async def test_a_report_names_the_business_day_its_facts_were_read_on(async_session, freeze_now):
+    """The page marks the bucket that is still running by this day. It is the branch's day, not the UTC one: at
+    22:00 UTC Moscow is already in tomorrow, and a UTC date would mark a day that is over and leave today as final."""
+    await _seed(async_session)
+    freeze_now(datetime(2025, 1, 12, 22, 0))
+
+    window = (date(2025, 1, 9), date(2025, 1, 13))
+
+    report = await _report(async_session, 'financial_overview', window, granularity='day')
+
+    assert report['period']['today'] == '2025-01-13'
+
+
+@pytest.mark.asyncio
 async def test_goods_merge_titles_across_branches(async_session):
     await _seed(async_session)
 

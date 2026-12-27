@@ -1,4 +1,5 @@
-/* Report tables: heat shading (peak_load) and data bars (ranking tables). Levels come inline from ranking.js. */
+/* Report tables: heat shading (peak_load) and data bars (ranking tables), levels inline from ranking.js; sortable
+   headers (tableSort.css) and the search field of the panel head. */
 
 /* Capped at 25 %: --text keeps >= 6.8:1 on the darkest shade in both themes (checked on surface and stripe rows). */
 .reports-table td.reports-heat {
@@ -12,4 +13,56 @@
 
 .reports-table td.reports-bar {
   background-image: linear-gradient(90deg, var(--data-bar) calc(var(--bar-level) * 100%), transparent 0);
+}
+
+/* The dashboard's `button` rule gives every button a 40px floor: a header is not one of those. */
+.reports-table .sort-button {
+  min-height: 0;
+}
+
+/* The arrow goes before the text, so the header text ends where the numbers under it do. */
+.reports-table th.number .sort-button {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.reports-table th.number .sort-button::after {
+  order: -1;
+}
+
+/* A header that wraps fills its cell: an arrow before it would stand beside the previous column's text. */
+.reports-table.reports-table--wrap-headers th.number .sort-button::after {
+  order: 0;
+}
+
+.reports-panel__actions .reports-table-search {
+  width: 200px;
+  min-height: 34px;
+  padding: 4px 9px;
+}
+
+@media (max-width: 560px) {
+  /* The tools take the line under the title, from its left edge to the right one: the row count on the left, the
+     button on the right, a field across the whole line. Pushed to the right they made a ragged column. */
+  .reports-panel .reports-panel__actions {
+    flex: 1 1 100%;
+    min-width: 0;
+    justify-content: space-between;
+  }
+
+  .reports-panel__actions .reports-ranking-control {
+    flex: 1 1 100%;
+  }
+
+  .reports-panel__actions .reports-ranking-control select {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+
+  .reports-panel__actions .reports-table-search {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
 }

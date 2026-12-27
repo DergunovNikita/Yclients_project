@@ -10,7 +10,16 @@ import dashboard_service
 import reports_services
 from report_helpers import cards as _cards, note_titles, notes_titled, table as _table
 from report_payload import ReportRequest
-from models import Appointment, Company, FinancialTransaction, Group, ServiceCatalog, Staff, Transaction
+from models import (
+    Appointment,
+    Company,
+    FinancialTransaction,
+    Group,
+    PlanMetric,
+    ServiceCatalog,
+    Staff,
+    Transaction,
+)
 
 NOW = datetime(2026, 9, 15, 12, 0)
 DAY = date(2026, 8, 10)
@@ -241,6 +250,83 @@ async def test_staff_services_filter_keeps_only_that_master(seeded):
 
     assert {row['staff_name'] for row in rows} == {'Boris'}
     assert _cards(data)['Выручка услуг'] == 1300.0
+
+
+async def _add_administrator_visit(db, *, position='Администратор'):
+    """Visit 6: Wax by staff 3 (Vera), 300 paid."""
+    db.add(Staff(id=3, name='Vera', position=position, company_id=1))
+    await db.flush()
+    db.add_all([_visit(6, 3), _line(11, 6, 12, 'Wax'), _payment(10, 6, 12, 300.0)])
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_administrator_as_a_master_gets_her_own_table_and_the_total_still_matches_the_overview(
+    seeded, monkeypatch,
+):
+    """An administrator listed among the masters skews the masters' picture; dropped rows would break the total."""
+    monkeypatch.setattr(dashboard_service, 'factual_now', lambda: NOW)
+    await _add_administrator_visit(seeded)
+    overview = await dashboard_service.fetch_summary(seeded, *WINDOW, 1, factual_at=NOW)
+
+    data = await _report(seeded, 'service_staff_profit')
+    master_rows = _table(data, 'staff_services')['rows']
+    administrator_rows = _table(data, 'administrator_services')['rows']
+
+    assert 'Vera' not in {row['staff_name'] for row in master_rows}
+    assert [(row['staff_name'], row['title'], row['revenue']) for row in administrator_rows] == [('Vera', 'Wax', 300.0)]
+    cards = _cards(data)
+    assert cards['Мастеров'] == 2
+    assert cards['Выручка услуг'] == overview['revenue']['service_revenue'] == 6300.0
+    assert cards['Услуг оказано'] == overview['revenue']['service_count'] == 10.0
+    assert len(notes_titled(data, reports_services.NOTE_ADMINISTRATORS_APART)) == 1
+
+
+@pytest.mark.asyncio
+async def test_report_without_administrators_carries_an_empty_hidden_table_and_no_note(seeded):
+    data = await _report(seeded, 'service_staff_profit')
+    administrator_table = _table(data, 'administrator_services')
+
+    assert administrator_table['rows'] == []
+    assert administrator_table['hide_when_empty'] is True
+    assert notes_titled(data, reports_services.NOTE_ADMINISTRATORS_APART) == []
+
+
+@pytest.mark.asyncio
+async def test_month_role_comes_from_the_plan_not_from_the_position(seeded):
+    """The plan calls Vera a barber this month: the position alone must not send her work to the administrators."""
+    await _add_administrator_visit(seeded)
+    seeded.add(PlanMetric(
+        period_start=WINDOW[0], period_end=WINDOW[1], company_id=1, staff_id=3, staff_category='barber',
+        metric_code='clients', value=10.0, source='google_sheet', updated_at=NOW,
+    ))
+    await seeded.commit()
+
+    data = await _report(seeded, 'service_staff_profit')
+
+    assert 'Vera' in {row['staff_name'] for row in _table(data, 'staff_services')['rows']}
+    assert _table(data, 'administrator_services')['rows'] == []
+    assert _cards(data)['Мастеров'] == 3
+
+
+@pytest.mark.asyncio
+async def test_employee_who_changed_role_inside_the_window_stays_with_the_masters(seeded):
+    """July as a barber, August as an administrator: a window over both holds her own work as a master."""
+    await _add_administrator_visit(seeded)
+    seeded.add(PlanMetric(
+        period_start=date(2026, 7, 1), period_end=date(2026, 7, 31), company_id=1, staff_id=3,
+        staff_category='barber', metric_code='clients', value=10.0, source='google_sheet', updated_at=NOW,
+    ))
+    await seeded.commit()
+
+    both_months = await dashboard_reports.fetch_report_data(
+        seeded, 'service_staff_profit', date(2026, 7, 1), WINDOW[1], company_id=1,
+    )
+    august = await _report(seeded, 'service_staff_profit')
+
+    assert 'Vera' in {row['staff_name'] for row in _table(both_months, 'staff_services')['rows']}
+    assert _table(both_months, 'administrator_services')['rows'] == []
+    assert [row['staff_name'] for row in _table(august, 'administrator_services')['rows']] == ['Vera']
 
 
 @pytest.mark.asyncio

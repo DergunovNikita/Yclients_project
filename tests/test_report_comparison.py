@@ -20,6 +20,16 @@ from models import Appointment, Client, Company, Group, Staff
 from report_payload import ReportCalculationError, ReportInputError
 
 
+@pytest.fixture(autouse=True)
+def no_branch_probe(monkeypatch):
+    """Tests here feed `fetch_report_data` canned payloads and no database: the probe for branches that do not span
+    both windows has nothing to read. It has its own tests in `test_report_comparison_branches.py`."""
+    async def no_branches(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(dashboard_reports, '_branches_uneven_between_windows', no_branches)
+
+
 def _payload(**overrides):
     base = {
         'period': {'start': '2026-09-01', 'end': '2026-09-30', 'granularity': 'day'},

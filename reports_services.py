@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import and_, case, func, select
@@ -12,7 +13,7 @@ from dashboard_filters import (
     transaction_service_catalog_join,
 )
 from dashboard_service import fetch_top_services
-from models import Appointment, ServiceCatalog, Transaction
+from models import Appointment, ServiceCatalog, Staff, Transaction, is_service_staff_name
 from report_common import percent
 from report_payload import (
     MONEY_FORMAT,
@@ -26,6 +27,7 @@ from report_payload import (
     table,
     top_rows,
 )
+from staff_roles import staff_role_periods_by_company
 
 CHART_ROWS = 12
 # Pairs of ~200 services are tens of thousands of rows; a table nobody can read helps nobody.
@@ -33,6 +35,15 @@ COMBO_TABLE_LIMIT = 50
 # Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
 # note is absent into one that passes for any reason.
 NOTE_PAIRS_CAPPED = 'Показаны самые частые пары'
+NOTE_ADMINISTRATORS_APART = 'Администраторы — отдельной таблицей'
+
+STAFF_SERVICE_COLUMNS = (
+    ('company_title', 'Филиал', TEXT_FORMAT),
+    ('title', 'Услуга', TEXT_FORMAT),
+    ('sold', 'Кол-во', NUMBER_FORMAT),
+    ('revenue', 'Выручка', MONEY_FORMAT),
+    ('avg_price', 'Средняя цена', MONEY_FORMAT),
+)
 
 
 def _service_title(title: str | None, service_id: int | None) -> str:
@@ -139,6 +150,34 @@ async def build_avg_check_by_service(req: ReportRequest) -> dict[str, Any]:
     return req.base
 
 
+async def _whole_window_administrators(req: ReportRequest, staff_ids: set[int]) -> set[int]:
+    """Staff who were administrators in every month of the window they have a role in.
+
+    The role is the monthly one every other reader uses (plan rows, then the position). Someone who changed role
+    inside the window stays with the masters: part of those services was a master's own work.
+    """
+    if not staff_ids:
+        return set()
+    staff_rows = (
+        await req.db.execute(
+            select(Staff.id, Staff.name, Staff.position, Staff.company_id).where(Staff.id.in_(sorted(staff_ids)))
+        )
+    ).all()
+    positions_by_company: dict[int, dict[int, str | None]] = defaultdict(dict)
+    for row in staff_rows:
+        if row.company_id is not None and not is_service_staff_name(row.name):
+            positions_by_company[int(row.company_id)][int(row.id)] = row.position
+    if not positions_by_company:
+        return set()
+    periods_by_company = await staff_role_periods_by_company(req.db, req.start, req.end, dict(positions_by_company))
+    return {
+        staff_id
+        for periods_by_staff in periods_by_company.values()
+        for staff_id, (administrator_periods, master_periods) in periods_by_staff.items()
+        if administrator_periods and not master_periods
+    }
+
+
 async def build_service_staff_profit(req: ReportRequest) -> dict[str, Any]:
     services = await fetch_top_services(
         req.db,
@@ -177,16 +216,32 @@ async def build_service_staff_profit(req: ReportRequest) -> dict[str, Any]:
         -row['sold'],
         row['title'],
     ))
+    administrator_ids = await _whole_window_administrators(
+        req, {row['staff_id'] for row in rows if row['staff_id'] is not None}
+    )
+    master_rows = [row for row in rows if row['staff_id'] not in administrator_ids]
+    administrator_rows = [row for row in rows if row['staff_id'] in administrator_ids]
     req.base['notes'].append({
         'kind': 'formula',
         'title': 'Выручка услуг по мастерам',
         'text': (
             'Услуга относится к мастеру визита, как в Обзоре и в отчёте «Эффективность сотрудников»; '
-            'сумма по всем мастерам равна выручке услуг в Обзоре.'
+            'сумма по всем строкам отчёта равна выручке услуг в Обзоре.'
         ),
     })
+    if administrator_rows:
+        req.base['notes'].append({
+            'kind': 'info',
+            'title': NOTE_ADMINISTRATORS_APART,
+            'text': (
+                'Визиты, где мастером записан администратор, показаны во второй таблице и в карточку «Мастеров» '
+                'не входят. В «Услуг оказано» и «Выручку услуг» они входят, иначе итог разошёлся бы с Обзором. '
+                'Сотрудник, сменивший роль внутри периода, остаётся в таблице мастеров.'
+            ),
+        })
+    # The totals stay over every row: they have to equal the service revenue of the Overview.
     req.base['cards'] = [
-        card('Мастеров', len({row['staff_id'] for row in rows if row['staff_id'] is not None}), NUMBER_FORMAT),
+        card('Мастеров', len({row['staff_id'] for row in master_rows if row['staff_id'] is not None}), NUMBER_FORMAT),
         card('Услуг оказано', sum(row['sold'] for row in rows), NUMBER_FORMAT),
         card('Выручка услуг', sum(row['revenue'] for row in rows), MONEY_FORMAT),
     ]
@@ -194,17 +249,18 @@ async def build_service_staff_profit(req: ReportRequest) -> dict[str, Any]:
         table(
             'staff_services',
             'Услуги по мастерам',
-            [
-                ('staff_name', 'Мастер', TEXT_FORMAT),
-                ('company_title', 'Филиал', TEXT_FORMAT),
-                ('title', 'Услуга', TEXT_FORMAT),
-                ('sold', 'Кол-во', NUMBER_FORMAT),
-                ('revenue', 'Выручка', MONEY_FORMAT),
-                ('avg_price', 'Средняя цена', MONEY_FORMAT),
-            ],
-            rows,
+            [('staff_name', 'Мастер', TEXT_FORMAT), *STAFF_SERVICE_COLUMNS],
+            master_rows,
             row_key='key',
-        )
+        ),
+        table(
+            'administrator_services',
+            'Услуги на администраторах',
+            [('staff_name', 'Администратор', TEXT_FORMAT), *STAFF_SERVICE_COLUMNS],
+            administrator_rows,
+            hide_when_empty=True,
+            row_key='key',
+        ),
     ]
     return req.base
 

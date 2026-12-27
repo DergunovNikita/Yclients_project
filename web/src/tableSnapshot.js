@@ -158,6 +158,9 @@ function showSnapshot({ canvas, pngBlob, title, fileParts }) {
 
 function cloneForSnapshot(node, prepare) {
   const clone = node.cloneNode(true);
+  // A sortable header keeps its text inside a button (tableSort.js): the text stays, the button and its arrow go.
+  clone.querySelectorAll('.sort-button').forEach((button) => button.replaceWith(...button.childNodes));
+  clone.querySelectorAll('th[aria-sort]').forEach((th) => th.removeAttribute('aria-sort'));
   clone.querySelectorAll(STRIPPED).forEach((element) => element.remove());
   // The clone sits in the same document as the page: a duplicated id would hijack getElementById, and a jump target
   // would put a second block into the floating navigation.

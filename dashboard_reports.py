@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import dashboard_filters
@@ -33,9 +33,15 @@ from auth_scope import (
     can_view_yandex_pay,
     has_capability,
 )
-from branches import appointment_company_ids
-from dashboard_filters import DateRange, StaffSelection
-from models import Company, Staff
+from branches import appointment_company_ids, branch_order_by
+from dashboard_filters import (
+    COMPLETED_ATTENDANCE,
+    DateRange,
+    StaffSelection,
+    business_appointment_condition,
+    coerce_date,
+)
+from models import Appointment, Company, Staff
 from payment_methods import DAILY_ENTRY_FROM
 from report_common import mark_dismissed_staff
 from report_payload import ReportInputError, ReportRequest
@@ -553,7 +559,75 @@ async def fetch_report_data(
             staff_position_ids=staff_position_ids,
         )
         data['comparison'] = _comparison_payload(data, compare_data)
+        uneven = await _branches_uneven_between_windows(
+            db, company_id, staff_id, allowed_company_ids, (start, end), (cmp_start, cmp_end)
+        )
+        if uneven:
+            data['comparison']['uneven_branches'] = uneven
     return data
+
+
+async def _branches_uneven_between_windows(
+    db: AsyncSession,
+    company_id: int | None,
+    staff_id: StaffSelection | None,
+    allowed_company_ids: list[int] | None,
+    window: tuple[date, date],
+    compare_window: tuple[date, date],
+) -> list[dict[str, Any]]:
+    """Branches whose facts do not span both windows: opened after the earlier one began or left before the later ended.
+
+    The reporting window empties such a branch's part of a window without a word, and a network total then reads the
+    opening or the leaving as growth or decline. A branch with facts in neither window distorts nothing and is left
+    out; so is the comparison of two people over one window.
+    """
+    if window == compare_window:
+        return []
+    # The same scope the builders resolve for themselves in `_fetch_report_payload`.
+    company_ids = await appointment_company_ids(db, company_id, staff_id, allowed_company_ids)
+    if not company_ids:
+        return []
+    earliest_start = min(window[0], compare_window[0])
+    latest_end = max(window[1], compare_window[1])
+    # One index probe per branch (`ix_appointments_company_date`); a grouped scan reads every visit of the scope.
+    # The first fact is the first counted visit inside the reporting window: test records left before it are not one.
+    first_visit = (
+        select(Appointment.date)
+        .where(
+            Appointment.company_id == Company.id,
+            Appointment.attendance == COMPLETED_ATTENDANCE,
+            business_appointment_condition(),
+            or_(Company.reporting_start_date.is_(None), Appointment.date >= Company.reporting_start_date),
+        )
+        .order_by(Appointment.date)
+        .limit(1)
+        .scalar_subquery()
+    )
+    rows = (
+        await db.execute(
+            select(Company.id, Company.title, Company.reporting_end_date, first_visit)
+            .where(Company.id.in_(company_ids))
+            .order_by(*branch_order_by())
+        )
+    ).all()
+    uneven = []
+    for branch_id, title, reporting_end, first_visit_day in rows:
+        if first_visit_day is None:
+            continue
+        data_from = coerce_date(first_visit_day)
+        data_to = coerce_date(reporting_end) if reporting_end else None
+        if data_from > latest_end or (data_to is not None and (data_to < earliest_start or data_to < data_from)):
+            continue
+        opened_late = data_from > earliest_start
+        left_early = data_to is not None and data_to < latest_end
+        if opened_late or left_early:
+            uneven.append({
+                'company_id': int(branch_id),
+                'title': title,
+                'data_from': data_from.isoformat() if opened_late else None,
+                'data_to': data_to.isoformat() if left_early else None,
+            })
+    return uneven
 
 
 def _previous_window(start: date, end: date, period_preset: str | None) -> tuple[date, date]:
@@ -645,7 +719,13 @@ async def _fetch_report_payload(
     base = {
         'report_id': definition.id,
         'title': definition.title,
-        'period': {'start': start.isoformat(), 'end': end.isoformat(), 'granularity': granularity},
+        # `today` is the business day the facts were read on: the page marks the bucket that is still running.
+        'period': {
+            'start': start.isoformat(),
+            'end': end.isoformat(),
+            'granularity': granularity,
+            'today': dashboard_filters.factual_branch_date(factual_at).isoformat(),
+        },
         'source_status': 'ready',
         'missing_sources': [],
         'cards': [],

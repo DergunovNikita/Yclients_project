@@ -193,6 +193,42 @@ function withinSupportedDays(start, end) {
   return start >= MIN_PERIOD_DAY && end <= MAX_PERIOD_DAY;
 }
 
+/** Compare modes whose window is the period moved a year back; they ride in the report link as `compare_mode`. */
+export const YEAR_COMPARE_MODES = ['year', 'year_weekday'];
+
+function yearBack(date) {
+  const lastDay = new Date(date.getFullYear() - 1, date.getMonth() + 1, 0).getDate();
+  return new Date(date.getFullYear() - 1, date.getMonth(), Math.min(date.getDate(), lastDay));
+}
+
+/**
+ * The comparison window a year before the period, or null when there is none.
+ *
+ * `year` keeps the calendar dates, and a period of whole months (from a 1st to a last day) ends on the last day of that
+ * month a year earlier: February 2025 is measured against all 29 days of February 2024. Any other period keeps both its
+ * dates (29 February falls back to the 28th). `year_weekday` steps exactly 52 weeks, so weekdays line up. A window that would overlap the period
+ * or leave the supported calendar is no window.
+ */
+export function yearAgoComparePeriod(startValue, endValue, mode) {
+  const from = parseDay(startValue);
+  const to = parseDay(endValue);
+  if (!YEAR_COMPARE_MODES.includes(mode) || !from || !to || to < from) return null;
+  if (!withinSupportedDays(startValue, endValue)) return null;
+  let first;
+  let last;
+  if (mode === 'year_weekday') {
+    first = addDays(from, -364);
+    last = addDays(to, -364);
+  } else {
+    first = yearBack(from);
+    const wholeMonths = from.getDate() === 1 && addDays(to, 1).getDate() === 1;
+    last = wholeMonths ? new Date(to.getFullYear() - 1, to.getMonth() + 1, 0) : yearBack(to);
+  }
+  const shifted = { start: inputDateValue(first), end: inputDateValue(last) };
+  if (shifted.end >= startValue || !withinSupportedDays(shifted.start, shifted.end)) return null;
+  return shifted;
+}
+
 /**
  * The window one step before (-1) or after (+1) the given one, or null when there is none.
  *
