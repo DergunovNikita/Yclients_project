@@ -650,7 +650,57 @@
     "hintExtraServiceAverageCheck": "Выручка по доп. услугам, делённая на число проданных доп. услуг.",
     "hintBranchShiftAppointments": "Записи всего филиала за смены выбранного администратора, а не его личные записи.",
     "hintBranchShiftClients": "Уникальные клиенты всего филиала за смены выбранного администратора.",
-    "overviewCompareNote": "Сравнение с {start} — {end}"
+    "overviewCompareNote": "Сравнение с {start} — {end}",
+    "tabClients": "Клиенты",
+    "clientsSubhead": "Статусы клиентов и списки для работы с ними",
+    "ariaClientsFilters": "Фильтры клиентов"
+  },
+  "clients": {
+    "statusesTitle": "Статусы клиентов",
+    "statusesHint": "Один человек — один клиент на всю сеть: считаем по номеру телефона. Человек относится к филиалу, где был в последний раз. Нажмите на статус, чтобы открыть список с именами и телефонами.",
+    "activeCount": "Были за последний год: {count} · на {date}",
+    "booked": "уже записаны: {count}",
+    "jumpStatuses": "Статусы",
+    "jumpList": "Список",
+    "rulesTitle": "Как считаются статусы",
+    "rhythmTerm": "Свой ритм",
+    "rhythmRule": "Обычный перерыв между визитами этого человека: середина из его последних перерывов, не меньше {min_rhythm_days} и не больше {max_rhythm_days} дней. У того, кто был один раз, ритм принят за {default_rhythm_days} дней.",
+    "status": {
+      "new": "Новый",
+      "starting": "Начинает ходить",
+      "regular": "Постоянный",
+      "returned": "Вернулся",
+      "cooling": "Остывает",
+      "at_risk": "Под риском",
+      "lost": "Потерян",
+      "one_time": "Был один раз",
+      "archive": "Архив"
+    },
+    "rule": {
+      "new": "Был один раз, и с визита прошло не больше {new_client_days} дней.",
+      "starting": "Приходил меньше {regular_min_visits} раз и пока ходит в своём ритме.",
+      "regular": "Визитов {regular_min_visits} и больше, ходит в своём ритме.",
+      "returned": "Пришёл после перерыва в {return_gap_days} дней и больше. Следующий визит покажет, остался ли он.",
+      "cooling": "Перерыв затянулся: прошло больше {cooling_factor} своего ритма.",
+      "at_risk": "Прошло больше {at_risk_factor} своих ритмов без визита.",
+      "lost": "Прошло больше {lost_factor} своих ритмов без визита, но меньше года.",
+      "one_time": "Был один раз и не вернулся: с визита прошло больше {new_client_days} дней.",
+      "archive": "Не был больше года ({archive_days} дней). Только число, списка нет."
+    },
+    "listCount": "Клиентов: {count}",
+    "listCut": "Показаны первые {shown} из {total}. Выберите филиал, чтобы сузить список.",
+    "listCutSearch": "Найдено: {found}. Поиск только среди первых {shown} из {total}.",
+    "listCutNoMatches": "Среди первых {shown} из {total} никого не найдено. Выберите филиал, чтобы сузить список.",
+    "listEmpty": "В этом статусе сейчас никого нет.",
+    "colName": "Клиент",
+    "colPhone": "Телефон",
+    "colVisits": "Визитов",
+    "colLastVisit": "Последний визит",
+    "colDaysSince": "Дней без визита",
+    "colRhythm": "Свой ритм, дней",
+    "colBranch": "Филиал",
+    "colStaff": "Мастер",
+    "colBooked": "Записан на"
   },
   "admin": {
     "newNetwork": "Новая сеть",
@@ -805,7 +855,9 @@
     "dismissedInYclients": "Уволен в YClients · доступ закрыт",
     "dismissedInYclientsHint": "Все привязанные сотрудники YClients уволены, вход закрыт. Доступ вернётся после восстановления в YClients или открепления строки.",
     "invitesUnavailable": "Письма с приглашением на этом сервере не отправляются: передайте логин и пароль сотруднику лично.",
-    "invitesUnavailableShort": "Почта не настроена"
+    "invitesUnavailableShort": "Почта не настроена",
+    "capClientsLists": "Статусы клиентов и списки с телефонами",
+    "sectionClients": "Клиенты"
   },
   "authErrors": {
     "invalidCredentials": "Неверный email или пароль.",

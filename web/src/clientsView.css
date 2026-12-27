@@ -1,0 +1,172 @@
+/* The «Клиенты» view (clientsView.js): status counters that open a list, the rule behind them and the list table. */
+
+.clients-toolbar {
+  grid-template-columns: minmax(220px, 360px) auto;
+  justify-content: start;
+}
+
+.clients-hint {
+  margin: 0 0 14px;
+  text-align: left;
+}
+
+.client-statuses {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+
+/* A counter is a button for a status that has a list and a plain block for the archive, which has none. */
+.client-status {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 96px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 400;
+  text-align: left;
+}
+
+button.client-status {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+button.client-status:hover {
+  border-color: var(--brand-text);
+}
+
+button.client-status[aria-pressed="true"] {
+  border-color: var(--brand-text);
+  background: var(--brand-soft);
+}
+
+.client-status--static {
+  background: var(--surface-muted);
+}
+
+.client-status__label {
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.client-status__value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.client-status__note {
+  min-height: 1.35em;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.clients-rules {
+  margin-top: 14px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.clients-rules summary {
+  width: fit-content;
+  color: var(--brand-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clients-rules dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 10px 0 0;
+}
+
+.clients-rules dt {
+  font-weight: 600;
+}
+
+.clients-rules dd {
+  margin: 0;
+}
+
+.clients-list-panel {
+  margin-top: 16px;
+}
+
+.clients-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.clients-list-search {
+  width: 260px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.clients-list-panel .table-box-scroll {
+  max-height: min(70dvh, 640px);
+}
+
+/* The dashboard's `button` rule gives every button a 40px floor: a header is not one of those. */
+.clients-list-panel .sort-button {
+  min-height: 0;
+}
+
+.clients-list-panel th.number .sort-button {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+/* Nine columns: a header of two or three words wraps between them, or the last column leaves the panel. */
+.clients-list-panel th.number {
+  white-space: normal;
+}
+
+.client-phone {
+  white-space: nowrap;
+}
+
+.client-phone a {
+  color: inherit;
+}
+
+@media (max-width: 560px) {
+  .clients-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .client-statuses {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .clients-rules dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .clients-rules dd {
+    margin-bottom: 8px;
+  }
+
+  .clients-list-search {
+    width: 100%;
+  }
+}

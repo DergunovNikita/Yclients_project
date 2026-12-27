@@ -80,6 +80,7 @@ import {
 } from './viewAccess.js';
 import { createManualEditors } from './manualEditors.js';
 import { createPlanFactView } from './planFactView.js';
+import { CLIENTS_VIEW, createClientsView } from './clientsView.js';
 import { createPlanSettingsEditor } from './planSettingsEditor.js';
 import { createServicesEditors } from './servicesEditors.js';
 import './editorDrafts.css';
@@ -200,6 +201,7 @@ const els = {
   servicesChart: document.getElementById('services-chart'),
   overviewView: document.getElementById('overview-view'),
   planView: document.getElementById('plan-view'),
+  clientsView: document.getElementById('clients-view'),
   planSettingsView: document.getElementById('plan-settings-view'),
   serviceManagementView: document.getElementById('service-management-view'),
   reviewFactsView: document.getElementById('review-facts-view'),
@@ -345,6 +347,20 @@ const planFactView = createPlanFactView({
   host: { fetchJson, filterParams, setFilterLoading, viewLoadHost: () => viewLoadHost },
   chartKit,
 });
+const clientsView = createClientsView({
+  root: els.clientsView,
+  host: {
+    fetchJson,
+    fillBranchSelect,
+    setFilterLoading,
+    showError,
+    clearErrorOf,
+    isSupersededRequest,
+    viewLoadHost: () => viewLoadHost,
+    branchOptions: () => branchOptions,
+    today: () => inputDateValue(branchToday()),
+  },
+});
 // The own staff rows of a personal account holding administrator rows in several branches, once startSession found it: its branch
 // and employee selects on the Overview and Plan/fact then hold one choice (applyPersonalBranchDefault). Null for everyone else.
 let multiBranchAdministratorRows = null;
@@ -356,6 +372,7 @@ const staffRequestScopes = new WeakMap();
 const viewRequestScopes = {
   overview: createLatestRequestScope(),
   plan: createLatestRequestScope(),
+  [CLIENTS_VIEW]: createLatestRequestScope(),
   planSettings: createLatestRequestScope(),
   serviceManagement: createLatestRequestScope(),
   reviewFacts: createLatestRequestScope(),
@@ -370,6 +387,7 @@ const viewsWithData = new Set();
 const viewLoaders = Object.fromEntries(Object.entries({
   overview: els.overviewView,
   plan: els.planView,
+  [CLIENTS_VIEW]: els.clientsView,
   planSettings: els.planSettingsView,
   serviceManagement: els.serviceManagementView,
   reviewFacts: els.reviewFactsView,
@@ -471,6 +489,7 @@ window.addEventListener('portal:session-transition', () => {
   Object.values(viewLoaders).forEach((loader) => loader.stop());
   reportsController?.clear();
   planFactView.resetForSession();
+  clientsView.resetForSession();
   cancelPeriodReloads();
 });
 
@@ -506,6 +525,9 @@ function applyDashboardPermissions() {
   SETTINGS_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view, ctx)));
   els.planSettingsView.hidden = !canAccessView('planSettings', ctx);
   els.serviceManagementView.hidden = !canAccessView('serviceManagement', ctx);
+  const hideClients = !canAccessView(CLIENTS_VIEW, ctx);
+  setViewLinksHidden(CLIENTS_VIEW, hideClients);
+  els.clientsView.hidden = hideClients;
   MANUAL_FACT_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view, ctx)));
   els.reviewFactsView.hidden = !canAccessView('reviewFacts', ctx);
   els.opzFactsView.hidden = !canAccessView('opzFacts', ctx);
@@ -566,6 +588,11 @@ function clearError() {
   els.error.textContent = '';
   els.error.classList.remove('visible');
   retryCurrentView = null;
+}
+
+// For an area with requests of its own: takes its message away and leaves anybody else's, told apart by the retry.
+function clearErrorOf(retry) {
+  if (retryCurrentView === retry) clearError();
 }
 
 function requestScopeForStaff(filter) {
@@ -744,6 +771,7 @@ async function loadBranches() {
   const branchInputs = [
     ...Object.values(filterEls).map((filter) => filter.branch),
     els.serviceFilterBranch,
+    clientsView.branchSelect,
   ].filter(Boolean);
   try {
     const payload = await fetchJson('/dashboard/branches', {}, { signal: request.signal, slowState: false });
@@ -751,6 +779,7 @@ async function loadBranches() {
     branchOptions = payload.data || [];
     Object.values(filterEls).forEach((filter) => renderBranchOptions(filter));
     servicesEditors.renderBranchOptions();
+    clientsView.renderBranchOptions();
     branchInputs.forEach(clearFilterWarning);
   } catch (error) {
     if (isSupersededRequest(error) || !request.isCurrent()) return;
@@ -911,7 +940,8 @@ async function applyPersonalBranchDefault() {
 }
 
 async function ensureStaffForView(view) {
-  if (view === 'planSettings' || view === 'serviceManagement' || view === 'reports' || view === 'yandexPayMonthly') return;
+  const withoutStaffFilter = ['planSettings', 'serviceManagement', 'reports', 'yandexPayMonthly', CLIENTS_VIEW];
+  if (withoutStaffFilter.includes(view)) return;
   await loadStaff(filterForView(view));
 }
 
@@ -988,10 +1018,13 @@ function setActiveView(view) {
   });
   // An aborted load never reaches its own finally, which would leave Save disabled for good.
   if (view !== 'planSettings') planSettingsEditor.releaseAbortedLoad();
+  // The list of a status has a request scope of its own, outside `viewRequestScopes`.
+  if (view !== CLIENTS_VIEW) clientsView.abortRequests();
   if (previousView === 'reports' && view !== 'reports') reportsController?.clear({ keepCatalog: true });
   activeView = view;
   els.overviewView.classList.toggle('active', view === 'overview');
   els.planView.classList.toggle('active', view === 'plan');
+  els.clientsView.classList.toggle('active', view === CLIENTS_VIEW);
   els.planSettingsView.classList.toggle('active', view === 'planSettings');
   els.serviceManagementView.classList.toggle('active', view === 'serviceManagement');
   els.reviewFactsView.classList.toggle('active', view === 'reviewFacts');
@@ -1013,6 +1046,7 @@ function setActiveView(view) {
   const labels = {
     overview: t('dash.subhead'),
     plan: t('dash.planSubhead'),
+    [CLIENTS_VIEW]: t('dash.clientsSubhead'),
     planSettings: t('dash.planSettingsSubhead'),
     serviceManagement: t('dash.serviceManagementSubhead'),
     reviewFacts: t('dash.reviewFactsSubhead'),
@@ -1045,6 +1079,8 @@ function loadDashboard() {
 async function loadCurrentView() {
   if (activeView === 'plan') {
     await planFactView.load();
+  } else if (activeView === CLIENTS_VIEW) {
+    await clientsView.load();
   } else if (activeView === 'planSettings') {
     await planSettingsEditor.load();
   } else if (activeView === 'serviceManagement') {
@@ -1334,6 +1370,7 @@ document.addEventListener('keydown', (event) => {
 });
 bindStaffLevelExclusion(filterEls.plan, () => planFactView.load());
 planFactView.bind();
+clientsView.bind();
 els.floatingEditorSaveButton.addEventListener('click', () => editorsByView[activeView]?.save());
 planSettingsEditor.bind();
 servicesEditors.bind();

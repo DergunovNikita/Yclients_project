@@ -7,7 +7,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BeforeValidator
@@ -90,6 +90,7 @@ from manual_fact_editor import (
     save_manual_facts,
 )
 from branches import fetch_branches, fetch_tenant_branch_order, save_branch_order
+from client_statuses import LISTED_STATUSES, fetch_client_status_counters, fetch_client_status_list
 from dashboard_reports import (
     REPORT_GRANULARITIES,
     REPORT_USAGE_ID,
@@ -153,6 +154,10 @@ METRIC_VISIBILITY_CONFLICT_DETAIL = 'Visibility was changed by someone else; rel
 # verbatim: these two texts are its contract.
 MANUAL_FACT_ROW_CLOSED_DETAIL = 'Manual fact row is not open for entry'
 PAYMENT_ROW_CLOSED_DETAIL = 'Payment row is not open for entry'
+CLIENT_LISTS_DENIED_DETAIL = 'Client lists are not allowed for this role'
+CLIENT_LISTS_CAPABILITY = 'clients.lists'
+# A tuple subscript is the same as listing the values: the query parameter takes a listed status or answers 422.
+ClientListStatus = Literal[LISTED_STATUSES]
 
 # Which Overview preset produced the window. It picks the baseline the deltas measure
 # against, so an unknown value is rejected rather than quietly falling back to another
@@ -605,6 +610,65 @@ async def dashboard_kpi_groups_save(
             logger.warning('kpi groups save refused, concurrent write: user=%s', ctx.user_id)
             raise HTTPException(status_code=409, detail=KPI_GROUPS_CONFLICT_DETAIL) from exc
     return {'success': True, 'data': {'groups': groups}}
+
+
+async def _client_branches(
+    db: AsyncSession, ctx: AccessContext, company_id: int | None, company_ids: str | None
+) -> list[int] | None:
+    """Branches whose clients a client-status route reads: the chosen ones, else all the caller may open.
+
+    `None` is the API key with no branch named: every network, each on its own.
+    """
+    _require_capability(ctx, CLIENT_LISTS_CAPABILITY, detail=CLIENT_LISTS_DENIED_DETAIL)
+    company_id, branch_group = _one_or_group(company_id, company_ids, 'company_id', 'company_ids')
+    scope = query_scope(ctx, company_id, branch_group)
+    await _validate_dashboard_scope(
+        db,
+        scope['company_id'],
+        None,
+        allowed_company_ids=_scope_branch_ids(scope),
+        selected_company_ids=branch_group,
+    )
+    return [scope['company_id']] if scope['company_id'] is not None else _scope_branch_ids(scope)
+
+
+@router.get('/clients/statuses')
+async def dashboard_client_statuses(
+    company_id: Int32Id | None = Query(None),
+    company_ids: str | None = Query(None, description='Comma-separated company ids'),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    """How many clients hold each status today. Numbers only: no names, no phones."""
+    branches = await _client_branches(db, ctx, company_id, company_ids)
+    return {'success': True, 'data': await fetch_client_status_counters(db, branches)}
+
+
+@router.get('/clients/list')
+async def dashboard_client_list(
+    status: ClientListStatus = Query(...),
+    company_id: Int32Id | None = Query(None),
+    company_ids: str | None = Query(None, description='Comma-separated company ids'),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    """Names and phones of the clients holding a status: the one route that hands out personal data."""
+    branches = await _client_branches(db, ctx, company_id, company_ids)
+    data = await fetch_client_status_list(db, branches, status)
+    if not ctx.is_demo:
+        # Written before the answer leaves: a list nobody can be shown to have opened is not served. The demo
+        # tenant holds invented people, and its shared login would only fill the journal.
+        await log_portal_audit(
+            db,
+            actor_user_id=ctx.user_id,
+            portal_account_id=ctx.portal_account_id,
+            action='client_list.viewed',
+            target_type='client_status',
+            target_id=status,
+            metadata={'company_ids': branches, 'rows': len(data['rows']), 'total': data['total']},
+        )
+        await db.commit()
+    return {'success': True, 'data': data}
 
 
 @router.get('/reports')

@@ -650,7 +650,57 @@
     "hintExtraServiceAverageCheck": "Extra service revenue divided by the number of extra services sold.",
     "hintBranchShiftAppointments": "Appointments of the whole branch during the selected administrator’s shifts, not their personal appointments.",
     "hintBranchShiftClients": "Unique clients of the whole branch during the selected administrator’s shifts.",
-    "overviewCompareNote": "Compared with {start} — {end}"
+    "overviewCompareNote": "Compared with {start} — {end}",
+    "tabClients": "Clients",
+    "clientsSubhead": "Client statuses and lists to work through",
+    "ariaClientsFilters": "Client filters"
+  },
+  "clients": {
+    "statusesTitle": "Client statuses",
+    "statusesHint": "One person is one client across the whole network, matched by phone number. A person belongs to the branch of their latest visit. Click a status to open the list with names and phone numbers.",
+    "activeCount": "Visited in the last year: {count} · as of {date}",
+    "booked": "already booked: {count}",
+    "jumpStatuses": "Statuses",
+    "jumpList": "List",
+    "rulesTitle": "How the statuses are worked out",
+    "rhythmTerm": "Own rhythm",
+    "rhythmRule": "The usual break between this person's visits: the middle one of their latest breaks, at least {min_rhythm_days} and at most {max_rhythm_days} days. For somebody seen once the rhythm is taken as {default_rhythm_days} days.",
+    "status": {
+      "new": "New",
+      "starting": "Starting to come",
+      "regular": "Regular",
+      "returned": "Came back",
+      "cooling": "Cooling off",
+      "at_risk": "At risk",
+      "lost": "Lost",
+      "one_time": "Came once",
+      "archive": "Archive"
+    },
+    "rule": {
+      "new": "Came once, no more than {new_client_days} days ago.",
+      "starting": "Fewer than {regular_min_visits} visits so far, coming in their own rhythm.",
+      "regular": "{regular_min_visits} visits or more, coming in their own rhythm.",
+      "returned": "Came after a break of {return_gap_days} days or more. The next visit will show whether they stay.",
+      "cooling": "The break is getting long: more than {cooling_factor} of their own rhythm has passed.",
+      "at_risk": "More than {at_risk_factor} of their own rhythms without a visit.",
+      "lost": "More than {lost_factor} of their own rhythms without a visit, but less than a year.",
+      "one_time": "Came once and did not return: more than {new_client_days} days have passed.",
+      "archive": "No visit for more than a year ({archive_days} days). A number only, there is no list."
+    },
+    "listCount": "Clients: {count}",
+    "listCut": "The first {shown} of {total} are shown. Pick a branch to narrow the list.",
+    "listCutSearch": "Found: {found}. Only the first {shown} of {total} were searched.",
+    "listCutNoMatches": "Nobody was found among the first {shown} of {total}. Pick a branch to narrow the list.",
+    "listEmpty": "Nobody holds this status right now.",
+    "colName": "Client",
+    "colPhone": "Phone",
+    "colVisits": "Visits",
+    "colLastVisit": "Latest visit",
+    "colDaysSince": "Days without a visit",
+    "colRhythm": "Own rhythm, days",
+    "colBranch": "Branch",
+    "colStaff": "Barber",
+    "colBooked": "Booked for"
   },
   "admin": {
     "newNetwork": "New network",
@@ -805,7 +855,9 @@
     "dismissedInYclients": "Dismissed in YClients · access closed",
     "dismissedInYclientsHint": "Every linked YClients employee is dismissed, so sign-in is closed. Access returns after a rehire in YClients or once the row is unlinked.",
     "invitesUnavailable": "Invite e-mails are not sent from this server: hand the login and password to the person directly.",
-    "invitesUnavailableShort": "Mail is not set up"
+    "invitesUnavailableShort": "Mail is not set up",
+    "capClientsLists": "Client statuses and lists with phone numbers",
+    "sectionClients": "Clients"
   },
   "authErrors": {
     "invalidCredentials": "Invalid email or password.",

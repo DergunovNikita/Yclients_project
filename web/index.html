@@ -53,6 +53,7 @@
     <nav class="tabs" data-i18n-attr="aria-label:dash.ariaSections" aria-label="Разделы дашборда">
       <a class="tab active" href="#overview" data-view-link="overview" data-i18n="dash.tabOverview">Обзор</a>
       <a class="tab" href="#plan-fact" data-view-link="plan" data-i18n="dash.tabPlanFact">План / факт</a>
+      <a class="tab" href="#clients" data-view-link="clients" data-i18n="dash.tabClients" hidden>Клиенты</a>
       <a class="tab" href="#plan-settings" data-view-link="planSettings" data-i18n="dash.tabPlanSettings">Установка планов</a>
       <a class="tab" href="#services" data-view-link="serviceManagement" data-i18n="dash.tabServices">Услуги</a>
       <a class="tab" href="#review-facts" data-view-link="reviewFacts" data-i18n="dash.tabReviewFacts">Отзывы факт</a>
@@ -539,6 +540,61 @@
         <div class="manual-fact-actions">
           <button type="button" id="yandex-pay-monthly-save" data-i18n="dash.saveFact">Сохранить факт</button>
         </div>
+      </div>
+    </section>
+
+    <section class="view" id="clients-view" hidden>
+      <section class="toolbar clients-toolbar" data-i18n-attr="aria-label:dash.ariaClientsFilters" aria-label="Фильтры клиентов">
+        <label>
+          <span data-i18n="dash.branch">Филиал</span>
+          <select id="clients-branch" multiple></select>
+        </label>
+        <button type="button" id="clients-load" data-i18n="dash.refresh">Обновить</button>
+      </section>
+
+      <div class="view-loader" hidden></div>
+
+      <div class="panel wide" data-jump-target="clients-statuses" data-i18n-attr="data-jump-label:clients.jumpStatuses" data-jump-label="Статусы">
+        <div class="panel-title">
+          <h2 data-i18n="clients.statusesTitle">Статусы клиентов</h2>
+          <span class="meta" id="clients-statuses-meta"></span>
+        </div>
+        <p class="meta clients-hint" data-i18n="clients.statusesHint">Один человек — один клиент на всю сеть: считаем по номеру телефона. Человек относится к филиалу, где был в последний раз. Нажмите на статус, чтобы открыть список с именами и телефонами.</p>
+        <div class="client-statuses" id="clients-statuses"></div>
+        <details class="clients-rules">
+          <summary data-i18n="clients.rulesTitle">Как считаются статусы</summary>
+          <dl id="clients-rules"></dl>
+        </details>
+      </div>
+
+      <div class="panel wide clients-list-panel" id="clients-list-panel" data-jump-target="clients-list" data-i18n-attr="data-jump-label:clients.jumpList" data-jump-label="Список" hidden>
+        <div class="panel-title">
+          <h2 id="clients-list-title"></h2>
+          <span class="meta" id="clients-list-meta"></span>
+        </div>
+        <div class="clients-list-tools">
+          <input type="search" class="clients-list-search" id="clients-list-search" autocomplete="off" data-i18n-attr="placeholder:common.search,aria-label:reports.tableSearch" placeholder="Поиск…" aria-label="Поиск по таблице" />
+        </div>
+        <div class="view-loader" hidden></div>
+        <div class="table-box-scroll" id="clients-list-box">
+          <table id="clients-list-table">
+            <thead>
+              <tr>
+                <th data-sort="name" data-i18n="clients.colName">Клиент</th>
+                <th data-i18n="clients.colPhone">Телефон</th>
+                <th class="number" data-sort="visits" data-i18n="clients.colVisits">Визитов</th>
+                <th data-sort="last_visit" data-i18n="clients.colLastVisit">Последний визит</th>
+                <th class="number" data-sort="days_since" data-i18n="clients.colDaysSince">Дней без визита</th>
+                <th class="number" data-sort="rhythm_days" data-i18n="clients.colRhythm">Свой ритм, дней</th>
+                <th data-sort="branch" data-i18n="clients.colBranch">Филиал</th>
+                <th data-sort="staff" data-i18n="clients.colStaff">Мастер</th>
+                <th data-sort="booked_date" data-i18n="clients.colBooked">Записан на</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="empty compact" id="clients-list-empty" hidden></div>
       </div>
     </section>
 

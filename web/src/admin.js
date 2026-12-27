@@ -328,11 +328,13 @@ const CAPABILITY_LABELS = {
   'kpi_groups.manage': 'admin.capKpiGroupsManage',
   'payments.branch_totals': 'admin.capPaymentsBranchTotals',
   'manual_facts.edit': 'admin.capManualFactsEdit',
+  'clients.lists': 'admin.capClientsLists',
 };
 const SECTION_LABELS = {
   [MONEY_SECTION]: 'admin.sectionMoney',
   reports: 'admin.sectionReports',
   editors: 'admin.sectionEditors',
+  clients: 'admin.sectionClients',
 };
 
 function accessRowLabel(row) {

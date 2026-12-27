@@ -650,7 +650,57 @@
     "hintExtraServiceAverageCheck": "Ricavi da servizi extra divisi per il numero di servizi extra venduti.",
     "hintBranchShiftAppointments": "Appuntamenti dell’intera sede durante i turni dell’amministratore selezionato, non i suoi appuntamenti personali.",
     "hintBranchShiftClients": "Clienti unici dell’intera sede durante i turni dell’amministratore selezionato.",
-    "overviewCompareNote": "Confronto con {start} — {end}"
+    "overviewCompareNote": "Confronto con {start} — {end}",
+    "tabClients": "Clienti",
+    "clientsSubhead": "Stati dei clienti ed elenchi su cui lavorare",
+    "ariaClientsFilters": "Filtri clienti"
+  },
+  "clients": {
+    "statusesTitle": "Stati dei clienti",
+    "statusesHint": "Una persona è un solo cliente in tutta la rete: la riconosciamo dal numero di telefono. La persona appartiene alla sede dell'ultima visita. Fai clic su uno stato per aprire l'elenco con nomi e telefoni.",
+    "activeCount": "Venuti nell'ultimo anno: {count} · al {date}",
+    "booked": "già prenotati: {count}",
+    "jumpStatuses": "Stati",
+    "jumpList": "Elenco",
+    "rulesTitle": "Come si calcolano gli stati",
+    "rhythmTerm": "Ritmo personale",
+    "rhythmRule": "La pausa abituale tra le visite di questa persona: quella centrale tra le sue ultime pause, almeno {min_rhythm_days} e al massimo {max_rhythm_days} giorni. Per chi è venuto una sola volta il ritmo è di {default_rhythm_days} giorni.",
+    "status": {
+      "new": "Nuovo",
+      "starting": "Inizia a venire",
+      "regular": "Abituale",
+      "returned": "È tornato",
+      "cooling": "Si raffredda",
+      "at_risk": "A rischio",
+      "lost": "Perso",
+      "one_time": "Venuto una volta",
+      "archive": "Archivio"
+    },
+    "rule": {
+      "new": "È venuto una volta, non più di {new_client_days} giorni fa.",
+      "starting": "Meno di {regular_min_visits} visite finora, viene con il suo ritmo.",
+      "regular": "{regular_min_visits} visite o più, viene con il suo ritmo.",
+      "returned": "È venuto dopo una pausa di {return_gap_days} giorni o più. La prossima visita dirà se resta.",
+      "cooling": "La pausa si allunga: è passato più di {cooling_factor} del suo ritmo.",
+      "at_risk": "Più di {at_risk_factor} dei suoi ritmi senza una visita.",
+      "lost": "Più di {lost_factor} dei suoi ritmi senza una visita, ma meno di un anno.",
+      "one_time": "È venuto una volta e non è tornato: sono passati più di {new_client_days} giorni.",
+      "archive": "Nessuna visita da più di un anno ({archive_days} giorni). Solo il numero, senza elenco."
+    },
+    "listCount": "Clienti: {count}",
+    "listCut": "Sono mostrati i primi {shown} di {total}. Scegli una sede per restringere l'elenco.",
+    "listCutSearch": "Trovati: {found}. Ricerca solo tra i primi {shown} di {total}.",
+    "listCutNoMatches": "Nessuno trovato tra i primi {shown} di {total}. Scegli una sede per restringere l'elenco.",
+    "listEmpty": "In questo stato ora non c'è nessuno.",
+    "colName": "Cliente",
+    "colPhone": "Telefono",
+    "colVisits": "Visite",
+    "colLastVisit": "Ultima visita",
+    "colDaysSince": "Giorni senza visite",
+    "colRhythm": "Ritmo personale, giorni",
+    "colBranch": "Sede",
+    "colStaff": "Barbiere",
+    "colBooked": "Prenotato per"
   },
   "admin": {
     "newNetwork": "Nuova rete",
@@ -805,7 +855,9 @@
     "dismissedInYclients": "Licenziato in YClients · accesso chiuso",
     "dismissedInYclientsHint": "Tutti i dipendenti YClients collegati sono licenziati, quindi l’accesso è chiuso. Torna dopo la riassunzione in YClients o scollegando la riga.",
     "invitesUnavailable": "Da questo server non partono email di invito: consegna login e password di persona.",
-    "invitesUnavailableShort": "Posta non configurata"
+    "invitesUnavailableShort": "Posta non configurata",
+    "capClientsLists": "Stati dei clienti ed elenchi con i telefoni",
+    "sectionClients": "Clienti"
   },
   "authErrors": {
     "invalidCredentials": "Email o password non validi.",

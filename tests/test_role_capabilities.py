@@ -37,8 +37,10 @@ REPORT_CODES = frozenset(f'reports.{group}' for group in REPORT_GROUPS)
 ALL_ROLES_DEFAULT = REPORT_CODES | {'manual_facts.edit'}
 # Today's behaviour, written out: the defaults must keep reproducing it.
 DEFAULTS = {
-    'branch_admin': ALL_ROLES_DEFAULT | {'plan.settings', 'services.manage', 'payments.branch_totals'},
-    'manager': ALL_ROLES_DEFAULT | {'payments.branch_totals'},
+    'branch_admin': ALL_ROLES_DEFAULT | {
+        'plan.settings', 'services.manage', 'payments.branch_totals', 'clients.lists',
+    },
+    'manager': ALL_ROLES_DEFAULT | {'payments.branch_totals', 'clients.lists'},
     'admin': ALL_ROLES_DEFAULT,
     'barber': ALL_ROLES_DEFAULT,
 }
@@ -433,7 +435,7 @@ async def test_get_adds_the_matrix_and_keeps_the_money_keys(client):
     assert {'money_metrics', 'roles', 'defaults'} <= set(data)
     assert data['roles']['manager'] == ['revenue']
     assert {item['code'] for item in data['capabilities']} == ALL_CAPABILITY_CODES
-    assert [item['code'] for item in data['capability_sections']] == ['reports', 'editors']
+    assert [item['code'] for item in data['capability_sections']] == ['reports', 'editors', 'clients']
     kpi = next(item for item in data['capabilities'] if item['code'] == 'kpi_groups.manage')
     assert (kpi['roles'], kpi['requires'], kpi['requires_money']) == (['branch_admin'], ['services.manage'], [])
     stored = data['role_capabilities']['manager']

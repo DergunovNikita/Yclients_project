@@ -39,6 +39,7 @@ class Capability:
 CAPABILITY_SECTIONS: tuple[tuple[str, str], ...] = (
     ('reports', 'Отчёты'),
     ('editors', 'Редакторы и настройки'),
+    ('clients', 'Клиенты'),
 )
 
 # One per report group of `dashboard_reports.REPORT_GROUP_ORDER` except `diagnostics` (platform-only usage report);
@@ -83,6 +84,14 @@ CAPABILITIES: tuple[Capability, ...] = (
         requires_money=('revenue',),
     ),
     Capability('manual_facts.edit', 'Ручные факты', 'editors', _STAFF_ROLES, _STAFF_ROLES),
+    # The one capability that opens personal data (names and phones): the front desk and the chair never get it.
+    Capability(
+        'clients.lists',
+        'Статусы клиентов и списки с телефонами',
+        'clients',
+        ('branch_admin', 'manager'),
+        ('branch_admin', 'manager'),
+    ),
 )
 
 CAPABILITY_BY_CODE: dict[str, Capability] = {capability.code: capability for capability in CAPABILITIES}

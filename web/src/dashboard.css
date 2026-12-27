@@ -2149,6 +2149,7 @@
     .reports-metric__value,
     .card .value,
     .card__count,
+    .client-status__value,
     .delta,
     .metric-status,
     .manual-fact-table input,

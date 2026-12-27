@@ -1,0 +1,686 @@
+"""Client statuses: one person across the network, the status rule, the lists with personal data and who gets them."""
+
+from datetime import date, datetime, timedelta
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+
+import auth_deps
+import client_statuses
+from auth_service import create_access_token, hash_password
+from client_statuses import (
+    ARCHIVE_DAYS,
+    AT_RISK_FACTOR,
+    COOLING_FACTOR,
+    DEFAULT_RHYTHM_DAYS,
+    LISTED_STATUSES,
+    LOST_FACTOR,
+    MAX_RHYTHM_DAYS,
+    MIN_RHYTHM_DAYS,
+    NEW_CLIENT_DAYS,
+    REGULAR_MIN_VISITS,
+    RETURN_GAP_DAYS,
+    RHYTHM_GAPS,
+    STATUS_ORDER,
+    classify,
+    fetch_client_status_counters,
+    fetch_client_status_list,
+    load_client_people,
+)
+from conftest import new_session_row
+from models import (
+    Appointment,
+    Client,
+    Company,
+    Group,
+    PortalAccount,
+    PortalAuditEvent,
+    PortalBranch,
+    PortalUser,
+    PortalUserBranch,
+    Staff,
+)
+
+# 12:00 in the branches: the branch day is 2026-06-15.
+NOW = datetime(2026, 6, 15, 9, 0, 0)
+TODAY = date(2026, 6, 15)
+ALPHA, BETA, FOREIGN = 1, 2, 3
+NETWORK = [ALPHA, BETA]
+
+
+def days_ago(days: int) -> date:
+    return TODAY - timedelta(days=days)
+
+
+def visit_days(gap: int, count: int, last_days_ago: int = 0) -> list[date]:
+    """`count` visit days `gap` days apart, newest first, the latest one `last_days_ago` days before today."""
+    return [days_ago(last_days_ago + gap * index) for index in range(count)]
+
+
+def status_of(days: list[date]) -> str:
+    return classify(len(days), days, TODAY)[0]
+
+
+# --- the rule ----------------------------------------------------------------------------------------------------
+
+
+def test_the_same_absence_is_read_by_each_persons_own_rhythm():
+    absence = int(AT_RISK_FACTOR * MIN_RHYTHM_DAYS) + 1
+    frequent = visit_days(MIN_RHYTHM_DAYS, 6, absence)
+    rare = visit_days(60, 6, absence)
+
+    assert status_of(frequent) == 'at_risk'
+    assert status_of(rare) == 'regular'
+
+
+@pytest.mark.parametrize(
+    ('factor', 'inside', 'outside'),
+    [
+        (COOLING_FACTOR, 'regular', 'cooling'),
+        (AT_RISK_FACTOR, 'cooling', 'at_risk'),
+        (LOST_FACTOR, 'at_risk', 'lost'),
+    ],
+)
+def test_a_threshold_is_crossed_on_the_day_after_it(factor, inside, outside):
+    gap = 40
+    edge = int(factor * gap)
+
+    assert status_of(visit_days(gap, 6, edge)) == inside
+    assert status_of(visit_days(gap, 6, edge + 1)) == outside
+
+
+def test_somebody_seen_once_is_new_for_a_while_and_then_a_one_time_client():
+    assert status_of([days_ago(NEW_CLIENT_DAYS)]) == 'new'
+    assert status_of([days_ago(NEW_CLIENT_DAYS + 1)]) == 'one_time'
+    assert status_of([days_ago(ARCHIVE_DAYS)]) == 'one_time'
+
+
+def test_a_year_without_a_visit_is_the_archive_whatever_the_history():
+    assert status_of([days_ago(ARCHIVE_DAYS + 1)]) == 'archive'
+    assert status_of(visit_days(MAX_RHYTHM_DAYS, 6, ARCHIVE_DAYS + 1)) == 'archive'
+
+
+def test_the_rhythm_is_kept_inside_its_bounds_and_has_a_stand_in_for_one_visit():
+    assert classify(6, visit_days(7, 6), TODAY)[1] == MIN_RHYTHM_DAYS
+    assert classify(6, visit_days(200, 6), TODAY)[1] == MAX_RHYTHM_DAYS
+    assert classify(1, [TODAY], TODAY)[1] == DEFAULT_RHYTHM_DAYS
+
+
+def test_the_rhythm_is_the_median_of_the_latest_gaps_only():
+    recent = visit_days(30, RHYTHM_GAPS + 1)
+    old = [recent[-1] - timedelta(days=80 * step) for step in range(1, 6)]
+
+    assert classify(len(recent) + len(old), recent + old, TODAY)[1] == 30
+    # One long break among the latest gaps does not move the median either.
+    after_a_break = [TODAY, days_ago(30), days_ago(60), days_ago(60 + 85), days_ago(60 + 85 + 30)]
+    assert classify(5, after_a_break, TODAY)[1] == 30
+
+
+def test_coming_back_after_a_long_break_is_its_own_status_until_the_next_visit():
+    came_back = [days_ago(10), days_ago(10 + RETURN_GAP_DAYS), days_ago(40 + RETURN_GAP_DAYS)]
+    came_again = [days_ago(5), *came_back]
+
+    assert status_of(came_back) == 'returned'
+    assert status_of(came_again) == 'regular'
+    assert status_of([days_ago(10), days_ago(10 + RETURN_GAP_DAYS - 1)]) == 'starting'
+
+
+def test_a_regular_needs_enough_visits_and_a_beginner_has_fewer():
+    assert status_of(visit_days(30, REGULAR_MIN_VISITS)) == 'regular'
+    assert status_of(visit_days(30, REGULAR_MIN_VISITS - 1)) == 'starting'
+
+
+def test_days_since_never_goes_below_zero_for_a_visit_dated_ahead():
+    assert classify(1, [TODAY + timedelta(days=1)], TODAY)[2] == 0
+
+
+# --- people across the network ----------------------------------------------------------------------------------
+
+
+class Seed:
+    """Cards and visits with auto ids, so a test reads as a list of who came where and when."""
+
+    def __init__(self):
+        self.rows: list = []
+        self._appointment = 1
+
+    def card(self, card_id, company, phone, name='Client'):
+        self.rows.append(Client(id=card_id, company_id=company, phone=phone, name=name))
+        return card_id
+
+    def visit(self, card_id, day, company, staff=None, attendance=1):
+        self.rows.append(Appointment(
+            id=self._appointment, company_id=company, staff_id=staff, client_id=card_id, date=day,
+            attendance=attendance,
+        ))
+        self._appointment += 1
+
+    def visits(self, card_id, days, company, staff=None):
+        for day in days:
+            self.visit(card_id, day, company, staff)
+
+
+async def _network(session, *, alpha=None, beta=None):
+    """Two branches of one network and a branch of another; `alpha` / `beta` are extra `Company` fields."""
+    session.add_all([
+        Group(id=1, title='G'),
+        PortalAccount(id=1, label='Tenant', created_at=datetime(2026, 1, 1)),
+        PortalAccount(id=2, label='Other', created_at=datetime(2026, 1, 1)),
+        Company(id=ALPHA, title='Alpha', group_id=1, **(alpha or {})),
+        Company(id=BETA, title='Beta', group_id=1, **(beta or {})),
+        Company(id=FOREIGN, title='Foreign', group_id=1),
+    ])
+    await session.flush()
+    session.add_all([
+        PortalBranch(portal_account_id=1, company_id=ALPHA),
+        PortalBranch(portal_account_id=1, company_id=BETA),
+        PortalBranch(portal_account_id=2, company_id=FOREIGN),
+        Staff(id=11, name='Anna', position='Барбер', company_id=ALPHA),
+        Staff(id=21, name='Boris', position='Барбер', company_id=BETA),
+    ])
+    await session.flush()
+
+
+async def _people(session, branches=NETWORK):
+    return await load_client_people(session, branches, factual_at=NOW)
+
+
+async def _save(session, seed):
+    session.add_all(seed.rows)
+    await session.flush()
+
+
+@pytest.mark.asyncio
+async def test_a_person_who_visits_two_branches_is_one_client_of_the_branch_visited_last(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.card(200, BETA, '+79160000001')
+    seed.visits(100, [days_ago(90), days_ago(60)], ALPHA, staff=11)
+    seed.visits(200, [days_ago(30), days_ago(5)], BETA, staff=21)
+    await _save(async_session, seed)
+
+    people = await _people(async_session)
+
+    assert len(people) == 1
+    person = people[0]
+    assert (person.visit_days, person.company_id, person.staff_id, person.client_id) == (4, BETA, 21, 200)
+    assert (person.status, person.last_visit, person.days_since) == ('regular', days_ago(5), 5)
+
+
+@pytest.mark.asyncio
+async def test_the_same_number_with_and_without_a_plus_is_one_person(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.card(200, BETA, '79160000001')
+    seed.visit(100, days_ago(40), ALPHA)
+    seed.visit(200, days_ago(10), BETA)
+    await _save(async_session, seed)
+
+    people = await _people(async_session)
+
+    assert [person.visit_days for person in people] == [2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('phone', [None, '', '+7916', '12345'])
+async def test_cards_without_a_usable_phone_stay_separate_people(async_session, phone):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, phone)
+    seed.card(101, ALPHA, phone)
+    seed.visit(100, days_ago(3), ALPHA)
+    seed.visit(101, days_ago(4), ALPHA)
+    await _save(async_session, seed)
+
+    people = await _people(async_session)
+
+    assert sorted(person.client_id for person in people) == [100, 101]
+
+
+@pytest.mark.asyncio
+async def test_the_same_phone_in_another_network_is_another_person(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.card(300, FOREIGN, '+79160000001')
+    seed.visit(100, days_ago(200), ALPHA)
+    seed.visit(300, days_ago(2), FOREIGN)
+    await _save(async_session, seed)
+
+    ours = await _people(async_session)
+    theirs = await _people(async_session, [FOREIGN])
+    everyone = await _people(async_session, None)
+
+    assert [(person.company_id, person.visit_days, person.status) for person in ours] == [(ALPHA, 1, 'one_time')]
+    assert [(person.company_id, person.visit_days, person.status) for person in theirs] == [(FOREIGN, 1, 'new')]
+    assert sorted(person.company_id for person in everyone) == [ALPHA, FOREIGN]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_outside_any_network_does_not_share_people_with_the_others(async_session):
+    await _network(async_session)
+    async_session.add(Company(id=9, title='Unbound', group_id=1))
+    await async_session.flush()
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.card(900, 9, '+79160000001')
+    seed.visit(100, days_ago(8), ALPHA)
+    seed.visit(900, days_ago(2), 9)
+    await _save(async_session, seed)
+
+    everyone = await _people(async_session, None)
+
+    assert sorted((person.company_id, person.visit_days) for person in everyone) == [(ALPHA, 1), (9, 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_that_left_the_network_takes_its_clients_out_of_the_base(async_session):
+    left_on = days_ago(100)
+    await _network(async_session, beta={'reporting_end_date': left_on})
+    seed = Seed()
+    seed.card(200, BETA, '+79160000002')
+    seed.visits(200, visit_days(30, 5, 110), BETA)
+    seed.card(100, ALPHA, '+79160000003')
+    seed.card(201, BETA, '+79160000003')
+    seed.visit(100, days_ago(20), ALPHA, staff=11)
+    seed.visits(201, visit_days(30, 4, 110), BETA)
+    await _save(async_session, seed)
+
+    people = await _people(async_session)
+
+    # Nobody is «lost» by a branch that is gone, and its visits are no part of anybody's history.
+    assert [(person.client_id, person.visit_days, person.status) for person in people] == [(100, 1, 'new')]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_on_its_last_day_is_still_ours(async_session):
+    await _network(async_session, beta={'reporting_end_date': TODAY})
+    seed = Seed()
+    seed.card(200, BETA, '+79160000002')
+    seed.visit(200, days_ago(1), BETA)
+    await _save(async_session, seed)
+
+    assert [person.client_id for person in await _people(async_session)] == [200]
+
+
+@pytest.mark.asyncio
+async def test_visits_before_the_branch_opened_are_not_history(async_session):
+    await _network(async_session, alpha={'reporting_start_date': days_ago(50)})
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.visits(100, [days_ago(400), days_ago(370), days_ago(10)], ALPHA)
+    seed.card(101, ALPHA, '+79160000002')
+    seed.visit(101, days_ago(300), ALPHA)
+    await _save(async_session, seed)
+
+    people = await _people(async_session)
+
+    assert [(person.client_id, person.visit_days, person.status) for person in people] == [(100, 1, 'new')]
+
+
+@pytest.mark.asyncio
+async def test_only_completed_visits_that_have_happened_count_and_a_booking_ahead_is_marked(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.visit(100, days_ago(70), ALPHA)
+    seed.visit(100, days_ago(30), ALPHA, attendance=-1)
+    seed.visit(100, days_ago(20), ALPHA, attendance=0)
+    seed.visit(100, TODAY + timedelta(days=9), ALPHA, attendance=0)
+    seed.visit(100, TODAY + timedelta(days=3), ALPHA, attendance=2)
+    seed.visit(100, TODAY + timedelta(days=1), ALPHA, attendance=-1)
+    seed.visit(100, TODAY + timedelta(days=2), ALPHA, attendance=1)
+    seed.card(101, ALPHA, '+79160000002')
+    seed.visit(101, days_ago(70), ALPHA)
+    await _save(async_session, seed)
+
+    people = {person.client_id: person for person in await _people(async_session)}
+
+    assert (people[100].visit_days, people[100].days_since) == (1, 70)
+    assert people[100].booked_date == TODAY + timedelta(days=3)
+    assert people[101].booked_date is None
+
+
+@pytest.mark.asyncio
+async def test_a_booking_in_another_branch_of_the_network_marks_the_person(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.card(200, BETA, '79160000001')
+    seed.visit(100, days_ago(70), ALPHA)
+    seed.visit(200, TODAY, BETA, attendance=0)
+    await _save(async_session, seed)
+
+    people = await _people(async_session, [ALPHA])
+
+    assert [(person.client_id, person.booked_date) for person in people] == [(100, TODAY)]
+
+
+@pytest.mark.asyncio
+async def test_a_client_who_moved_to_another_branch_is_not_lost_to_the_first_one(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.card(200, BETA, '+79160000001')
+    seed.visits(100, visit_days(30, 4, 200), ALPHA)
+    seed.visit(200, days_ago(10), BETA)
+    seed.card(101, ALPHA, '+79160000002')
+    seed.visit(101, days_ago(10), ALPHA)
+    await _save(async_session, seed)
+
+    alpha = await _people(async_session, [ALPHA])
+    beta = await _people(async_session, [BETA])
+
+    assert [person.client_id for person in alpha] == [101]
+    # The status of the person in the second branch is read from the whole history, the first branch included.
+    assert [(person.client_id, person.visit_days, person.status) for person in beta] == [(200, 5, 'returned')]
+
+
+@pytest.mark.asyncio
+async def test_no_visible_branch_means_nobody(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.visit(100, days_ago(3), ALPHA)
+    await _save(async_session, seed)
+
+    assert await _people(async_session, []) == []
+
+
+@pytest.mark.asyncio
+async def test_the_counters_add_up_and_say_who_is_already_booked(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001')
+    seed.visit(100, days_ago(3), ALPHA)
+    seed.card(101, ALPHA, '+79160000002')
+    seed.visit(101, days_ago(4), ALPHA)
+    seed.visit(101, TODAY + timedelta(days=5), ALPHA, attendance=0)
+    seed.card(200, BETA, '+79160000003')
+    seed.visits(200, visit_days(30, 5, 3), BETA)
+    seed.card(201, BETA, '+79160000004')
+    seed.visit(201, days_ago(ARCHIVE_DAYS + 30), BETA)
+    await _save(async_session, seed)
+
+    data = await fetch_client_status_counters(async_session, NETWORK, factual_at=NOW)
+    by_code = {row['code']: row for row in data['statuses']}
+
+    assert [row['code'] for row in data['statuses']] == list(STATUS_ORDER)
+    assert (by_code['new']['clients'], by_code['new']['booked']) == (2, 1)
+    assert (by_code['regular']['clients'], by_code['archive']['clients']) == (1, 1)
+    assert data['active_clients'] == 3
+    assert [row['code'] for row in data['statuses'] if not row['listed']] == ['archive']
+    assert data['today'] == TODAY.isoformat()
+    alpha_only = await fetch_client_status_counters(async_session, [ALPHA], factual_at=NOW)
+    assert {row['code']: row['clients'] for row in alpha_only['statuses'] if row['clients']} == {'new': 2}
+
+
+@pytest.mark.asyncio
+async def test_the_list_names_the_card_branch_and_master_of_the_latest_visit(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001', name='Old card')
+    seed.card(200, BETA, '79160000001', name='Latest card')
+    seed.visits(100, visit_days(30, 3, 40), ALPHA, staff=11)
+    seed.visit(200, days_ago(10), BETA, staff=21)
+    seed.card(101, ALPHA, '+79160000002', name='Somebody new')
+    seed.visit(101, days_ago(2), ALPHA)
+    await _save(async_session, seed)
+
+    data = await fetch_client_status_list(async_session, NETWORK, 'regular', factual_at=NOW)
+
+    assert (data['status'], data['total'], data['today']) == ('regular', 1, TODAY.isoformat())
+    assert data['rows'] == [{
+        'client_id': 200,
+        'name': 'Latest card',
+        'phone': '79160000001',
+        'visits': 4,
+        'last_visit': days_ago(10).isoformat(),
+        'days_since': 10,
+        'rhythm_days': 30,
+        'company_id': BETA,
+        'branch': 'Beta',
+        'staff': 'Boris',
+        'booked_date': None,
+    }]
+
+
+@pytest.mark.asyncio
+async def test_the_list_puts_the_booked_last_and_the_most_loyal_first_and_is_cut_at_its_limit(
+    async_session, monkeypatch
+):
+    await _network(async_session)
+    seed = Seed()
+    for card_id, visits, booked in ((100, 4, False), (101, 6, False), (102, 9, True), (103, 5, False)):
+        seed.card(card_id, ALPHA, f'+7916000{card_id}')
+        seed.visits(card_id, visit_days(30, visits, 3), ALPHA)
+        if booked:
+            seed.visit(card_id, TODAY + timedelta(days=2), ALPHA, attendance=0)
+    await _save(async_session, seed)
+
+    whole = await fetch_client_status_list(async_session, NETWORK, 'regular', factual_at=NOW)
+    monkeypatch.setattr(client_statuses, 'MAX_LIST_ROWS', 2)
+    cut = await fetch_client_status_list(async_session, NETWORK, 'regular', factual_at=NOW)
+
+    assert [row['client_id'] for row in whole['rows']] == [101, 103, 100, 102]
+    assert ([row['client_id'] for row in cut['rows']], cut['total']) == ([101, 103], 4)
+
+
+@pytest.mark.asyncio
+async def test_the_archive_has_no_list(async_session):
+    await _network(async_session)
+
+    with pytest.raises(ValueError):
+        await fetch_client_status_list(async_session, NETWORK, 'archive', factual_at=NOW)
+
+
+# --- routes ------------------------------------------------------------------------------------------------------
+
+USER_IDS = {
+    'owner': 1, 'branch_admin': 2, 'manager': 3, 'admin': 4, 'barber': 5, 'platform_admin': 6, 'demo': 7,
+    'other_owner': 8,
+}
+PASSWORD_HASH = hash_password('Passw0rd12345!')
+STATUSES = '/dashboard/clients/statuses'
+LIST = '/dashboard/clients/list'
+DENIED = 'Client lists are not allowed for this role'
+
+
+@pytest.fixture
+def login_required(monkeypatch):
+    monkeypatch.setattr(auth_deps, 'AUTH_REQUIRE_LOGIN', True)
+
+
+def _user(user_id, role, account=1, **extra):
+    return PortalUser(
+        id=user_id,
+        portal_account_id=None if role == 'platform_admin' else account,
+        email=f'{role}{user_id}@example.com',
+        password_hash=PASSWORD_HASH,
+        full_name=f'{role} name',
+        role=role,
+        is_active=True,
+        email_verified_at=datetime(2026, 1, 1),
+        created_at=datetime(2026, 1, 1),
+        **extra,
+    )
+
+
+@pytest_asyncio.fixture
+async def portal(async_session, client, login_required, freeze_now):
+    """The network with its people logged in, and one client in each branch plus one in the foreign network."""
+    freeze_now(NOW)
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, '+79160000001', name='Alpha Regular')
+    seed.visits(100, visit_days(30, 5, 3), ALPHA, staff=11)
+    seed.card(200, BETA, '+79160000002', name='Beta Regular')
+    seed.visits(200, visit_days(30, 5, 4), BETA, staff=21)
+    seed.card(300, FOREIGN, '+79160000003', name='Foreign Regular')
+    seed.visits(300, visit_days(30, 5, 5), FOREIGN)
+    async_session.add_all([
+        *seed.rows,
+        _user(1, 'owner'),
+        _user(2, 'branch_admin'),
+        _user(3, 'manager'),
+        _user(4, 'admin'),
+        _user(5, 'barber'),
+        _user(6, 'platform_admin'),
+        _user(7, 'owner', is_demo=True),
+        _user(8, 'owner', account=2),
+        *[PortalUserBranch(user_id=2, company_id=company) for company in NETWORK],
+        *[PortalUserBranch(user_id=user, company_id=ALPHA) for user in (3, 4, 5, 7)],
+        *[new_session_row(user_id, session_id=user_id) for user_id in USER_IDS.values()],
+        Staff(id=104, name='Admin', position='Администратор', company_id=ALPHA, portal_user_id=4),
+        Staff(id=105, name='Barber', position='Барбер', company_id=ALPHA, portal_user_id=5),
+    ])
+    await async_session.commit()
+    return client
+
+
+def _auth(who, **extra):
+    user_id = USER_IDS[who]
+    role = 'owner' if who in ('demo', 'other_owner') else who
+    return {'Authorization': f'Bearer {create_access_token(user_id, role, 0, user_id)}', **extra}
+
+
+async def _regulars(portal, who, **params):
+    response = await portal.get(LIST, params={'status': 'regular', **params}, headers=_auth(who))
+    assert response.status_code == 200, response.text
+    return [row['name'] for row in response.json()['data']['rows']]
+
+
+async def _audit_events(session):
+    return (await session.scalars(select(PortalAuditEvent).order_by(PortalAuditEvent.id))).all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('who', ['admin', 'barber'])
+async def test_the_front_desk_and_the_chair_get_neither_the_counters_nor_the_lists(portal, who):
+    for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
+        response = await portal.get(path, params=params, headers=_auth(who))
+
+        assert (response.status_code, response.json()['detail']) == (403, DENIED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('who', ['admin', 'barber'])
+async def test_the_owner_cannot_hand_the_lists_to_the_front_desk_or_the_chair(portal, who):
+    response = await portal.put(
+        '/dashboard/metric-visibility',
+        json={'role': who, 'visible_codes': [], 'capabilities': {'clients.lists': True}},
+        headers=_auth('owner'),
+    )
+
+    assert response.status_code == 400
+    assert (await portal.get(STATUSES, headers=_auth(who))).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_managers_hold_the_lists_until_the_owner_switches_them_off(portal):
+    for who in ('branch_admin', 'manager'):
+        assert (await portal.get(STATUSES, headers=_auth(who))).status_code == 200
+        assert 'clients.lists' in (await portal.get('/auth/me', headers=_auth(who))).json()['data']['permissions']
+
+    await portal.put(
+        '/dashboard/metric-visibility',
+        json={'role': 'manager', 'visible_codes': [], 'capabilities': {'clients.lists': False}},
+        headers=_auth('owner'),
+    )
+
+    for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
+        assert (await portal.get(path, params=params, headers=_auth('manager'))).status_code == 403
+    assert (await portal.get(STATUSES, headers=_auth('branch_admin'))).status_code == 200
+    assert (await portal.get(STATUSES, headers=_auth('owner'))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_everybody_reads_the_clients_of_their_own_branches_only(portal):
+    assert await _regulars(portal, 'owner') == ['Alpha Regular', 'Beta Regular']
+    assert await _regulars(portal, 'branch_admin') == ['Alpha Regular', 'Beta Regular']
+    assert await _regulars(portal, 'manager') == ['Alpha Regular']
+    assert await _regulars(portal, 'owner', company_ids=str(BETA)) == ['Beta Regular']
+    assert await _regulars(portal, 'other_owner') == ['Foreign Regular']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', [STATUSES, LIST])
+async def test_a_branch_outside_the_callers_own_is_refused(portal, path):
+    params = {'status': 'regular'} if path == LIST else {}
+
+    foreign = await portal.get(path, params={**params, 'company_ids': str(BETA)}, headers=_auth('manager'))
+    other_network = await portal.get(path, params={**params, 'company_id': FOREIGN}, headers=_auth('owner'))
+    mixed = await portal.get(path, params={**params, 'company_ids': f'{ALPHA},{BETA}'}, headers=_auth('manager'))
+
+    assert [response.status_code for response in (foreign, other_network, mixed)] == [403, 403, 403]
+
+
+@pytest.mark.asyncio
+async def test_the_counters_of_a_manager_count_their_branch_and_carry_no_personal_data(portal):
+    response = await portal.get(STATUSES, headers=_auth('manager'))
+
+    data = response.json()['data']
+    assert {row['code']: row['clients'] for row in data['statuses'] if row['clients']} == {'regular': 1}
+    assert 'Alpha Regular' not in response.text and '79160000001' not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', ['archive', 'nonsense', ''])
+async def test_a_status_without_a_list_is_refused_before_anything_is_read(portal, status):
+    response = await portal.get(LIST, params={'status': status}, headers=_auth('owner'))
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_every_listed_status_opens(portal):
+    for status in LISTED_STATUSES:
+        assert (await portal.get(LIST, params={'status': status}, headers=_auth('owner'))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_opening_a_list_is_recorded_without_the_personal_data_and_the_counters_are_not(portal, async_session):
+    await portal.get(STATUSES, headers=_auth('manager'))
+    assert await _audit_events(async_session) == []
+
+    await _regulars(portal, 'manager')
+    await _regulars(portal, 'owner', company_ids=f'{ALPHA},{BETA}')
+
+    events = await _audit_events(async_session)
+    assert [(event.action, event.actor_user_id, event.portal_account_id, event.target_type, event.target_id)
+            for event in events] == [
+        ('client_list.viewed', 3, 1, 'client_status', 'regular'),
+        ('client_list.viewed', 1, 1, 'client_status', 'regular'),
+    ]
+    assert [event.metadata_json for event in events] == [
+        {'company_ids': [ALPHA], 'rows': 1, 'total': 1},
+        {'company_ids': [ALPHA, BETA], 'rows': 2, 'total': 2},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_list_is_not_recorded_as_opened(portal, async_session):
+    await portal.get(LIST, params={'status': 'regular'}, headers=_auth('admin'))
+    await portal.get(LIST, params={'status': 'regular', 'company_ids': str(BETA)}, headers=_auth('manager'))
+
+    assert await _audit_events(async_session) == []
+
+
+@pytest.mark.asyncio
+async def test_the_demo_login_reads_the_lists_and_leaves_no_record(portal, async_session):
+    assert await _regulars(portal, 'demo') == ['Alpha Regular', 'Beta Regular']
+
+    assert await _audit_events(async_session) == []
+
+
+@pytest.mark.asyncio
+async def test_a_platform_admin_reads_the_network_it_named_and_the_record_names_that_network(portal, async_session):
+    response = await portal.get(
+        LIST, params={'status': 'regular'}, headers=_auth('platform_admin', **{'X-Portal-Account-Id': '2'})
+    )
+
+    assert [row['name'] for row in response.json()['data']['rows']] == ['Foreign Regular']
+    assert [(event.actor_user_id, event.portal_account_id) for event in await _audit_events(async_session)] == [(6, 2)]

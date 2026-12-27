@@ -233,7 +233,7 @@ assigned`; KPI-групп у нового тенанта нет, их завод
 
 - **Каталог — код, не данные** (`role_capabilities.py`, `CAPABILITIES`): `reports.<группа>` по каждой группе отчётов, кроме `diagnostics`
   (`finance`, `services`, `team`, `operations`, `clients`, `goods`; сверка с `REPORT_GROUP_ORDER` — при импорте `dashboard_reports`, новая группа без
-  возможности не стартует), `plan.settings`, `services.manage`, `kpi_groups.manage`, `payments.branch_totals`, `manual_facts.edit`. У каждой — умолчание
+  возможности не стартует), `plan.settings`, `services.manage`, `kpi_groups.manage`, `payments.branch_totals`, `manual_facts.edit`, `clients.lists`. У каждой — умолчание
   (`default_roles`, **в точности нынешнее поведение**: до выдачи настроек ничего не изменилось), потолок (`configurable_roles`) и зависимости.
 - **Потолок.** Вернее всего ограничивает не запись, а чтение: `effective_capabilities` игнорирует сохранённое значение для пары (роль, код), которой
   нет в `configurable_roles`, даже если оно попало в базу; так же — неизвестные коды и значения не `bool`. `platform_admin` и `owner` имеют всё всегда,
@@ -248,6 +248,15 @@ assigned`; KPI-групп у нового тенанта нет, их завод
   отзывов и доп. ОПЗ (403 `Manual facts are not available`) и `manual_fact_scope = none` в `/auth/me`; `manual_fact_staff_keys` **не меняется**
   (им пользуется и дневной редактор Яндекс Пэй, он не зависит от этой возможности); `reports.<группа>` — `report_access_denied`: каталог и
   `/dashboard/reports/data` отвечают одним правилом (403 `Reports of this group are not allowed for this role`). «Использование отчётов» остаётся на своём замке.
+- **`clients.lists` — единственная возможность, открывающая личные данные** (имена и телефоны клиентов; раздел «Клиенты»). По
+  умолчанию есть у `branch_admin` и `manager` (решение владельца 26.12.2026: со списками работают управляющие), потолок — они же:
+  `admin` и `barber` её не получают ни при какой настройке (PUT с таким кодом — 400). Гейтит оба маршрута вкладки «Клиенты» —
+  `GET /dashboard/clients/statuses` (только числа) и `GET /dashboard/clients/list` — 403 `Client lists are not allowed for this role`;
+  филиалы — обычный `query_scope` (чужой филиал — 403). Каждое открытие списка пишет в `portal_audit_events` событие
+  `client_list.viewed` (кто, тенант, статус, филиалы, число строк; имён и телефонов в событии нет) и коммитит его **до** ответа:
+  список, открытие которого не записано, не отдаётся. Демо-учётка событий не пишет (выдуманные люди, общий вход), счётчики не
+  пишутся вовсе. Снимка и выгрузки у списка нет намеренно. Правило статусов — «Статусы клиентов (вкладка «Клиенты»)» в
+  `docs/reporting.md`.
 - **Никогда не настраивается:** сама матрица (`/dashboard/metric-visibility`, `/dashboard/branch-order` — `_require_visibility_admin`), админка
   `/auth/admin/*`, креды и `/sync/*`, скоуп по строкам сотрудников (`STAFF_VIEW_ROLES`), изоляция тенантов, правила демо.
 - **API.** `PUT /dashboard/metric-visibility` принимает необязательное `capabilities: {код: bool}`: без поля колонка не трогается (старый клиент),
