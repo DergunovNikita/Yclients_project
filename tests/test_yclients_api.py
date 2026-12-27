@@ -1,6 +1,7 @@
 """Tests for the YClients HTTP client retry hardening."""
 
 import pytest
+import requests
 
 from datetime import date, timedelta
 
@@ -509,3 +510,62 @@ def test_the_etl_client_sends_the_headers_the_api_expects_with_its_browser_user_
     assert sent['login'][2] == {'login': 'login', 'password': 'password'}
     assert sent['login'][1] == {'Authorization': 'Bearer partner', **common}
     assert sent['call'] == {'Authorization': 'Bearer partner, User user', **common}
+
+
+class _StatusResponse(_AuthResponse):
+    def __init__(self, status_code, body=None):
+        super().__init__(body if body is not None else {'success': True, 'data': []})
+        self.status_code = status_code
+        self.text = ''
+
+
+def test_an_application_token_travels_alone_to_the_partner_host():
+    """The JWT scheme: no login call, no `User` part, the new host — and the old scheme is untouched without it.
+
+    Catches the application token being sent as a partner token with a user token glued on (YClients answers 401),
+    a login attempt the new host no longer serves, or the old mode silently moving to the new host.
+    """
+    api = YClientsAPI('', '', '', request_delay=0, app_token='app-jwt')
+    sent = []
+
+    def fake_get(url, headers, params=None, timeout=None):
+        sent.append((url, headers))
+        return _StatusResponse(200)
+
+    def no_login(*_args, **_kwargs):
+        raise AssertionError('the JWT scheme has no login call')
+
+    api.session.get = fake_get
+    api.session.post = no_login
+
+    assert api.authenticate() is True
+    assert api.get_services('7') == []
+
+    assert [url for url, _headers in sent] == [
+        'https://partner-api.yclients.ru/api/v1/groups',
+        'https://partner-api.yclients.ru/api/v1/company/7/services',
+    ]
+    for _url, headers in sent:
+        assert headers['Authorization'] == 'Bearer app-jwt'
+        assert headers['User-Agent'] == YClientsAPI._UA
+    assert YClientsAPI('partner', 'login', 'password').base_url == YClientsAPI.BASE_URL
+
+
+@pytest.mark.parametrize(('status_code', 'accepted'), [(200, True), (403, True), (401, False)])
+def test_an_application_token_is_refused_only_by_not_authorized(status_code, accepted):
+    """A 403 on the network list is a missing right, not a bad token: the branches decide on their own steps."""
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    api.session.get = lambda *args, **kwargs: _StatusResponse(status_code)
+
+    assert api.authenticate() is accepted
+
+
+def test_an_unreachable_host_does_not_pass_for_an_accepted_application_token():
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+
+    def unreachable(*_args, **_kwargs):
+        raise requests.ConnectionError('boom')
+
+    api.session.get = unreachable
+
+    assert api.authenticate() is False

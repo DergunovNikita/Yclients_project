@@ -18,7 +18,7 @@ def _api_headers(authorization: str) -> Dict[str, str]:
 
 
 def partner_headers(partner_token: str) -> Dict[str, str]:
-    """Headers of the login call, which only the partner token can sign."""
+    """Headers signed by one bearer token: the login call of the old scheme and every call of the JWT one."""
     return _api_headers(f'Bearer {partner_token}')
 
 
@@ -38,6 +38,8 @@ class YClientsAPI:
     """Класс для работы с YClients API"""
 
     BASE_URL = 'https://api.yclients.com/api/v1'
+    # Host of the JWT scheme, the only one YClients serves partners on from 2027-01-25; the paths under it are the same.
+    APP_BASE_URL = 'https://partner-api.yclients.ru/api/v1'
     MAX_PER_PAGE = 200
     # Ceiling for an undated listing (clients, goods): 400k rows, far above any branch.
     MAX_PLAIN_PAGES = 2000
@@ -57,15 +59,18 @@ class YClientsAPI:
         retry_total: int = 3,
         retry_backoff: float = 1.0,
         retry_after_max: float = 60.0,
+        app_token: Optional[str] = None,
     ):
         self.partner_token = partner_token
         self.login = login
         self.password = password
+        # An application token (JWT) works alone: no partner token, no login and no user token ride with it.
+        self.app_token = (app_token or '').strip() or None
         self.user_token: Optional[str] = None
         self._split_seen: Optional[set] = None
         self._split_requests = 0
         self.last_dated_fetch_complete = True
-        self.base_url = self.BASE_URL
+        self.base_url = self.APP_BASE_URL if self.app_token else self.BASE_URL
         self.request_delay = max(0.0, request_delay)
         self.timeout = max(1.0, timeout)
         self.retry_after_max = max(0, int(retry_after_max))
@@ -92,7 +97,25 @@ class YClientsAPI:
         'Chrome/122.0.0.0 Safari/537.36'
     )
 
+    def _app_token_accepted(self) -> bool:
+        """The JWT scheme has no login: the token is good unless YClients answers «not authorized».
+
+        Asked on the network list, which answers 200 even to an application connected to no branch, so a refusal
+        here is about the token itself; a branch the application may not read fails later, on its own step.
+        """
+        try:
+            response = self.session.get(f'{self.base_url}/groups', headers=self._get_headers(), timeout=self.timeout)
+        except requests.RequestException as e:
+            print(f"✗ Ошибка проверки токена приложения: {e.__class__.__name__}")
+            return False
+        if response.status_code == 401:
+            print("✗ Токен приложения не принят: 401")
+            return False
+        return True
+
     def authenticate(self) -> bool:
+        if self.app_token:
+            return self._app_token_accepted()
         url = f'{self.base_url}/auth'
 
         headers = {**partner_headers(self.partner_token), 'User-Agent': self._UA}
@@ -131,12 +154,16 @@ class YClientsAPI:
             return False
 
     def _get_headers(self) -> Dict[str, str]:
+        if self.app_token:
+            return {**partner_headers(self.app_token), 'User-Agent': self._UA}
         if not self.user_token:
             raise ValueError("Необходимо сначала выполнить авторизацию")
 
         return {**user_headers(self.partner_token, self.user_token), 'User-Agent': self._UA}
 
     def _ensure_auth(self) -> bool:
+        if self.app_token:
+            return True
         if not self.user_token:
             return self.authenticate()
         return True
