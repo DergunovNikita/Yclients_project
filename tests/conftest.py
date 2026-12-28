@@ -436,6 +436,7 @@ def _reset_demo_login_limiter():
 
     auth_rate_limit._auth_rate_limit_hits.clear()
     auth_rate_limit._demo_login_hits.clear()
+    auth_rate_limit._connect_request_hits.clear()
     yield
 
 

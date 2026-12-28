@@ -193,12 +193,33 @@ html {
   font-weight: 600;
 }
 
-.landing-form-note {
-  padding: 10px 12px;
-  border: 1px solid var(--warn-border);
+/* A field no person sees or reaches, named so that autofill has no reason to touch it: only a script that fills every
+   input sends it, and the server drops such a request. */
+.landing-trap {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.landing-form-sent {
+  padding: 14px 16px;
+  border: 1px solid var(--brand-border);
   border-radius: var(--radius-md);
-  background: var(--warn-bg);
-  color: var(--warn-text);
+  background: var(--brand-soft);
+  outline: none;
+}
+
+.landing-form-sent h3 {
+  margin: 0 0 4px;
+  color: var(--brand-text);
+  font-size: 17px;
+}
+
+.landing-form-sent p {
+  margin: 0;
+  color: var(--text-2);
   font-size: 14px;
 }
 

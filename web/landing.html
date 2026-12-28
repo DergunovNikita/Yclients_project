@@ -15,9 +15,9 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 </head>
-<!-- DRAFT (26.12.2026): texts, product name and the form are not approved by the owner; Russian only, no data-i18n yet. -->
+<!-- DRAFT: the texts are not approved by the owner yet; Russian only, no data-i18n (the form's messages are its data-* too). -->
 <body class="landing-page">
-  <p class="landing-draft">Черновик страницы: тексты, название и форма ещё не утверждены.</p>
+  <p class="landing-draft">Черновик страницы: тексты ещё не утверждены.</p>
 
   <header class="landing-header">
     <div class="landing-shell landing-header__row">
@@ -47,38 +47,51 @@
           <h1>Вся сеть на одном экране: выручка, план и работа каждого сотрудника</h1>
           <p class="landing-lead">Портал каждый час забирает данные из YClients и показывает, где сеть идёт по плану, а где теряет деньги — по филиалам, мастерам и администраторам.</p>
 
-          <form class="landing-form-card" id="landing-form" novalidate>
+          <form class="landing-form-card" id="landing-form" novalidate
+                data-error-required="Укажите имя и телефон или почту, чтобы мы могли ответить."
+                data-error-consent="Отметьте согласие на обработку персональных данных."
+                data-error-busy="Слишком много заявок за короткое время. Попробуйте позже."
+                data-error-failed="Не получилось отправить заявку. Попробуйте ещё раз чуть позже.">
             <h2>Подключить сеть</h2>
-            <div class="auth-form">
+            <div class="auth-form" id="landing-form-fields">
               <div class="field">
                 <label for="lead-name">Имя</label>
-                <input type="text" id="lead-name" autocomplete="name" placeholder="Иван Иванов" required />
+                <input type="text" id="lead-name" autocomplete="name" placeholder="Иван Иванов" maxlength="100" required />
               </div>
               <div class="field">
                 <label for="lead-contact">Телефон или почта</label>
-                <input type="text" id="lead-contact" autocomplete="email" placeholder="+7 900 000-00-00" required />
+                <input type="text" id="lead-contact" autocomplete="email" placeholder="+7 900 000-00-00" maxlength="200" required />
               </div>
               <div class="landing-form-row">
                 <div class="field">
                   <label for="lead-network">Название сети</label>
-                  <input type="text" id="lead-network" autocomplete="organization" placeholder="Как называется сеть" />
+                  <input type="text" id="lead-network" autocomplete="organization" placeholder="Как называется сеть" maxlength="150" />
                 </div>
                 <div class="field">
                   <label for="lead-branches">Филиалов</label>
                   <select id="lead-branches">
+                    <option value="" selected>Не выбрано</option>
                     <option value="1">1</option>
-                    <option value="2-5" selected>2–5</option>
+                    <option value="2-5">2–5</option>
                     <option value="6-10">6–10</option>
                     <option value="11+">больше 10</option>
                   </select>
                 </div>
               </div>
+              <div class="landing-trap" aria-hidden="true">
+                <label for="lead-trap">Не заполняйте это поле</label>
+                <input type="text" id="lead-trap" tabindex="-1" autocomplete="off" />
+              </div>
               <label class="landing-consent">
                 <input type="checkbox" id="lead-consent" required />
                 <span>Согласен на обработку персональных данных по <a href="#policy">политике конфиденциальности</a></span>
               </label>
-              <button type="submit" class="btn btn--primary">Оставить заявку</button>
-              <p class="landing-form-note" id="landing-form-note" hidden>Это черновик: заявка пока никуда не отправляется.</p>
+              <div class="alert error" id="landing-form-error" role="alert" hidden></div>
+              <button type="submit" class="btn btn--primary" id="landing-form-submit">Оставить заявку</button>
+            </div>
+            <div class="landing-form-sent" id="landing-form-sent" role="status" tabindex="-1" hidden>
+              <h3>Заявка отправлена</h3>
+              <p>Свяжемся с вами по указанному контакту и подключим сеть.</p>
             </div>
             <p class="landing-form-alt">Сначала посмотреть? <a href="/login.html">Откройте демо без регистрации</a></p>
           </form>

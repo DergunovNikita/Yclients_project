@@ -709,6 +709,7 @@ PUBLIC_PATHS = {
     '/auth/verify-email',
     '/auth/forgot-password',
     '/auth/reset-password',
+    '/auth/connect-request',
     '/dashboard/auth/register',
     '/dashboard/auth/login',
     '/dashboard/auth/demo-login',
@@ -717,6 +718,7 @@ PUBLIC_PATHS = {
     '/dashboard/auth/verify-email',
     '/dashboard/auth/forgot-password',
     '/dashboard/auth/reset-password',
+    '/dashboard/auth/connect-request',
 }
 
 

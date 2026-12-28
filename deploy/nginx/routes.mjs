@@ -8,7 +8,7 @@
 // and install the file on the VM (private runbook). web/tests/nginx-allowlist.test.mjs fails on a stale file.
 
 const AUTH_ROUTE_RULES = [
-  { methods: ['POST'], pattern: /^(login|demo-login|register|refresh|logout|logout-all|verify-email|forgot-password|reset-password|change-password)$/ },
+  { methods: ['POST'], pattern: /^(login|demo-login|register|refresh|logout|logout-all|verify-email|forgot-password|reset-password|change-password|connect-request)$/ },
   { methods: ['GET'], pattern: /^(me|sessions|portal-accounts|admin\/meta|admin\/users|admin\/yclients-credentials|admin\/initial-passwords)$/ },
   { methods: ['DELETE'], pattern: /^sessions\/[^/]+$/ },
   { methods: ['POST'], pattern: /^(admin\/users|admin\/provision-accounts|admin\/distribute-credentials|admin\/yclients-credentials|admin\/yclients-credentials\/test)$/ },
