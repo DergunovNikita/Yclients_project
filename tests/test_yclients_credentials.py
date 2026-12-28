@@ -308,6 +308,31 @@ def test_removing_a_token_that_is_not_there_leaves_a_failing_credential_marked_a
     assert (credential.needs_reauth, credential.last_error) == (True, 'YClients authentication failed')
 
 
+def test_a_new_login_under_a_failing_token_leaves_the_credential_marked_as_failing(monkeypatch):
+    """The credential syncs by its token; the login is only the way back. Editing it fixes nothing about the next
+    run, and a cleared mark would hide a token that still needs replacing."""
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'first-key')
+    credential = new_credential(1, 'Main', 'partner-1', 'login-1', 'password-1', app_token='jwt-1')
+    credential.needs_reauth = True
+
+    assert update_credential_secrets(credential, password='password-2') is True
+    assert credential.needs_reauth is True
+
+    assert update_credential_secrets(credential, app_token='jwt-2') is True
+    assert credential.needs_reauth is False
+
+
+def test_a_credential_value_does_not_print_its_secrets():
+    """The value travels through the sync; one careless `print(credential)` or a traceback with locals must not put
+    a year-long token into a log file."""
+    value = YClientsCredentialValue(
+        id=1, title='Main', partner_token='partner-secret', login='login-secret', password='password-secret',
+        app_token='jwt-secret',
+    )
+
+    assert 'secret' not in repr(value)
+
+
 def test_the_sync_notice_names_the_same_day_the_portal_shows(monkeypatch):
     """A token that expires at 21:00 UTC ends on the next calendar day in branch time, which is the day the list of
     credentials prints; two different dates for one token would send the owner to check which is right."""

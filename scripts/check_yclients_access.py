@@ -65,6 +65,8 @@ class Outcome:
 
 
 GROUPS_CHECK = Check('Сети и филиалы', 'groups')
+# `/groups` answers an application token with an empty list; its branches are the ones this method lists.
+MY_COMPANIES_CHECK = Check('Мои филиалы', 'companies', {'my': 1, 'show_groups': 1})
 
 
 def company_checks(company_id: int, day: date) -> list[Check]:
@@ -204,14 +206,9 @@ def run_connection_checks(
     return outcomes
 
 
-def _listed_company_ids(groups: object) -> set[int]:
-    return {
-        company.get('id')
-        for group in (groups if isinstance(groups, list) else [])
-        if isinstance(group, dict)
-        for company in group.get('companies') or []
-        if isinstance(company, dict)
-    }
+def _listed_company_ids(companies: object) -> set[int]:
+    rows = companies if isinstance(companies, list) else []
+    return {company.get('id') for company in rows if isinstance(company, dict)}
 
 
 def run_checks(
@@ -221,19 +218,23 @@ def run_checks(
     day: date,
     pause: float = REQUEST_PAUSE_SECONDS,
 ) -> list[Outcome]:
-    outcome, groups = probe(session, token, GROUPS_CHECK)
+    outcome, _groups = probe(session, token, GROUPS_CHECK)
     outcomes = [outcome]
     _print_outcome(outcome)
     if outcome.status in STOP_STATUSES:
         print('  Токен не принят или адрес недоступен — филиалы не проверялись.')
         return outcomes
+    time.sleep(pause)
+    outcome, companies = probe(session, token, MY_COMPANIES_CHECK)
+    outcomes.append(outcome)
+    _print_outcome(outcome)
     if outcome.ok:
-        listed = _listed_company_ids(groups)
+        listed = _listed_company_ids(companies)
         print(
-            f'  филиалов в ответе: {len(listed)}, из запрошенных найдено: '
+            f'  филиалов, к которым подключено приложение: {len(listed)}, из запрошенных найдено: '
             f'{len(listed & set(company_ids))} из {len(company_ids)}'
         )
-    # A refused network list does not decide the branches: an application token may read them and not the list.
+    # A refused list does not decide the branches: each is still asked method by method.
     for company_id in company_ids:
         print(f'\nФилиал {company_id}')
         for check in company_checks(company_id, day):

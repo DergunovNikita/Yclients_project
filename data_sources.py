@@ -34,7 +34,8 @@ class SourceSecrets(BaseModel):
 
     The JWT scheme is an application token alone; the old one — a partner token with a user's login and password
     (YClients switches it off on 2027-01-25). Half of the old trio cannot authenticate and is refused even next to a
-    token: stored, it would look like a way back that does not work.
+    token: stored, it would look like a way back that does not work. A complete trio next to a token is stored without
+    being tried — YClients is asked about the token only, the scheme the credential will sync by.
     """
 
     partner_token: str | None = Field(default=None, min_length=1, max_length=4096)

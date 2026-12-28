@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from conftest import issue_access_token
 from data_sources import APP_NOT_CONNECTED_DETAIL
-from models import YClientsCredential
+from models import PortalAuditEvent, YClientsCredential
 from yclients_credentials import decrypt_secret, new_credential
 
 APP_TOKEN = 'application-jwt-secret'
@@ -220,3 +220,86 @@ async def test_a_credential_left_without_secrets_can_still_be_renamed_and_switch
 
     assert edited.status_code == 200
     assert [(item['title'], item['is_active']) for item in edited.json()['data']] == [('Switched off', False)]
+
+
+@pytest.mark.asyncio
+async def test_the_connection_check_is_not_an_oracle_for_the_branches_of_another_tenant(owner, client, two_tenants):
+    """The «not connected» refusal names YClients ids. Asked about a branch of another tenant before the tenant check,
+    it would tell an owner which salons the platform serves: an existing id answered 400 with its number, a missing
+    one 403."""
+    created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'company_ids': [1]})
+    credential_url = f"{CREDENTIALS_URL}/{created.json()['data']['id']}"
+    _FakeYClients.built = []
+
+    new = {'title': 'X', 'app_token': APP_TOKEN}
+    answers = [
+        await client.post(CREDENTIALS_URL, headers=owner, json={**new, 'company_ids': [3]}),
+        await client.post(CREDENTIALS_URL, headers=owner, json={**new, 'company_ids': [99]}),
+        await client.patch(credential_url, headers=owner, json={'app_token': APP_TOKEN, 'company_ids': [1, 3]}),
+    ]
+
+    assert [answer.status_code for answer in answers] == [403, 403, 403]
+    assert _FakeYClients.built == []  # refused before YClients is asked anything
+    assert await _stored_schemes(client, owner) == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_added_to_a_token_credential_must_be_connected_too(owner, client, monkeypatch):
+    """The token stays, a branch is ticked that its application is not connected to: every run would fail on that
+    branch with 403 while the credential looks healthy."""
+    monkeypatch.setattr(_FakeYClients, 'connected', [1])
+    created = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN, 'company_ids': [1]}
+    )
+    credential_url = f"{CREDENTIALS_URL}/{created.json()['data']['id']}"
+
+    refused = await client.patch(credential_url, headers=owner, json={'company_ids': [1, 2]})
+
+    assert refused.status_code == 400
+    assert refused.json()['detail'].endswith('[2]')
+    listed = (await client.get(CREDENTIALS_URL, headers=owner)).json()['data']
+    assert [item['company_ids'] for item in listed] == [[1]]
+
+
+@pytest.mark.asyncio
+async def test_a_token_credential_is_edited_without_asking_yclients_when_no_branch_is_added(owner, client, monkeypatch):
+    """Renaming, switching off or unticking a branch must work while YClients is down or the token has expired:
+    asked on every edit, a credential with a dead token could not even be switched off."""
+    created = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN, 'company_ids': [1, 2]}
+    )
+    credential_url = f"{CREDENTIALS_URL}/{created.json()['data']['id']}"
+    monkeypatch.setattr(_FakeYClients, 'authenticate', lambda self: False)
+    _FakeYClients.built = []
+
+    edited = await client.patch(
+        credential_url, headers=owner, json={'title': 'Paused', 'is_active': False, 'company_ids': [1]}
+    )
+
+    assert edited.status_code == 200
+    assert [(item['title'], item['is_active'], item['company_ids']) for item in edited.json()['data']] == [
+        ('Paused', False, [1]),
+    ]
+    assert _FakeYClients.built == []
+
+
+@pytest.mark.asyncio
+async def test_the_audit_tells_an_unconnected_application_from_a_rejected_token(owner, client, auth_db, monkeypatch):
+    """Both refusals are a failed update: without the reason the trail of «why did the save fail» reads the same."""
+    created = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'company_ids': [1, 2]}
+    )
+    credential_url = f"{CREDENTIALS_URL}/{created.json()['data']['id']}"
+    monkeypatch.setattr(_FakeYClients, 'connected', [1])
+
+    await client.patch(credential_url, headers=owner, json={'app_token': 'mistyped'})
+    await client.patch(credential_url, headers=owner, json={'app_token': APP_TOKEN})
+
+    rows = (
+        await auth_db.execute(
+            select(PortalAuditEvent.metadata_json)
+            .where(PortalAuditEvent.action == 'yclients_credentials.update_failed')
+            .order_by(PortalAuditEvent.id)
+        )
+    ).scalars().all()
+    assert [(row or {}).get('reason') for row in rows] == [None, 'application_not_connected']

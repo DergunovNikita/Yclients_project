@@ -615,3 +615,33 @@ def test_a_failed_listing_of_the_branches_of_a_token_is_a_failure_not_an_empty_n
     api.session.get = lambda *args, **kwargs: _StatusResponse(500)
 
     assert api.get_groups() is None
+
+
+def _token_networks(companies):
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    api.session.get = lambda url, headers, params=None, timeout=None: _StatusResponse(
+        200, {'success': True, 'data': companies, 'meta': []}
+    )
+    groups = api.get_groups()
+    return groups and {group['id']: [company['id'] for company in group['companies']] for group in groups}
+
+
+def test_branches_with_no_shared_main_network_stay_in_their_own():
+    """Two branches that only share the franchise-wide network (nobody's main one) are two networks, not one filed
+    under the franchise; and the answer may carry the networks as a list or the ids as text."""
+    first = {
+        'id': '21', 'title': 'A', 'main_group_id': 500,
+        'groups': [{'id': 7, 'title': 'F'}, {'id': 500, 'title': 'N'}],
+    }
+    second = _my_company(22, 600, 7, 600)
+    without_main = {'id': 23, 'title': 'C', 'groups': {'7': {'id': 7, 'title': 'F'}}}
+
+    assert _token_networks([first, second, without_main]) == {500: [21], 600: [22], 7: [23]}
+
+
+def test_a_listing_with_an_id_that_is_not_a_number_is_a_failure_not_a_crash():
+    """`get_groups()` answers None on a failed read and its callers rely on it: an exception here would be a 500 in
+    the wizard and a traceback in the sync instead of a failed step."""
+    broken = _my_company(31, 100, 100) | {'main_group_id': 'not-a-number'}
+
+    assert _token_networks([broken]) is None

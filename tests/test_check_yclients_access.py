@@ -195,9 +195,9 @@ def test_a_connection_question_without_the_application_number_is_refused(tmp_pat
         _run_main(tmp_path, monkeypatch, _granted, '--connection-only', application_id=None)
 
 
-def _sync_client_paths() -> set[str]:
-    """Every path the sync client requests, collected by calling each of its `get_*` methods once."""
-    api = YClientsAPI('partner', 'login', 'password', request_delay=0)
+def _sync_client_paths(**scheme) -> set[str]:
+    """Every path the sync client requests in one scheme, collected by calling each of its `get_*` methods once."""
+    api = YClientsAPI('partner', 'login', 'password', request_delay=0, **scheme)
     api.user_token = 'user'
     seen: set[str] = set()
 
@@ -216,6 +216,21 @@ def _sync_client_paths() -> set[str]:
 
 def test_the_check_asks_every_method_the_sync_client_reads():
     """A sync step added later must be added to the check too, or its missing right shows up only in production."""
-    probed = {access_check.GROUPS_CHECK.path} | {check.path for check in access_check.company_checks(7, DAY)}
+    probed = {access_check.GROUPS_CHECK.path, access_check.MY_COMPANIES_CHECK.path} | {
+        check.path for check in access_check.company_checks(7, DAY)
+    }
 
-    assert _sync_client_paths() <= probed
+    # Both schemes: under an application token the client reads its branches from another method than the login does.
+    assert _sync_client_paths() | _sync_client_paths(app_token='jwt') <= probed
+
+
+def test_the_branches_of_a_token_are_counted_from_the_list_the_sync_reads():
+    """Under an application token the network list is empty by design: counted from it, a fully connected token
+    would report that none of the asked branches was found and send the owner to fix a connection that works."""
+    session = _Session(_granted)
+
+    access_check.run_checks(session, TOKEN, [7], DAY, pause=0)
+
+    url, _headers, params = session.calls[1]
+    assert (url.rsplit('/', 1)[-1], params) == ('companies', {'my': 1, 'show_groups': 1})
+    assert access_check._listed_company_ids([{'id': 7}, {'id': 8}, 'not a row']) == {7, 8}

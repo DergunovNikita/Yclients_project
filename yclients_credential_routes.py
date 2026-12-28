@@ -228,7 +228,9 @@ async def _require_token_sees_branches(
     """Refuse (400, audited) a token whose application is not connected to every branch the credential syncs.
 
     YClients accepts such a token, and each run would then fail on those branches with 403 while the credential
-    looks healthy; the answer names the branches, so the owner knows where to press «Подключить».
+    looks healthy; the answer names the branches, so the owner knows where to press «Подключить». The answer also
+    tells whether a branch exists, so the caller checks first that the branches are the tenant's own
+    (`_validate_credential_companies`).
     """
     if not company_ids:
         return
@@ -245,9 +247,49 @@ async def _require_token_sees_branches(
         if hidden:
             raise HTTPException(status_code=400, detail=f'{APP_NOT_CONNECTED_TO_DETAIL} {hidden}')
     except Exception as exc:
+        own_detail = _own_detail(exc)
+        if own_detail:
+            # The audit row otherwise reads like a rejected token.
+            failure['reason'] = 'application_not_connected'
         await _raise_credential_failure(
-            db, actor, exc=exc, detail=_own_detail(exc) or CREDENTIAL_TEST_FAILED_DETAIL, **failure
+            db, actor, exc=exc, detail=own_detail or CREDENTIAL_TEST_FAILED_DETAIL, **failure
         )
+
+
+async def _require_branches_readable_by_token(
+    db: AsyncSession,
+    actor: PortalUser,
+    credential: YClientsCredential,
+    body: YClientsCredentialUpdateRequest,
+) -> None:
+    """Before an update is written: the token the credential will sync by reads the branches it will hold.
+
+    A new token replaces the login from the next run on (the stored login is not tried), so YClients is asked about
+    it and about every branch before anything is saved. A credential that keeps its token is asked only about the
+    branches being added: an edit that adds none — a rename, switching it off, taking a branch away — must pass
+    while YClients is down or the token has expired.
+    """
+    new_app_token = (body.app_token or '').strip()
+    current = await _credential_company_ids(db, credential.id)
+    if new_app_token:
+        to_check = current if body.company_ids is None else list(body.company_ids)
+    elif body.app_token is None and credential.app_token_encrypted and body.company_ids is not None:
+        to_check = sorted(set(body.company_ids) - set(current))
+        if not to_check:
+            return
+    else:
+        return
+    failure = {
+        'action': 'yclients_credentials.update_failed',
+        'portal_account_id': credential.portal_account_id,
+        'target_id': credential.id,
+    }
+    try:
+        app_token = new_app_token or decrypted_credential(credential).app_token
+        adapter = await asyncio.to_thread(_authenticated_adapter, body.source_type, {'app_token': app_token})
+    except Exception as exc:
+        await _raise_credential_failure(db, actor, exc=exc, **failure)
+    await _require_token_sees_branches(db, actor, adapter, to_check, **failure)
 
 
 def _credential_failure_audit_tenant_id(actor: PortalUser) -> int | None:
@@ -332,13 +374,14 @@ async def admin_create_yclients_credentials(
         if body.portal_account_id != x_portal_account_id:
             raise HTTPException(status_code=400, detail='portal_account_id does not match X-Portal-Account-Id')
     portal_account_id = await _validated_credential_account_id(db, actor, x_portal_account_id or body.portal_account_id)
+    company_ids = list(body.company_ids)
+    await _validate_credential_companies(db, portal_account_id, company_ids)
     try:
         adapter = await asyncio.to_thread(_authenticated_adapter, source_type, body.secrets())
     except Exception as exc:
         await _raise_credential_failure(
             db, actor, 'yclients_credentials.create_failed', exc, portal_account_id=portal_account_id
         )
-    company_ids = list(body.company_ids)
     if not company_ids:
         try:
             company_ids = await _sync_credential_companies_from_yclients(db, portal_account_id, adapter)
@@ -351,12 +394,12 @@ async def admin_create_yclients_credentials(
                 detail=_own_detail(exc) or CREDENTIAL_TEST_FAILED_DETAIL,
                 portal_account_id=portal_account_id,
             )
+        await _validate_credential_companies(db, portal_account_id, company_ids)
     elif adapter.app_token:
         await _require_token_sees_branches(
             db, actor, adapter, company_ids,
             action='yclients_credentials.create_failed', portal_account_id=portal_account_id,
         )
-    await _validate_credential_companies(db, portal_account_id, company_ids)
     try:
         secrets = body.secrets()
         credential = new_credential(
@@ -411,31 +454,18 @@ async def admin_update_yclients_credentials(
     if body.source_type is not None:
         normalize_source_type(body.source_type)
     credential = await _load_credential(db, credential_id, actor, x_portal_account_id)
-    new_app_token = (body.app_token or '').strip()
-    if new_app_token:
-        # From the next run on the token replaces the login: a mistyped one would stop the tenant's sync, and the
-        # stored login would not be tried. YClients is asked before anything is saved.
-        failure = {
-            'action': 'yclients_credentials.update_failed',
-            'portal_account_id': credential.portal_account_id,
-            'target_id': credential.id,
-        }
-        try:
-            adapter = await asyncio.to_thread(_authenticated_adapter, body.source_type, {'app_token': new_app_token})
-        except Exception as exc:
-            await _raise_credential_failure(db, actor, exc=exc, **failure)
-        company_ids = body.company_ids
-        if company_ids is None:
-            company_ids = await _credential_company_ids(db, credential.id)
-        await _require_token_sees_branches(db, actor, adapter, company_ids, **failure)
+    portal_account_id = credential.portal_account_id
     if body.portal_account_id is not None and body.portal_account_id != credential.portal_account_id:
         if actor.role != PLATFORM_ADMIN_ROLE:
             raise HTTPException(status_code=403, detail='Cannot move credentials between tenants')
         await _validated_credential_account_id(db, actor, body.portal_account_id)
         if body.company_ids is None:
             raise HTTPException(status_code=400, detail='company_ids is required when moving credentials')
-        await _validate_credential_companies(db, body.portal_account_id, body.company_ids)
-        credential.portal_account_id = body.portal_account_id
+        portal_account_id = body.portal_account_id
+    if body.company_ids is not None:
+        await _validate_credential_companies(db, portal_account_id, body.company_ids)
+    await _require_branches_readable_by_token(db, actor, credential, body)
+    credential.portal_account_id = portal_account_id
     try:
         secrets_changed = update_credential_secrets(
             credential,
@@ -462,7 +492,6 @@ async def admin_update_yclients_credentials(
         raise HTTPException(status_code=400, detail=CREDENTIAL_WITHOUT_SECRETS_DETAIL)
 
     if body.company_ids is not None:
-        await _validate_credential_companies(db, credential.portal_account_id, body.company_ids)
         try:
             await set_credential_companies(db, credential.id, body.company_ids)
         except ValueError as exc:
