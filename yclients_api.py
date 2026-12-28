@@ -428,20 +428,27 @@ class YClientsAPI:
         main network on a tie) — so a branch that joined a network later stays with the rest of it.
         """
         url = f'{self.base_url}/companies'
-        listed = []
         try:
-            for company in self._get_all_pages(url, {'my': 1, 'show_groups': 1}):
-                if not isinstance(company, dict) or company.get('id') is None:
-                    continue
-                main, networks = _networks_of(company)
-                if not networks:
-                    print(f"! Филиал {company['id']} не входит ни в одну сеть — пропущен")
-                    continue
-                listed.append((int(company['id']), company, main, networks))
-        except (RuntimeError, ValueError, TypeError) as exc:
-            # An id that is not a number cannot be filed: a failed listing, like a failed request, not a short one.
+            companies = self._get_all_pages(url, {'my': 1, 'show_groups': 1})
+        except RuntimeError as exc:
             print(f"✗ {exc}")
             return None
+
+        listed = []
+        for company in companies:
+            if not isinstance(company, dict) or company.get('id') is None:
+                continue
+            try:
+                company_id = int(company['id'])
+                main, networks = _networks_of(company)
+            except (ValueError, TypeError):
+                # An id that is not a number cannot be filed: a failed listing, like a failed request, not a short one.
+                print(f"✗ YClients endpoint {url} returned a branch or network id that is not a number")
+                return None
+            if not networks:
+                print(f"! Филиал {company_id} не входит ни в одну сеть — пропущен")
+                continue
+            listed.append((company_id, company, main, networks))
         main_of = Counter(main for _id, _company, main, _networks in listed if main is not None)
 
         groups: dict[int, dict] = {}

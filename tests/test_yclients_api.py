@@ -618,7 +618,7 @@ def test_a_failed_listing_of_the_branches_of_a_token_is_a_failure_not_an_empty_n
 
 
 def _token_networks(companies):
-    api = YClientsAPI('', '', '', app_token='app-jwt')
+    api = YClientsAPI('', '', '', app_token='app-jwt', request_delay=0)
     api.session.get = lambda url, headers, params=None, timeout=None: _StatusResponse(
         200, {'success': True, 'data': companies, 'meta': []}
     )

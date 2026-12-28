@@ -211,6 +211,14 @@ def _own_detail(exc: Exception) -> str | None:
     return None
 
 
+def _not_connected_reason(exc: Exception) -> str | None:
+    """The audit reason of a refusal about the application's connection: without it the row reads like a bad token."""
+    detail = str(exc.detail) if isinstance(exc, HTTPException) else ''
+    if detail == APP_NOT_CONNECTED_DETAIL or detail.startswith(APP_NOT_CONNECTED_TO_DETAIL):
+        return 'application_not_connected'
+    return None
+
+
 async def _credential_company_ids(db: AsyncSession, credential_id: int) -> list[int]:
     rows = await db.execute(
         select(YClientsCredentialCompany.company_id).where(YClientsCredentialCompany.credential_id == credential_id)
@@ -247,12 +255,13 @@ async def _require_token_sees_branches(
         if hidden:
             raise HTTPException(status_code=400, detail=f'{APP_NOT_CONNECTED_TO_DETAIL} {hidden}')
     except Exception as exc:
-        own_detail = _own_detail(exc)
-        if own_detail:
-            # The audit row otherwise reads like a rejected token.
-            failure['reason'] = 'application_not_connected'
         await _raise_credential_failure(
-            db, actor, exc=exc, detail=own_detail or CREDENTIAL_TEST_FAILED_DETAIL, **failure
+            db,
+            actor,
+            exc=exc,
+            detail=_own_detail(exc) or CREDENTIAL_TEST_FAILED_DETAIL,
+            reason=_not_connected_reason(exc),
+            **failure,
         )
 
 
@@ -284,8 +293,13 @@ async def _require_branches_readable_by_token(
         'portal_account_id': credential.portal_account_id,
         'target_id': credential.id,
     }
+    app_token = new_app_token
+    if not app_token:
+        try:
+            app_token = decrypted_credential(credential).app_token
+        except Exception as exc:
+            await _raise_credential_failure(db, actor, exc=exc, detail=CREDENTIAL_DECRYPT_FAILED_DETAIL, **failure)
     try:
-        app_token = new_app_token or decrypted_credential(credential).app_token
         adapter = await asyncio.to_thread(_authenticated_adapter, body.source_type, {'app_token': app_token})
     except Exception as exc:
         await _raise_credential_failure(db, actor, exc=exc, **failure)
@@ -392,14 +406,16 @@ async def admin_create_yclients_credentials(
                 'yclients_credentials.create_failed',
                 exc,
                 detail=_own_detail(exc) or CREDENTIAL_TEST_FAILED_DETAIL,
+                reason=_not_connected_reason(exc),
                 portal_account_id=portal_account_id,
             )
-        await _validate_credential_companies(db, portal_account_id, company_ids)
     elif adapter.app_token:
         await _require_token_sees_branches(
             db, actor, adapter, company_ids,
             action='yclients_credentials.create_failed', portal_account_id=portal_account_id,
         )
+    # Again after the YClients calls, which take seconds: the links are written from what is the tenant's own now.
+    await _validate_credential_companies(db, portal_account_id, company_ids)
     try:
         secrets = body.secrets()
         credential = new_credential(
@@ -492,6 +508,8 @@ async def admin_update_yclients_credentials(
         raise HTTPException(status_code=400, detail=CREDENTIAL_WITHOUT_SECRETS_DETAIL)
 
     if body.company_ids is not None:
+        # Again after the YClients calls, which take seconds: the links are written from what is the tenant's own now.
+        await _validate_credential_companies(db, credential.portal_account_id, body.company_ids)
         try:
             await set_credential_companies(db, credential.id, body.company_ids)
         except ValueError as exc:

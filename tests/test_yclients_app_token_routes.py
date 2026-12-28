@@ -294,12 +294,37 @@ async def test_the_audit_tells_an_unconnected_application_from_a_rejected_token(
 
     await client.patch(credential_url, headers=owner, json={'app_token': 'mistyped'})
     await client.patch(credential_url, headers=owner, json={'app_token': APP_TOKEN})
+    monkeypatch.setattr(_FakeYClients, 'connected', [])
+    await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Second', 'app_token': APP_TOKEN})
 
+    failed = ['yclients_credentials.update_failed', 'yclients_credentials.create_failed']
     rows = (
         await auth_db.execute(
-            select(PortalAuditEvent.metadata_json)
-            .where(PortalAuditEvent.action == 'yclients_credentials.update_failed')
+            select(PortalAuditEvent.action, PortalAuditEvent.metadata_json)
+            .where(PortalAuditEvent.action.in_(failed))
             .order_by(PortalAuditEvent.id)
         )
-    ).scalars().all()
-    assert [(row or {}).get('reason') for row in rows] == [None, 'application_not_connected']
+    ).all()
+    assert [(action.rsplit('.', 1)[-1], (metadata or {}).get('reason')) for action, metadata in rows] == [
+        ('update_failed', None),
+        ('update_failed', 'application_not_connected'),
+        ('create_failed', 'application_not_connected'),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_token_that_cannot_be_read_says_so_when_a_branch_is_added(owner, client, monkeypatch):
+    """After a lost or rotated encryption key the token is unreadable; answered as «authentication failed» with a
+    500, the owner would go and reissue a token in YClients that was never the problem."""
+    monkeypatch.setattr(_FakeYClients, 'connected', [1])
+    created = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN, 'company_ids': [1]}
+    )
+    monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'another-key')
+
+    refused = await client.patch(
+        f"{CREDENTIALS_URL}/{created.json()['data']['id']}", headers=owner, json={'company_ids': [1, 2]}
+    )
+    checked = await client.post(f"{CREDENTIALS_URL}/{created.json()['data']['id']}/test", headers=owner)
+
+    assert refused.json()['detail'] == checked.json()['detail']
