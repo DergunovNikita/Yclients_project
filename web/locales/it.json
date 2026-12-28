@@ -133,7 +133,7 @@
     "loadingState": "Caricamento dello stato…",
     "step1Eyebrow": "Passaggio 1 di 2",
     "step1Title": "Token di accesso a YClients",
-    "step1Subhead": "Crea una partner key e login/password nel pannello di amministrazione YClients. Li cifriamo e li usiamo solo per la sincronizzazione.",
+    "step1Subhead": "Emetti un token dell'applicazione nell'area sviluppatori di YClients («Le mie applicazioni» → «Token API») e collega l'applicazione alle tue filiali. Cifriamo il token e lo usiamo solo per la sincronizzazione.",
     "integrationTitle": "Nome dell'integrazione",
     "partnerToken": "Partner token",
     "login": "Login",
@@ -150,7 +150,9 @@
     "doneCta": "Apri l'area di lavoro",
     "noBranches": "YClients non ha restituito filiali.",
     "branchFallback": "Filiale",
-    "selectOne": "Seleziona almeno una filiale"
+    "selectOne": "Seleziona almeno una filiale",
+    "legacyHint": "Partner token, login e password sono lo schema precedente; YClients lo disattiva il 25.01.2027. Compilali solo se non hai ancora un token dell'applicazione.",
+    "secretsRequired": "Inserisci un token dell'applicazione — oppure partner token, login e password"
   },
   "settings": {
     "brandSuffix": "Impostazioni",

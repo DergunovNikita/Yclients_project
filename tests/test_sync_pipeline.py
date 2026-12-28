@@ -1010,28 +1010,6 @@ def test_sync_groups_and_companies_creates_updates_and_keeps_titles():
         assert db.query(Company).count() == 2
 
 
-class FakeAppTokenGroupsAPI(FakeGroupsAPI):
-    app_token = 'app-jwt'
-
-
-def test_an_application_token_that_sees_no_networks_keeps_the_stored_branches_and_does_not_fail_the_step():
-    """YClients answers an application token with an empty list of networks: treated as a failure it would mark
-    every hourly run of a healthy tenant with a warning."""
-    with sqlite_session_with_system([Group.__table__, Company.__table__]) as db:
-        db.add(Group(id=10, title='Net', external_id=10, portal_account_id=7))
-        db.add(Company(
-            id=500, title='Salon', group_id=10, external_id=500, portal_account_id=7, source_type='yclients',
-        ))
-        db.commit()
-
-        assert sync_pipeline.sync_groups_and_companies(FakeAppTokenGroupsAPI([]), db, 7) is True
-        assert [(c.external_id, c.title, c.group_id) for c in db.query(Company)] == [(500, 'Salon', 10)]
-
-        # A request that failed is still a failure, and so is an empty answer to the old login.
-        assert sync_pipeline.sync_groups_and_companies(FakeAppTokenGroupsAPI(None), db, 7) is False
-        assert sync_pipeline.sync_groups_and_companies(FakeGroupsAPI([]), db, 7) is False
-
-
 def test_execute_sync_reports_only_the_tokens_in_their_last_month(monkeypatch):
     """The line is the owner's only early warning: it must leave the run with its result, and a token with a
     year ahead of it must not add noise to every hourly message."""

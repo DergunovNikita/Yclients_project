@@ -5,7 +5,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from conftest import issue_access_token
-from data_sources import APP_TOKEN_BRANCHES_DETAIL
+from data_sources import APP_NOT_CONNECTED_DETAIL
 from models import YClientsCredential
 from yclients_credentials import decrypt_secret, new_credential
 
@@ -18,6 +18,8 @@ class _FakeYClients:
     """Stands in for the YClients client: accepts one application token or one login and records each build."""
 
     built: list[tuple] = []
+    # YClients ids of the branches the application is connected to: all an application token can list or read.
+    connected: list[int] = [1, 2]
 
     def __init__(self, partner_token, login, password, app_token=None):
         self.secrets = (partner_token, login, password, app_token)
@@ -27,8 +29,8 @@ class _FakeYClients:
         return self.secrets[3] == APP_TOKEN or self.secrets[:3] == ('partner', 'login', 'password')
 
     def get_groups(self):
-        # What YClients answers an application token whatever it is connected to (measured 2026-12-28).
-        return []
+        companies = [{'id': company_id, 'title': f'Branch {company_id}'} for company_id in self.connected]
+        return [{'id': 1, 'title': 'G1', 'companies': companies}] if companies else []
 
 
 @pytest_asyncio.fixture
@@ -37,6 +39,7 @@ async def owner(auth_db, monkeypatch):
     monkeypatch.setenv('PORTAL_CREDENTIALS_ENCRYPTION_KEY', 'test-encryption-key')
     monkeypatch.setattr('data_sources.YClientsAPI', _FakeYClients)
     _FakeYClients.built = []
+    monkeypatch.setattr(_FakeYClients, 'connected', [1, 2])
     return {'Authorization': f'Bearer {await issue_access_token(auth_db, 1, "owner")}'}
 
 
@@ -149,14 +152,58 @@ async def test_spaces_instead_of_a_token_do_not_remove_the_stored_one(owner, cli
 
 
 @pytest.mark.asyncio
-async def test_a_token_credential_with_no_branches_named_is_refused_not_saved_empty(owner, client, auth_db):
-    """YClients lists no networks to an application token: saved on that answer the credential would have no
-    branches, sync nothing and still look connected."""
+async def test_a_token_alone_links_the_branches_its_application_is_connected_to(owner, client):
+    created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN})
+
+    assert created.status_code == 200
+    assert created.json()['data']['company_ids'] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_token_whose_application_is_connected_nowhere_is_refused_not_saved_empty(
+    owner, client, auth_db, monkeypatch,
+):
+    """YClients accepts a token before its application is connected to a branch: saved then, the credential would
+    have no branches, sync nothing and still look connected."""
+    monkeypatch.setattr(_FakeYClients, 'connected', [])
+
     created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', 'app_token': APP_TOKEN})
 
     assert created.status_code == 400
-    assert created.json()['detail'] == APP_TOKEN_BRANCHES_DETAIL
+    assert created.json()['detail'] == APP_NOT_CONNECTED_DETAIL
     assert (await auth_db.execute(select(YClientsCredential))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_a_token_is_refused_while_its_application_is_missing_from_a_branch_of_the_credential(
+    owner, client, monkeypatch,
+):
+    """Such a token is valid, and every run would then fail on that branch with 403 while the credential looks
+    healthy: the save and the check both name the branch instead."""
+    created = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'company_ids': [1, 2]}
+    )
+    credential_url = f"{CREDENTIALS_URL}/{created.json()['data']['id']}"
+    monkeypatch.setattr(_FakeYClients, 'connected', [1])
+
+    refused = await client.patch(credential_url, headers=owner, json={'app_token': APP_TOKEN})
+
+    assert refused.status_code == 400
+    assert refused.json()['detail'].endswith('[2]')
+    assert await _stored_schemes(client, owner) == [False]
+
+    # Saved while connected everywhere, then the application is taken off a branch: the check says which one, and
+    # the credential is not marked as needing a new token.
+    monkeypatch.setattr(_FakeYClients, 'connected', [1, 2])
+    assert (await client.patch(credential_url, headers=owner, json={'app_token': APP_TOKEN})).status_code == 200
+    monkeypatch.setattr(_FakeYClients, 'connected', [1])
+
+    checked = await client.post(f'{credential_url}/test', headers=owner)
+
+    assert checked.status_code == 400
+    assert checked.json()['detail'].endswith('[2]')
+    listed = (await client.get(CREDENTIALS_URL, headers=owner)).json()['data']
+    assert [(item['has_app_token'], item['needs_reauth']) for item in listed] == [(True, False)]
 
 
 @pytest.mark.asyncio

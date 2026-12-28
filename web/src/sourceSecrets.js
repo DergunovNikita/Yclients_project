@@ -1,7 +1,6 @@
-// The secrets of a YClients source as a form sends them, and what a saved one says about its application token.
-// YClients accepts the application token alone; the partner token with a login and a password is the scheme it
-// switches off on 2027-01-25. The token is entered on the Team page only: it does not list the branches of a network,
-// so the wizard and «Sources», which link every branch they find, still take the login.
+// The secrets of a YClients source as the three forms send them (the wizard, «Sources», the Team page), and what a
+// saved one says about its application token. YClients accepts the application token alone; the partner token with a
+// login and a password is the scheme it switches off on 2027-01-25.
 import { t } from './i18n.js';
 
 /** Only the filled secrets: an empty one is left out of the request. The password is sent as typed. */

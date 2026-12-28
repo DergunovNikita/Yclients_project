@@ -26,7 +26,7 @@ SOURCE_YCLIENTS = 'yclients'
 DEMO_SOURCE_TYPE = 'demo'
 SUPPORTED_SOURCE_TYPES = (SOURCE_YCLIENTS,)
 DATA_SOURCE_FAILED_DETAIL = 'Data source authentication failed'
-APP_TOKEN_BRANCHES_DETAIL = 'An application token does not list branches: choose the branches explicitly'
+APP_NOT_CONNECTED_DETAIL = 'The application is not connected to any branch in YClients'
 
 
 class SourceSecrets(BaseModel):
@@ -200,9 +200,9 @@ class YClientsDataSourceAdapter(DataSourceAdapter):
             # A failed request is not an empty network: callers would save a credential with no branches.
             raise HTTPException(status_code=400, detail=DATA_SOURCE_FAILED_DETAIL)
         if not groups and self.app_token:
-            # YClients answers an application token with an empty list of networks whatever it is connected to:
-            # saved on that answer, a credential would have no branches and look healthy.
-            raise HTTPException(status_code=400, detail=APP_TOKEN_BRANCHES_DETAIL)
+            # A token is valid before its application is connected anywhere: saved on this answer, the credential
+            # would have no branches and still look healthy.
+            raise HTTPException(status_code=400, detail=APP_NOT_CONNECTED_DETAIL)
         items: list[DataSourceBranch] = []
         for group_data in groups:
             group_id = group_data.get('id')

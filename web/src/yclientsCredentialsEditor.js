@@ -1,7 +1,7 @@
 // The YClients keys of the Team page: the list, the form that creates or edits a key, the connection check and the
 // deletion. admin.js owns the page; this module owns the editor and reaches the page only through `host`. The owner's
-// «Sources» tab in the settings is a second surface on purpose; the two share only how a key's application token is
-// described (`sourceSecrets.js`).
+// «Sources» tab in the settings is a second surface on purpose; the two share only what a form may send as secrets
+// and how a key's application token is described (`sourceSecrets.js`).
 import { fieldsSnapshot } from './adminPage.js';
 import { renderAlert } from './errorDetails.js';
 import { withBusyButton } from './formHelpers.js';

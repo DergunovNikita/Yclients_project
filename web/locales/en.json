@@ -133,7 +133,7 @@
     "loadingState": "Loading state…",
     "step1Eyebrow": "Step 1 of 2",
     "step1Title": "YClients access tokens",
-    "step1Subhead": "Create a partner key and login/password in the YClients admin panel. We encrypt them and use them only for syncing.",
+    "step1Subhead": "Issue an application token in the YClients developer cabinet (“My applications” → “API tokens”) and connect the application to your branches. We encrypt the token and use it for synchronisation only.",
     "integrationTitle": "Integration name",
     "partnerToken": "Partner token",
     "login": "Login",
@@ -150,7 +150,9 @@
     "doneCta": "Open workspace",
     "noBranches": "YClients returned no branches.",
     "branchFallback": "Branch",
-    "selectOne": "Select at least one branch"
+    "selectOne": "Select at least one branch",
+    "legacyHint": "Partner token, login and password are the previous scheme; YClients switches it off on 25.01.2027. Fill them in only if you have no application token yet.",
+    "secretsRequired": "Enter an application token — or a partner token, login and password"
   },
   "settings": {
     "brandSuffix": "Settings",

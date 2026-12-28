@@ -14,7 +14,7 @@ import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { initAppPage, roleLabel, t } from './i18n.js';
 import { formatBranchDate, formatBranchDateTime } from './timestamps.js';
-import { appTokenStatus } from './sourceSecrets.js';
+import { appTokenStatus, hasCompleteScheme, sourceSecrets } from './sourceSecrets.js';
 
 initAppPage();
 
@@ -275,14 +275,16 @@ els.addCredForm.addEventListener('submit', async (event) => {
   try {
     // A second submit while the first is in flight would create a duplicate credential.
     await withBusyButton(event.submitter ?? els.addCredForm.querySelector('[type="submit"]'), async () => {
+      const secrets = sourceSecrets({
+        appToken: document.getElementById('cred-app-token').value,
+        partnerToken: document.getElementById('cred-token').value,
+        login: document.getElementById('cred-login').value,
+        password: document.getElementById('cred-password').value,
+      });
+      if (!hasCompleteScheme(secrets)) throw new Error(t('onboarding.secretsRequired'));
       await authFetch('/auth/admin/yclients-credentials', {
         method: 'POST',
-        body: JSON.stringify({
-          title: document.getElementById('cred-title').value.trim(),
-          partner_token: document.getElementById('cred-token').value.trim(),
-          login: document.getElementById('cred-login').value.trim(),
-          password: document.getElementById('cred-password').value,
-        }),
+        body: JSON.stringify({ title: document.getElementById('cred-title').value.trim(), ...secrets }),
       });
       els.addCredSuccess.textContent = t('settings.credCreated2');
       els.addCredSuccess.hidden = false;

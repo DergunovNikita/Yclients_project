@@ -569,3 +569,49 @@ def test_an_unreachable_host_does_not_pass_for_an_accepted_application_token():
     api.session.get = unreachable
 
     assert api.authenticate() is False
+
+
+def _my_company(company_id, main, *networks):
+    """A row of `/companies?my=1&show_groups=1` as YClients sends it: the networks come keyed by id."""
+    return {
+        'id': company_id, 'title': f'Branch {company_id}', 'timezone': 3, 'timezone_name': 'Europe/Moscow',
+        'main_group_id': main, 'main_group': {'id': main, 'title': f'Net {main}'},
+        'groups': {str(network): {'id': network, 'title': f'Net {network}'} for network in networks},
+    }
+
+
+def test_an_application_token_reads_its_networks_from_the_branches_it_is_connected_to():
+    """`/groups` is empty for an application token: without another source the sync would know no branch and a new
+    network could not be connected. Each branch is in several networks at once (a franchise-wide one included) and
+    must land in one: a branch that joined the network later stays with the rest of it, not in a network of its own."""
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    asked = []
+    companies = [
+        _my_company(11, 100, 7, 100),
+        _my_company(12, 100, 7, 100),
+        _my_company(13, 300, 7, 100, 300),  # joined network 100 later: its own main network is 300
+        _my_company(14, 400, 400),  # another network altogether
+    ]
+
+    def fake_get(url, headers, params=None, timeout=None):
+        asked.append((url, params))
+        return _StatusResponse(200, {'success': True, 'data': companies, 'meta': []})
+
+    api.session.get = fake_get
+
+    groups = api.get_groups()
+
+    assert [(url, params['my']) for url, params in asked] == [('https://partner-api.yclients.ru/api/v1/companies', 1)]
+    assert {group['id']: [company['id'] for company in group['companies']] for group in groups} == {
+        100: [11, 12, 13], 400: [14],
+    }
+    assert (groups[0]['title'], groups[0]['companies'][0]) == (
+        'Net 100', {'id': 11, 'title': 'Branch 11', 'timezone': 'Europe/Moscow'},
+    )
+
+
+def test_a_failed_listing_of_the_branches_of_a_token_is_a_failure_not_an_empty_network():
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    api.session.get = lambda *args, **kwargs: _StatusResponse(500)
+
+    assert api.get_groups() is None

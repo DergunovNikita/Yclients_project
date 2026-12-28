@@ -3,6 +3,7 @@
 """
 import requests
 import time
+from collections import Counter
 from datetime import date, timedelta
 from typing import Dict, Optional, List
 from requests.adapters import HTTPAdapter
@@ -15,6 +16,21 @@ def _api_headers(authorization: str) -> Dict[str, str]:
         'Accept': 'application/vnd.yclients.v2+json',
         'Content-Type': 'application/json',
     }
+
+
+def _networks_of(company: dict) -> tuple[Optional[int], Dict[int, str]]:
+    """Main network id and `{network id: title}` of a `/companies` row (`groups` comes keyed by id, or as a list)."""
+    networks: Dict[int, str] = {}
+    raw = company.get('groups') or []
+    for item in (raw.values() if isinstance(raw, dict) else raw):
+        if isinstance(item, dict) and item.get('id') is not None:
+            networks[int(item['id'])] = item.get('title') or ''
+    main_group = company.get('main_group') if isinstance(company.get('main_group'), dict) else {}
+    main = company.get('main_group_id') or main_group.get('id')
+    if main is None:
+        return None, networks
+    networks.setdefault(int(main), main_group.get('title') or '')
+    return int(main), networks
 
 
 def partner_headers(partner_token: str) -> Dict[str, str]:
@@ -398,8 +414,48 @@ class YClientsAPI:
     def get_groups(self) -> Optional[List[Dict]]:
         if not self._ensure_auth():
             return None
+        if self.app_token:
+            return self._networks_of_my_companies()
         url = f'{self.base_url}/groups'
         return self._list_response_data(self._get(url), url)
+
+    def _networks_of_my_companies(self) -> Optional[List[Dict]]:
+        """The shape of `/groups`, rebuilt for an application token from the branches it is connected to.
+
+        `/groups` answers such a token with an empty list; `/companies?my=1` lists exactly the branches the
+        application is connected to (both measured 2026-12-28). A branch belongs to several networks at once and is
+        filed under one: the network that is the main one for most of these branches, when the branch belongs to it,
+        otherwise its own main network — so a branch that joined a network later stays with the rest of it.
+        """
+        url = f'{self.base_url}/companies'
+        try:
+            companies = self._get_all_pages(url, {'my': 1, 'show_groups': 1})
+        except RuntimeError as exc:
+            print(f"✗ {exc}")
+            return None
+
+        listed = []
+        for company in companies:
+            if not isinstance(company, dict) or company.get('id') is None:
+                continue
+            main, networks = _networks_of(company)
+            if not networks:
+                print(f"! Филиал {company['id']} не входит ни в одну сеть — пропущен")
+                continue
+            listed.append((company, main, networks))
+        main_of = Counter(main for _company, main, _networks in listed if main is not None)
+
+        groups: dict[int, dict] = {}
+        for company, main, networks in listed:
+            network_id = max(networks, key=lambda item: (main_of[item], item == main, -item))
+            group = groups.setdefault(network_id, {'id': network_id, 'title': '', 'companies': []})
+            group['title'] = group['title'] or networks[network_id]
+            group['companies'].append({
+                'id': company['id'],
+                'title': company.get('title', ''),
+                'timezone': company.get('timezone_name'),
+            })
+        return list(groups.values())
 
     # ------------------------------------------------------------------
     # Категории услуг

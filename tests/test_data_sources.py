@@ -6,7 +6,7 @@ from sqlalchemy import delete, select
 
 from clock import utcnow
 from data_sources import (
-    APP_TOKEN_BRANCHES_DETAIL,
+    APP_NOT_CONNECTED_DETAIL,
     SOURCE_YCLIENTS,
     SourceSecrets,
     YClientsDataSourceAdapter,
@@ -68,9 +68,9 @@ def test_yclients_adapter_handles_empty_groups():
     assert adapter.list_branches() == []
 
 
-def test_an_application_token_that_lists_no_networks_is_not_an_empty_network():
-    """YClients answers a token with an empty list whatever it is connected to: read as «no branches», it would
-    save a credential that syncs nothing and looks connected."""
+def test_an_application_connected_to_no_branch_is_not_an_empty_network():
+    """YClients accepts a token before its application is connected anywhere: read as «no branches», the answer
+    would save a credential that syncs nothing and looks connected."""
     class TokenAPI(FakeYClientsAPI):
         def __init__(self, *args, app_token=None, **kwargs):
             super().__init__(*args, **kwargs)
@@ -80,7 +80,7 @@ def test_an_application_token_that_lists_no_networks_is_not_an_empty_network():
     with pytest.raises(HTTPException) as caught:
         adapter.list_branches()
 
-    assert (caught.value.status_code, caught.value.detail) == (400, APP_TOKEN_BRANCHES_DETAIL)
+    assert (caught.value.status_code, caught.value.detail) == (400, APP_NOT_CONNECTED_DETAIL)
 
 
 @pytest.mark.parametrize('half', [{'login': 'user'}, {'partner_token': 'partner', 'password': 'secret'}])

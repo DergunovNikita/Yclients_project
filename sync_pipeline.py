@@ -785,11 +785,6 @@ def sync_groups_and_companies(api: YClientsAPI, db, portal_account_id: int):
 
     groups = api.get_groups()
     if not groups:
-        if groups is not None and getattr(api, 'app_token', None):
-            # YClients answers an application token with an empty list of networks (measured 2026-12-28), while the
-            # branches themselves read fine: the stored branches stay as they are, and nothing here is broken.
-            print("  Токен приложения не видит список сетей — филиалы остаются как сохранены")
-            return True
         return False
 
     print(f"  Найдено сетей: {len(groups)}")
