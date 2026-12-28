@@ -89,6 +89,19 @@ textarea {
   letter-spacing: 0.02em;
 }
 
+/* Sign-in and registration: the name with the full reading of the abbreviation under it. */
+.auth-brand__name {
+  display: grid;
+  gap: 2px;
+}
+
+.auth-brand__full {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-wrap: balance;
+}
+
 .auth-brand__mark {
   display: grid;
   place-items: center;
@@ -475,6 +488,10 @@ textarea {
   margin-bottom: 20px;
   color: var(--brand-text);
   font-weight: 700;
+}
+
+.auth-mobile-logo .auth-brand__full {
+  color: var(--muted);
 }
 
 .auth-mobile-logo .auth-brand__mark {
