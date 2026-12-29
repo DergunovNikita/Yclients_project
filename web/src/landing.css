@@ -35,15 +35,6 @@ html {
   margin: 0;
 }
 
-.landing-draft {
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-size: 13px;
-  text-align: center;
-}
-
 /* ── Header ── */
 
 .landing-header {
