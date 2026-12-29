@@ -22,6 +22,7 @@ from auth_service import load_portal_account_branch_ids
 from database import get_async_db
 from data_sources import (
     SOURCE_YCLIENTS,
+    SourceSecrets,
     adapter_from_credential,
     authenticated_adapter_from_payload,
     companies_claimed_elsewhere,
@@ -41,11 +42,8 @@ from sync_jobs import SyncJobService
 router = APIRouter()
 
 
-class OnboardingCredentialsRequest(BaseModel):
+class OnboardingCredentialsRequest(SourceSecrets):
     source_type: str = Field(default=SOURCE_YCLIENTS, min_length=1, max_length=32)
-    partner_token: str = Field(min_length=1, max_length=4096)
-    login: str = Field(min_length=1, max_length=255)
-    password: str = Field(min_length=1, max_length=255)
     title: str = Field(default='YClients integration', min_length=1, max_length=255)
 
 
@@ -134,13 +132,8 @@ async def onboarding_credentials(
     _require_onboarding_open(user)
 
     # requests-based client with retries: keep the blocking HTTP off the event loop.
-    adapter = await asyncio.to_thread(
-        authenticated_adapter_from_payload,
-        body.source_type,
-        partner_token=body.partner_token,
-        login=body.login,
-        password=body.password,
-    )
+    secrets = body.secrets()
+    adapter = await asyncio.to_thread(authenticated_adapter_from_payload, body.source_type, **secrets)
     source_type = adapter.source_type
 
     available = [item.as_payload() for item in await asyncio.to_thread(adapter.list_branches)]
@@ -161,9 +154,10 @@ async def onboarding_credentials(
         credential = new_credential(
             portal_account_id=portal_account_id,
             title=body.title,
-            partner_token=body.partner_token,
-            login=body.login,
-            password=body.password,
+            partner_token=secrets['partner_token'],
+            login=secrets['login'],
+            password=secrets['password'],
+            app_token=secrets['app_token'],
         )
     except CredentialsConfigError as exc:
         raise HTTPException(status_code=500, detail=CREDENTIAL_STORAGE_FAILED_DETAIL) from exc

@@ -6,8 +6,10 @@ import pytest
 
 from clock import utcnow
 import yclients_analytics
-from models import Company, Group, PortalAccount, PortalBranch, Staff, YClientsCredentialCompany
-from yclients_credentials import new_credential
+from sqlalchemy import select
+
+from models import Company, Group, PortalAccount, PortalBranch, Staff, YClientsCredential, YClientsCredentialCompany
+from yclients_credentials import new_credential, update_credential_secrets
 
 
 class FakeResponse:
@@ -407,3 +409,39 @@ async def test_analytics_sends_the_api_headers_without_a_user_agent_of_its_own(a
     common = {'Accept': 'application/vnd.yclients.v2+json', 'Content-Type': 'application/json'}
     assert sent['login'] == ({'Authorization': 'Bearer partner', **common}, {'login': 'login', 'password': 'password'})
     assert sent['call'] == {'Authorization': 'Bearer partner, User user-token', **common}
+
+
+@pytest.mark.asyncio
+async def test_an_application_token_reads_analytics_alone_and_its_refusal_stands(async_session, monkeypatch):
+    """The JWT scheme on the dashboard path: the new host, the token alone, no login — before or after a refusal.
+
+    Catches a login attempt the new host does not serve, the user-token header glued to the application token, and
+    a «log in again and retry» on a 403 that would double every refused call for nothing.
+    """
+    await _seed_db_credentials(async_session, monkeypatch, company_ids=(1,))
+    credential = (await async_session.execute(select(YClientsCredential))).scalar_one()
+    update_credential_secrets(credential, app_token='app-jwt')
+    await async_session.commit()
+    sent = []
+
+    class TokenClient(FakeAsyncClient):
+        status = 200
+
+        async def post(self, *args, **kwargs):
+            raise AssertionError('the JWT scheme has no login call')
+
+        async def get(self, url, *, headers, params):
+            sent.append((url, headers['Authorization']))
+            if self.status != 200:
+                return FakeResponse({}, status_code=self.status)
+            return await super().get(url, headers=headers, params=params)
+
+    monkeypatch.setattr(yclients_analytics.httpx, 'AsyncClient', TokenClient)
+
+    assert (await _record_stats(async_session))['total'] == 15
+    assert sent == [('https://partner-api.yclients.ru/api/v1/company/101/analytics/overall/', 'Bearer app-jwt')]
+
+    TokenClient.status = 403
+    with pytest.raises(yclients_analytics.YClientsAnalyticsError):
+        await _record_stats(async_session)
+    assert len(sent) == 2

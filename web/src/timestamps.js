@@ -14,6 +14,18 @@ export function parseServerInstant(value) {
   return Number.isNaN(instant.getTime()) ? null : instant;
 }
 
+// Calendar date of a server instant in branch time, in the UI locale. `null` when there is nothing to show.
+export function formatBranchDate(value) {
+  const instant = parseServerInstant(value);
+  if (instant === null) return null;
+  return new Intl.DateTimeFormat(intlLocale(), {
+    timeZone: BRANCH_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(instant);
+}
+
 // Date and time of a server instant in branch time, in the UI locale. `null` when there is nothing to show.
 export function formatBranchDateTime(value) {
   const instant = parseServerInstant(value);

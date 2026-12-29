@@ -148,7 +148,7 @@
     "loadingState": "Caricamento dello stato…",
     "step1Eyebrow": "Passaggio 1 di 2",
     "step1Title": "Token di accesso a YClients",
-    "step1Subhead": "Crea una partner key e login/password nel pannello di amministrazione YClients. Li cifriamo e li usiamo solo per la sincronizzazione.",
+    "step1Subhead": "Emetti un token dell'applicazione nell'area sviluppatori di YClients («Le mie applicazioni» → «Token API») e collega l'applicazione alle tue filiali. Cifriamo il token e lo usiamo solo per la sincronizzazione.",
     "integrationTitle": "Nome dell'integrazione",
     "partnerToken": "Partner token",
     "login": "Login",
@@ -165,7 +165,9 @@
     "doneCta": "Apri l'area di lavoro",
     "noBranches": "YClients non ha restituito filiali.",
     "branchFallback": "Filiale",
-    "selectOne": "Seleziona almeno una filiale"
+    "selectOne": "Seleziona almeno una filiale",
+    "legacyHint": "Partner token, login e password sono lo schema precedente; YClients lo disattiva il 25.01.2027. Compilali solo se non hai ancora un token dell'applicazione.",
+    "secretsRequired": "Inserisci un token dell'applicazione — oppure partner token, login e password"
   },
   "settings": {
     "tabProfile": "Profilo",
@@ -198,7 +200,7 @@
     "sessionsTitle": "Sessioni attive",
     "logoutAll": "Esci da tutti i dispositivi",
     "sourcesTitle": "Fonti YClients",
-    "sourcesHint": "Ogni voce è un set separato di partner_token / login / password. Una filiale può appartenere a una sola voce.",
+    "sourcesHint": "Ogni voce è una connessione YClients separata: un token dell'applicazione oppure, fino al 25.01.2027, partner_token / login / password. Una filiale può appartenere a una sola voce.",
     "existingTitle": "Integrazioni esistenti",
     "addTitle": "Aggiungi integrazione",
     "credTitleLabel": "Nome",
@@ -796,7 +798,7 @@
     "realStaffEmailRequired": "Indica una email reale del dipendente",
     "credentialsValid": "Credenziali YClients valide",
     "selectTenantForCredentials": "Seleziona un business tenant per le credenziali YClients",
-    "newCredentialsRequired": "Per nuove credenziali servono partner token, login e password",
+    "newCredentialsRequired": "Una nuova connessione richiede un token dell'applicazione — oppure partner token, login e password",
     "credentialsUpdated": "Credenziali YClients aggiornate",
     "credentialsSaved": "Credenziali YClients salvate",
     "credentialsDeleted": "Credenziali YClients eliminate",
@@ -813,7 +815,10 @@
     "dismissedInYclients": "Licenziato in YClients · accesso chiuso",
     "dismissedInYclientsHint": "Tutti i dipendenti YClients collegati sono licenziati, quindi l’accesso è chiuso. Torna dopo la riassunzione in YClients o scollegando la riga.",
     "invitesUnavailable": "Da questo server non partono email di invito: consegna login e password di persona.",
-    "invitesUnavailableShort": "Posta non configurata"
+    "invitesUnavailableShort": "Posta non configurata",
+    "dropAppToken": "Rimuovi il token dell'applicazione (torna a login e password)",
+    "credAppToken": "Token dell'applicazione",
+    "dropAppTokenConfirm": "Rimuovere il token dell'applicazione salvato? La chiave torna a login e password, e YClients mostra un token una sola volta — per ripristinarlo dovrai emetterne uno nuovo."
   },
   "authErrors": {
     "invalidCredentials": "Email o password non validi.",
@@ -932,5 +937,10 @@
     "moduleFailed": "Impossibile caricare il modulo delle istantanee — ricarica la pagina",
     "pdfFailed": "Impossibile preparare il PDF",
     "shareFailed": "Impossibile inviare. Scarica il file e invialo manualmente"
+  },
+  "sources": {
+    "appToken": "token dell'applicazione",
+    "appTokenUntil": "token dell'applicazione fino al {date}",
+    "appTokenExpiring": "il token dell'applicazione scade il {date} — emettine uno nuovo nell'area sviluppatori di YClients"
   }
 }

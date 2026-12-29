@@ -111,6 +111,9 @@ const yclientsCredentialsBody = document.getElementById('yclients-credentials-bo
 const yclientsCredentialsError = document.getElementById('yclients-credentials-error');
 const yclientsCredentialsForm = document.getElementById('yclients-credentials-form');
 const yclientsCredentialTitle = document.getElementById('yclients-credential-title');
+const yclientsCredentialAppToken = document.getElementById('yclients-credential-app-token');
+const yclientsCredentialDropAppToken = document.getElementById('yclients-credential-drop-app-token');
+const yclientsCredentialDropAppTokenLabel = document.getElementById('yclients-credential-drop-app-token-label');
 const yclientsCredentialPartnerToken = document.getElementById('yclients-credential-partner-token');
 const yclientsCredentialLogin = document.getElementById('yclients-credential-login');
 const yclientsCredentialPassword = document.getElementById('yclients-credential-password');
@@ -1146,6 +1149,9 @@ const yclientsCredentialsEditor = createYclientsCredentialsEditor({
     error: yclientsCredentialsError,
     form: yclientsCredentialsForm,
     title: yclientsCredentialTitle,
+    appToken: yclientsCredentialAppToken,
+    dropAppToken: yclientsCredentialDropAppToken,
+    dropAppTokenLabel: yclientsCredentialDropAppTokenLabel,
     partnerToken: yclientsCredentialPartnerToken,
     login: yclientsCredentialLogin,
     password: yclientsCredentialPassword,
