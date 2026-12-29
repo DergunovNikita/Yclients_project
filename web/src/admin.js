@@ -110,6 +110,8 @@ const metricVisibilitySuccess = document.getElementById('metric-visibility-succe
 const yclientsCredentialsBody = document.getElementById('yclients-credentials-body');
 const yclientsCredentialsError = document.getElementById('yclients-credentials-error');
 const yclientsCredentialsForm = document.getElementById('yclients-credentials-form');
+const yclientsCredentialFormTitle = document.getElementById('yclients-credential-form-title');
+const openYclientsCredentialFormBtn = document.getElementById('open-yclients-credential-form');
 const yclientsCredentialTitle = document.getElementById('yclients-credential-title');
 const yclientsCredentialAppToken = document.getElementById('yclients-credential-app-token');
 const yclientsCredentialDropAppToken = document.getElementById('yclients-credential-drop-app-token');
@@ -1150,6 +1152,8 @@ const yclientsCredentialsEditor = createYclientsCredentialsEditor({
     body: yclientsCredentialsBody,
     error: yclientsCredentialsError,
     form: yclientsCredentialsForm,
+    formTitle: yclientsCredentialFormTitle,
+    openFormBtn: openYclientsCredentialFormBtn,
     title: yclientsCredentialTitle,
     appToken: yclientsCredentialAppToken,
     dropAppToken: yclientsCredentialDropAppToken,

@@ -31,6 +31,9 @@
       </div>
       <div class="status">
         <span id="sync-state" data-i18n="dash.syncNoData">данные актуальны: нет данных</span>
+        <!-- Overview and Plan/fact only (setActiveView); the label turns into the confirmation for a moment. -->
+        <button type="button" class="secondary view-link-button" id="copy-view-link" data-i18n="dash.copyViewLink" hidden>Скопировать ссылку</button>
+        <span class="visually-hidden" role="status" id="copy-view-link-status"></span>
         <div class="tenant-switcher" id="tenant-switcher" hidden>
           <label for="tenant-select" data-i18n="dash.businessNetwork">Бизнес-сеть</label>
           <select id="tenant-select"></select>

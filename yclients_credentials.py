@@ -412,6 +412,22 @@ def load_credentials_for_companies_sync(
     return result
 
 
+async def active_branch_holders(db: AsyncSession, portal_account_id: int, company_ids: list[int]) -> dict[int, str]:
+    """Title of the tenant's active credential that holds each of the branches; other branches are left out."""
+    if not company_ids:
+        return {}
+    rows = await db.execute(
+        select(YClientsCredentialCompany.company_id, YClientsCredential.title)
+        .join(YClientsCredential, YClientsCredential.id == YClientsCredentialCompany.credential_id)
+        .where(
+            YClientsCredential.portal_account_id == portal_account_id,
+            YClientsCredential.is_active.is_(True),
+            YClientsCredentialCompany.company_id.in_(company_ids),
+        )
+    )
+    return {company_id: title for company_id, title in rows.all()}
+
+
 async def set_credential_companies(
     db: AsyncSession,
     credential_id: int,

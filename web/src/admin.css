@@ -251,6 +251,12 @@
   justify-self: start;
 }
 
+.admin-toolbar__title {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 15px;
+}
+
 .admin-toolbar--create #create-user {
   width: fit-content;
   justify-self: start;

@@ -336,6 +336,7 @@ test('a list that failed for the tenant switched away from is not reported over 
 
 test('the keys are saved but their list is not reread: it does not read as a refused save, or they would be entered twice', async () => {
   credentialsAnswer = { status: 500, body: { detail: 'Internal server error' } };
+  click(byId('open-yclients-credential-form'));
   byId('yclients-credential-title').value = 'Main';
   byId('yclients-credential-partner-token').value = 'partner';
   byId('yclients-credential-login').value = 'login';

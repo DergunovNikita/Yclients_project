@@ -14,9 +14,9 @@ import { createUnsavedChangesGuard } from './unsavedChanges.js';
 const KEYS_PATH = '/auth/admin/yclients-credentials';
 
 /**
- * @param els   the elements of the section: section, body, error, form, title, appToken, dropAppToken (checkbox) and
- *              its label, partnerToken, login, password, branchSelect, branchDropdown (the enhanced select), active,
- *              testDraftBtn, cancelEditBtn, saveBtn
+ * @param els   the elements of the section: section, body, error, form, formTitle (says what the open form is for),
+ *              openFormBtn («add a key»), title, appToken, dropAppToken (checkbox) and its label, partnerToken, login,
+ *              password, branchSelect, branchDropdown (the enhanced select), active, testDraftBtn, cancelEditBtn, saveBtn
  * @param host  the page services: authFetch, withLoader, tenantGuard, reread, canManage, branchTitles,
  *              renderBranchOptions, selectedPortalAccountId, isPlatformAdmin, showSuccess, confirmLeave
  */
@@ -26,6 +26,8 @@ export function createYclientsCredentialsEditor({ els, host }) {
     body,
     error,
     form,
+    formTitle,
+    openFormBtn,
     title,
     appToken,
     dropAppToken,
@@ -112,43 +114,59 @@ export function createYclientsCredentialsEditor({ els, host }) {
   const fields = [title, appToken, dropAppToken, partnerToken, login, password, branchSelect, active];
   let baseline = fieldsSnapshot(fields);
 
-  // Typed but not saved: the form differs from how it was filled when it was emptied or opened for a key.
-  const isDirty = () => fieldsSnapshot(fields) !== baseline;
+  // Typed but not saved: the open form differs from how it was filled. A closed form holds no work, whatever a
+  // password manager put into its hidden fields.
+  const isDirty = () => !form.hidden && fieldsSnapshot(fields) !== baseline;
 
-  // Back to the empty form of a new key. The snapshot is taken last, once every field holds its empty value.
+  // Closes the form and empties it. It is open only while a key is being added or edited: left open and empty after
+  // a save, it read as the form of the key just saved, and its «save» made a second key over the same branches.
+  // The snapshot is taken last, once every field holds its empty value.
   function discard() {
     editingId = null;
+    hideError();
+    form.hidden = true;
+    openFormBtn.hidden = false;
     form.reset();
     active.checked = true;
     dropAppTokenLabel.hidden = true;
     renderBranchOptions(branchSelect, branchDropdown);
-    cancelEditBtn.hidden = true;
-    saveBtn.textContent = t('admin.save');
     baseline = fieldsSnapshot(fields);
   }
 
-  // The secrets are never shown: the three fields open empty, and an empty one is not sent (see `save`).
-  function edit(credentialId) {
-    const credential = credentials.find((item) => item.id === credentialId);
-    if (!credential) return;
-    editingId = credentialId;
+  // Opens the form for a new key (no argument) or for a stored one, and says which. The secrets are never shown:
+  // the fields open empty, and an empty one is not sent (see `save`).
+  function open(credential = null) {
+    editingId = credential ? credential.id : null;
     hideError();
-    title.value = credential.title || '';
-    appToken.value = '';
-    dropAppToken.checked = false;
+    form.reset();
+    title.value = credential?.title || '';
+    active.checked = credential ? Boolean(credential.is_active) : true;
     // The way back to the login exists only while both are stored: a token-only key has nothing to return to.
     dropAppTokenLabel.hidden = !(
-      credential.has_app_token && credential.has_partner_token && credential.has_login && credential.has_password
+      credential?.has_app_token && credential.has_partner_token && credential.has_login && credential.has_password
     );
-    partnerToken.value = '';
-    login.value = '';
-    password.value = '';
-    active.checked = Boolean(credential.is_active);
-    renderBranchOptions(branchSelect, branchDropdown, credential.company_ids || []);
-    cancelEditBtn.hidden = false;
-    saveBtn.textContent = t('admin.update');
+    renderBranchOptions(branchSelect, branchDropdown, credential?.company_ids || []);
+    form.dataset.mode = credential ? 'edit' : 'new';
+    formTitle.textContent = credential
+      ? t('admin.editCredentialTitle', { title: credential.title || '' })
+      : t('admin.newCredentialTitle');
+    saveBtn.textContent = credential ? t('admin.update') : t('admin.save');
+    form.hidden = false;
+    openFormBtn.hidden = true;
     baseline = fieldsSnapshot(fields);
     title.focus();
+  }
+
+  function edit(credentialId) {
+    const credential = credentials.find((item) => item.id === credentialId);
+    if (credential) open(credential);
+  }
+
+  // The person closed the form (saved or cancelled): the focus goes to the control that opens it again, not to the
+  // page body with the hidden button it was on.
+  function close() {
+    discard();
+    openFormBtn.focus();
   }
 
   const draftSecrets = () => sourceSecrets({
@@ -179,6 +197,8 @@ export function createYclientsCredentialsEditor({ els, host }) {
     // YClients shows a token once: dropping the stored copy is asked about, like deleting the key itself.
     const dropToken = Boolean(editingId) && dropAppToken.checked && !appToken.value.trim();
     if (dropToken && !confirm(t('admin.dropAppTokenConfirm'))) return;
+    // «Cancel» waits with the save: the request is on its way, and closing the form would not stop the key.
+    cancelEditBtn.disabled = true;
     try {
       await withBusyButton(saveBtn, async () => {
         const company_ids = Array.from(branchSelect.selectedOptions).map((option) => Number(option.value));
@@ -208,16 +228,18 @@ export function createYclientsCredentialsEditor({ els, host }) {
           method: editedId ? 'PATCH' : 'POST',
           body: JSON.stringify(payload),
         });
-        discard();
+        close();
         showSuccess(editedId ? t('admin.credentialsUpdated') : t('admin.credentialsSaved'));
         await reread(load);
       });
     } catch (failure) {
       showError(failure);
+    } finally {
+      cancelEditBtn.disabled = false;
     }
   }
 
-  // Opening another key overwrites the form, so only the form's own typing is at stake.
+  // Opening a key overwrites the form, so only the form's own typing is at stake.
   const formGuard = createUnsavedChangesGuard({ isDirty, confirmLeave, onDiscard: () => {} });
 
   async function onRowClick(event) {
@@ -272,7 +294,8 @@ export function createYclientsCredentialsEditor({ els, host }) {
     body.addEventListener('click', onRowClick);
     form.addEventListener('submit', save);
     testDraftBtn.addEventListener('click', testDraft);
-    cancelEditBtn.addEventListener('click', discard);
+    openFormBtn.addEventListener('click', () => open());
+    cancelEditBtn.addEventListener('click', close);
   }
 
   return {

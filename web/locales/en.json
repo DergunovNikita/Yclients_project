@@ -1,6 +1,7 @@
 {
   "brand": {
     "name": "SOAP Platform",
+    "short": "SOAP",
     "full": "Salon Optimization & Analytics Platform",
     "mark": "S"
   },
@@ -402,6 +403,10 @@
     "searchNameId": "Name or ID",
     "searchReport": "Report name or ID",
     "refresh": "Refresh",
+    "copyViewLink": "Copy link",
+    "viewLinkCopied": "Link copied",
+    "viewLinkPrompt": "Copy the link to this view",
+    "viewLinkUnavailable": "The link was not opened: it names a branch, an employee or a role that your list does not have. Choose the filters and press Refresh.",
     "load": "Load",
     "save": "Save",
     "saveChanges": "Save changes",
@@ -918,6 +923,9 @@
     "capClientsLists": "Client statuses, lists with names and phone numbers, call marks",
     "sectionClients": "Clients",
     "dropAppToken": "Remove the application token (go back to the login and password)",
+    "addCredential": "Add a key",
+    "newCredentialTitle": "New YClients key",
+    "editCredentialTitle": "Editing the key «{title}»",
     "credAppToken": "Application token",
     "dropAppTokenConfirm": "Remove the stored application token? The key goes back to the login and password, and YClients shows a token only once — to bring it back you will have to issue a new one."
   },

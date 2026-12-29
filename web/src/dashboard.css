@@ -112,6 +112,27 @@
 
     #sync-state.sync-state--warning { color: var(--warn-strong); font-weight: 600; }
 
+    /* The link to the current view sits in the header's status column: a small action, not a filter. */
+    .view-link-button {
+      min-height: 32px;
+      padding: 4px 10px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    /* Read by screen readers only (the same rule as in admin.css, which this page does not load). */
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
     .toolbar {
       display: grid;
       grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) minmax(220px, 1.45fr) minmax(220px, 1.45fr) auto;

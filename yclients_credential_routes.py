@@ -37,6 +37,7 @@ from portal_audit import log_portal_audit
 from yclients_credentials import (
     CREDENTIAL_STORAGE_FAILED_DETAIL,
     CredentialsConfigError,
+    active_branch_holders,
     decrypted_credential,
     has_login_secrets,
     list_credential_payloads,
@@ -53,6 +54,8 @@ CREDENTIAL_TEST_FAILED_DETAIL = DATA_SOURCE_FAILED_DETAIL
 CREDENTIAL_DECRYPT_FAILED_DETAIL = 'Stored credentials could not be decrypted'
 CREDENTIAL_SOURCE_UNSUPPORTED_DETAIL = 'Unsupported credential source type'
 CREDENTIAL_WITHOUT_SECRETS_DETAIL = 'The credential would be left without an application token or a login'
+# Followed by the quoted titles of the credentials that hold the branches.
+BRANCHES_HELD_DETAIL = 'Branches already belong to an active credential, update it or switch it off first:'
 # Followed by the YClients ids of the branches: the owner connects the application to them in YClients.
 APP_NOT_CONNECTED_TO_DETAIL = 'The application is not connected to branches:'
 
@@ -325,6 +328,39 @@ async def _validate_credential_companies(
         raise HTTPException(status_code=403, detail=f'Companies outside tenant: {missing}')
 
 
+async def _branches_free_for_a_new_credential(
+    db: AsyncSession,
+    actor: PortalUser,
+    portal_account_id: int,
+    company_ids: list[int],
+    *,
+    named: bool,
+) -> list[int]:
+    """The branches a new credential may be given: those no active credential of the tenant holds.
+
+    A new credential never takes a branch from a working one: that one would stay active with no branches, and what
+    it stores (the login that is the way back from a token) would no longer be tied to anything. Secrets are
+    replaced by updating the credential, or, where there is no edit («Sources»), by switching the old one off first:
+    its branches then go to the new one and it can be switched back on if the new secrets are refused. Branches the
+    caller named are refused as a whole; of the branches read from YClients the free ones are kept, so a branch
+    opened later can be added, and the refusal means there is none. The refusal is a 409, audited like the other
+    refused creations. Moving a branch between two existing credentials stays a `PATCH` that names it.
+    """
+    held = await active_branch_holders(db, portal_account_id, company_ids)
+    free = [company_id for company_id in company_ids if company_id not in held]
+    if held and (named or not free):
+        titles = ', '.join(f'"{title}"' for title in sorted(set(held.values())))
+        await _record_credential_failure(
+            db,
+            actor=actor,
+            action='yclients_credentials.create_failed',
+            portal_account_id=portal_account_id,
+            reason='branches_held',
+        )
+        raise HTTPException(status_code=409, detail=f'{BRANCHES_HELD_DETAIL} {titles}')
+    return free
+
+
 def _authenticated_adapter(source_type: str | None, secrets: dict):
     """Blocking YClients check of the secrets (`SourceSecrets.secrets()`); call through `asyncio.to_thread`."""
     return authenticated_adapter_from_payload(source_type, **secrets)
@@ -390,6 +426,8 @@ async def admin_create_yclients_credentials(
     portal_account_id = await _validated_credential_account_id(db, actor, x_portal_account_id or body.portal_account_id)
     company_ids = list(body.company_ids)
     await _validate_credential_companies(db, portal_account_id, company_ids)
+    # Named branches are answered before YClients is asked: a refusal already known sends the secrets nowhere.
+    await _branches_free_for_a_new_credential(db, actor, portal_account_id, company_ids, named=True)
     try:
         adapter = await asyncio.to_thread(_authenticated_adapter, source_type, body.secrets())
     except Exception as exc:
@@ -416,6 +454,9 @@ async def admin_create_yclients_credentials(
         )
     # Again after the YClients calls, which take seconds: the links are written from what is the tenant's own now.
     await _validate_credential_companies(db, portal_account_id, company_ids)
+    company_ids = await _branches_free_for_a_new_credential(
+        db, actor, portal_account_id, company_ids, named=bool(body.company_ids)
+    )
     try:
         secrets = body.secrets()
         credential = new_credential(
