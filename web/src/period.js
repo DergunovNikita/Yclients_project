@@ -193,6 +193,11 @@ function withinSupportedDays(start, end) {
   return start >= MIN_PERIOD_DAY && end <= MAX_PERIOD_DAY;
 }
 
+/** Whether `value` is a real calendar day (`YYYY-MM-DD`) inside the range the server serves. */
+export function isSupportedDay(value) {
+  return parseDay(value) !== null && withinSupportedDays(value, value);
+}
+
 /** Compare modes whose window is the period moved a year back; they ride in the report link as `compare_mode`. */
 export const YEAR_COMPARE_MODES = ['year', 'year_weekday'];
 
