@@ -1,6 +1,7 @@
 {
   "brand": {
     "name": "SOAP Platform",
+    "short": "SOAP",
     "full": "Salon Optimization & Analytics Platform",
     "mark": "S"
   },
@@ -402,6 +403,10 @@
     "searchNameId": "Название или ID",
     "searchReport": "Название или ID отчёта",
     "refresh": "Обновить",
+    "copyViewLink": "Скопировать ссылку",
+    "viewLinkCopied": "Ссылка скопирована",
+    "viewLinkPrompt": "Скопируйте ссылку на этот вид",
+    "viewLinkUnavailable": "Ссылка не открыта: в ней филиал, сотрудник или роль, которых нет в вашем списке. Выберите фильтры и нажмите «Обновить».",
     "load": "Загрузить",
     "save": "Сохранить",
     "saveChanges": "Сохранить изменения",

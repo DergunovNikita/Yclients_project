@@ -1,6 +1,7 @@
 {
   "brand": {
     "name": "SOAP Platform",
+    "short": "SOAP",
     "full": "Salon Optimization & Analytics Platform",
     "mark": "S"
   },
@@ -402,6 +403,10 @@
     "searchNameId": "Name or ID",
     "searchReport": "Report name or ID",
     "refresh": "Refresh",
+    "copyViewLink": "Copy link",
+    "viewLinkCopied": "Link copied",
+    "viewLinkPrompt": "Copy the link to this view",
+    "viewLinkUnavailable": "The link was not opened: it names a branch, an employee or a role that your list does not have. Choose the filters and press Refresh.",
     "load": "Load",
     "save": "Save",
     "saveChanges": "Save changes",

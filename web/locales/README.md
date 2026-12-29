@@ -21,8 +21,9 @@ The active locale is persisted in `localStorage` under `app_locale`.
 - Dotted, stable keys grouped by page or scope: `login.title`, `login.aside.feature1`.
 - Cross-page/shared strings live under `common.*` (e.g. `common.email`).
 - The product name is **never hardcoded** — always `brand.name` (`brand.mark`
-  for the logo glyph, `brand.full` for the full reading of the abbreviation on the
-  sign-in and registration pages). The app is not YClients-branded; the product name is
+  for the logo glyph). The sign-in and registration pages print `brand.short` with
+  `brand.full`, the full reading of the abbreviation, under it: "Platform" would
+  otherwise stand twice. The app is not YClients-branded; the product name is
   **"SOAP Platform"**, the same one the e-mails are sent under.
 - Keys are `camelCase`; nesting reflects UI structure, not deep hierarchies (keep it flat-ish).
 

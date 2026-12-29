@@ -93,12 +93,23 @@ import { administratorsOnly, staffFilterOptions } from './staffLabel.js';
 import {
   canPickLevel,
   chosenLevels,
+  isPersonalRole,
+  levelIdsParam,
   levelSelection,
   selectableLevelOptions,
 } from './staffLevels.js';
 import { bindMutualExclusion, idListParam, keepListed, selectedValues, setSelectedValues } from './multiSelect.js';
 import { isMultiBranchAdministrator, personalBranchSelection } from './personalScope.js';
 import { initReports } from './reports/index.js';
+import {
+  VIEW_LINK_VIEWS,
+  viewLinkBranchVerdict,
+  viewLinkFromSearch,
+  viewLinkPath,
+  viewLinkSearch,
+  viewLinkSelection,
+  viewLinkStaffVerdict,
+} from './viewLink.js';
 import { applyTranslations, getLocale, mountLanguageSwitcher, t } from './i18n.js';
 import {
   anyEditorUnsaved,
@@ -158,6 +169,8 @@ const els = {
   servicesDetails: document.getElementById('services-details'),
   error: document.getElementById('error'),
   syncState: document.getElementById('sync-state'),
+  copyViewLink: document.getElementById('copy-view-link'),
+  copyViewLinkStatus: document.getElementById('copy-view-link-status'),
   pageTitle: document.getElementById('page-title'),
   periodLabel: document.getElementById('period-label'),
   revenueMeta: document.getElementById('revenue-meta'),
@@ -587,6 +600,10 @@ function requestScopeForStaff(filter) {
 }
 
 function beginViewRequest(view) {
+  if (VIEW_LINK_VIEWS.has(view)) {
+    requestedViewLinks[view] = viewLinkQuery(view);
+    dropViewLinkFromAddress(view);
+  }
   const request = viewRequestScopes[view].start();
   const hasData = viewsWithData.has(view);
   viewLoaders[view]?.start(hasData ? 'refresh' : 'first');
@@ -597,6 +614,7 @@ function beginViewRequest(view) {
 
 // The view's data is on screen: later loads refresh over it, and its loader stops.
 function markViewLoaded(view) {
+  if (view in requestedViewLinks) drawnViewLinks[view] = requestedViewLinks[view];
   viewsWithData.add(view);
   viewLoaders[view]?.stop();
 }
@@ -698,6 +716,20 @@ function highlightOverviewPreset(preset) {
   });
 }
 
+// A window that a step or a link brought: its button is lit only while the window is the one the button would pick
+// today. The preset itself stays whatever it is — the baseline follows it, not the highlight.
+function highlightOverviewWindow() {
+  const filter = filterEls.overview;
+  const presetWindow = overviewPreset ? overviewPresetRange(overviewPreset) : null;
+  highlightOverviewPreset(
+    presetWindow
+      && inputDateValue(presetWindow.start) === filter.start.value
+      && inputDateValue(presetWindow.end) === filter.end.value
+      ? overviewPreset
+      : '',
+  );
+}
+
 /**
  * Rebuild the branch and employee lists for the period a filter now holds.
  *
@@ -752,6 +784,7 @@ const overviewRenderer = createOverviewRenderer({
 });
 chartKit.bind();
 
+// Resolves to whether the list arrived (an empty list has arrived too).
 async function loadBranches() {
   const request = viewRequestScopes.branches.start();
   const branchInputs = [
@@ -760,14 +793,16 @@ async function loadBranches() {
   ].filter(Boolean);
   try {
     const payload = await fetchJson('/dashboard/branches', {}, { signal: request.signal, slowState: false });
-    if (!request.isCurrent()) return;
+    if (!request.isCurrent()) return false;
     branchOptions = payload.data || [];
     Object.values(filterEls).forEach((filter) => renderBranchOptions(filter));
     servicesEditors.renderBranchOptions();
     branchInputs.forEach(clearFilterWarning);
+    return true;
   } catch (error) {
-    if (isSupersededRequest(error) || !request.isCurrent()) return;
+    if (isSupersededRequest(error) || !request.isCurrent()) return false;
     branchInputs.forEach((input) => showFilterWarning(input, error.message, () => loadBranches()));
+    return false;
   } finally {
     if (request.isCurrent()) request.finish();
   }
@@ -899,10 +934,13 @@ function filterForView(view) {
 // with the staff list (see startSession). The staff list of a filter that received a branch is stale (it spans both), so
 // it is dropped and, for the active view, reloaded here. The reports viewer is not restricted: reports always count
 // by the master of a visit, and the group of his own rows is exactly what that reading means.
-async function applyPersonalBranchDefault() {
+async function applyPersonalBranchDefault(linkedFilter = null) {
   if (canPickLevel(currentUser)) return;
-  await loadStaff(filterEls.overview);
-  const ownStaff = staffItemsByFilter.get(filterEls.overview) || [];
+  // Whose rows these are is read from a list no link has narrowed: under a link's branch or an old period a person of
+  // two branches has one row, and would be let onto «all branches» for the rest of the session.
+  const probe = linkedFilter === filterEls.overview ? filterEls.plan : filterEls.overview;
+  await loadStaff(probe);
+  const ownStaff = staffItemsByFilter.get(probe) || [];
   if (!isMultiBranchAdministrator(currentUser, ownStaff)) return;
   multiBranchAdministratorRows = ownStaff;
   singleBranchViewFilters().forEach((filter) => {
@@ -934,6 +972,89 @@ function filterParams(filter) {
     end_date: filter.end.value,
     ...scopeParams(filter),
   };
+}
+
+// What a link to this view carries: the request's own params and the preset the period came from. Plan/fact has no
+// baseline, so its preset only says that the month picker chose the window (the picker is never guessed from dates).
+function viewLinkQuery(view) {
+  const filter = filterForView(view);
+  const listed = (select) => idListParam(Array.from(select.options, (option) => option.value));
+  return viewLinkSearch({
+    ...filterParams(filter),
+    period_preset: view === 'overview' ? overviewPreset : (filter.month.value ? 'month' : ''),
+    // Who «all» is for this user, written by viewLinkSearch where nothing is chosen. Only a personal role's «all
+    // people» is a set of its own (its rows); for everybody else it is simply the branches.
+    all_company_ids: listed(filter.branch),
+    all_staff_ids: isPersonalRole(currentUser) ? listed(filter.staff) : '',
+  });
+}
+
+// The query of each view as its last request asked (beginViewRequest) and as it is drawn (markViewLoaded). The copy
+// button hands over what is drawn: dates typed and not yet loaded are not on the screen the link is sent to show.
+const requestedViewLinks = {};
+const drawnViewLinks = {};
+
+// A view that begins to load is past the link the page was opened with: the address becomes the plain tab, so a reload
+// or a copied address cannot bring back a view the filters have left. The address never follows the filters at all —
+// a reload opens the default period, which is what a tab opened every morning needs. A link that was not opened starts
+// no load and stays in the address: for Retry, and for a platform admin whose choice of the right network reloads the page.
+function dropViewLinkFromAddress(view) {
+  if (view !== activeView || !viewLinkFromSearch(window.location.search)) return;
+  dashboardHistory.replaceDashboardHistory({ view }, dashboardPath(view));
+}
+
+// The presets the Overview has are its buttons; any other value in a link names no baseline.
+const OVERVIEW_PRESETS = new Set(els.overviewPresetButtons.map((button) => button.dataset.overviewPreset));
+
+function applyViewLinkPeriod(filter, link) {
+  if (!link.start_date) return;
+  filter.start.value = link.start_date;
+  filter.end.value = link.end_date;
+  filter.month.value = link.preset === 'month' ? monthOfRange(link.start_date, link.end_date) : '';
+  if (filter === filterEls.overview) {
+    overviewPreset = OVERVIEW_PRESETS.has(link.preset) ? link.preset : '';
+    highlightOverviewWindow();
+  }
+  refreshPeriodSteps();
+}
+
+/**
+ * Put `view` on the period and the filters its link names, before the first data request.
+ *
+ * The lists are asked one after another, unlike a plain start: the branch list follows the link's period, and the staff
+ * list follows the link's branches. Resolves to the verdict of viewLink.js: `open`, `refused` (the link names a branch,
+ * a person or a role this user's lists do not hold) or `unknown` (a list it needs did not arrive). The lists are loaded
+ * either way, so the filters are usable under a link that was not opened; people and a role are ticked only for `open`.
+ */
+async function openViewLink(link, view) {
+  const filter = filterForView(view);
+  applyViewLinkPeriod(filter, link);
+  const branchesReady = await loadBranches();
+  const branchIds = Array.from(filter.branch.options, (option) => option.value);
+  const branches = viewLinkBranchVerdict(link, { ready: branchesReady, branchIds });
+  if (branches === 'open') {
+    setSelectedValues(filter.branch, viewLinkSelection(link.companyIds, link.allCompanyIds, branchIds));
+    customFilterDropdowns[filter.branch.id]?.refresh();
+  }
+  const status = await loadStaff(filter, { force: true });
+  if (branches !== 'open') return branches;
+  const staffItems = staffItemsByFilter.get(filter) || [];
+  const staffIds = staffItems.map((staff) => String(staff.id));
+  // People win over a role, as in every request.
+  const levels = link.staffIds.length || !link.levelIds
+    ? []
+    : levelSelection(selectableLevelOptions(staffItems, currentUser), [{ value: link.levelIds }]);
+  const personal = isPersonalRole(currentUser);
+  const verdict = viewLinkStaffVerdict(link, {
+    ready: status === 'ready', staffIds, levelIds: levelIdsParam(levels), personal,
+  });
+  if (verdict === 'open') {
+    setSelectedValues(filter.staff, viewLinkSelection(link.staffIds, link.allStaffIds, personal ? staffIds : null));
+    customFilterDropdowns[filter.staff.id]?.refresh();
+    setSelectedValues(filter.level, levels);
+    customFilterDropdowns[filter.level.id]?.refresh();
+  }
+  return verdict;
 }
 
 function setFilterLoading(filter, isLoading) {
@@ -1009,6 +1130,7 @@ function setActiveView(view) {
     else link.removeAttribute('aria-current');
   });
   els.pageTitle.textContent = t(sideNavLabelKey(view));
+  els.copyViewLink.hidden = !VIEW_LINK_VIEWS.has(view);
   updateFloatingEditorSave();
   jumpNav.refresh();
   const labels = {
@@ -1100,6 +1222,7 @@ async function startSession() {
   }
   setActiveView(viewFromLocation(window.location, accessCtx()));
   dashboardHistory.initPosition();
+  // Without a view link the two lists are asked concurrently (a link asks them in turn, see openViewLink).
   // Safe to run concurrently because loadStaff() reads the branch selection SYNCHRONOUSLY,
   // before its first await, so the value it sends is deterministically empty regardless of
   // which request resolves first. That synchronous read is the load-bearing part, not the
@@ -1111,9 +1234,28 @@ async function startSession() {
   // (applyPersonalBranchDefault) runs after both lists have arrived, never inside loadBranches().
   // The first paint waits for the branch and staff lists before the view's own request begins.
   viewLoaders[activeView]?.start('first');
+  // The menu is live while the lists are coming, so the view the link belongs to is the one the page started on.
+  const linkedView = activeView;
+  const link = VIEW_LINK_VIEWS.has(linkedView) ? viewLinkFromSearch(window.location.search) : null;
   try {
-    await Promise.all([loadBranches(), ensureStaffForView(activeView)]);
-    await applyPersonalBranchDefault();
+    let verdict = 'open';
+    if (link) verdict = await openViewLink(link, linkedView);
+    else await Promise.all([loadBranches(), ensureStaffForView(activeView)]);
+    const opened = link ? viewLinkQuery(linkedView) : '';
+    await applyPersonalBranchDefault(link ? filterForView(linkedView) : null);
+    // The personal rule keeps an administrator of two branches on one of them. A link it had to narrow is not the
+    // sender's view any more, so it is refused like any other link this user's lists cannot show.
+    if (link && verdict === 'open' && viewLinkQuery(linkedView) !== opened) verdict = 'refused';
+    if (verdict !== 'open') {
+      // Another section opened meanwhile has loaded itself; the refusal belongs to the view that was left.
+      if (activeView !== linkedView) return;
+      viewLoaders[linkedView]?.stop();
+      if (verdict === 'refused') showError(t('dash.viewLinkUnavailable'));
+      else showError(t('reports.filtersUnavailable'), { retry: () => startSession() });
+      // The view's own load would have asked; without it the header would keep saying there is no data.
+      loadSyncStatus();
+      return;
+    }
     await loadCurrentView();
   } catch (error) {
     viewLoaders[activeView]?.stop();
@@ -1146,6 +1288,29 @@ async function init() {
 
 filterEls.overview.load.addEventListener('click', () => loadDashboard());
 tenantSelector.bind();
+
+// Copies a link to the view as it is drawn (before the first figures: as the fields read). Without the clipboard — an
+// insecure origin, a refusal — the address is shown to be copied by hand.
+let viewLinkCopiedTimer = 0;
+els.copyViewLink.addEventListener('click', async () => {
+  const query = drawnViewLinks[activeView] ?? viewLinkQuery(activeView);
+  const url = new URL(viewLinkPath(dashboardPath(activeView), query), window.location.origin).href;
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch {
+    window.prompt(t('dash.viewLinkPrompt'), url);
+    return;
+  }
+  // The status line says it to screen readers: a label changing under the pointer is not announced.
+  els.copyViewLink.textContent = t('dash.viewLinkCopied');
+  els.copyViewLinkStatus.textContent = t('dash.viewLinkCopied');
+  clearTimeout(viewLinkCopiedTimer);
+  viewLinkCopiedTimer = setTimeout(() => {
+    els.copyViewLink.textContent = t('dash.copyViewLink');
+    els.copyViewLinkStatus.textContent = '';
+  }, 2000);
+});
+
 [filterEls.overview.start, filterEls.overview.end].forEach((input) => {
   input.addEventListener('change', () => {
     clearOverviewPeriodChoice();
@@ -1234,14 +1399,7 @@ function stepOverviewPeriod(step) {
   filter.start.value = next.start;
   filter.end.value = next.end;
   filter.month.value = overviewPreset === 'month' ? monthOfRange(next.start, next.end) : '';
-  const presetWindow = overviewPreset ? overviewPresetRange(overviewPreset) : null;
-  highlightOverviewPreset(
-    presetWindow
-      && inputDateValue(presetWindow.start) === next.start
-      && inputDateValue(presetWindow.end) === next.end
-      ? overviewPreset
-      : '',
-  );
+  highlightOverviewWindow();
   refreshPeriodSteps();
   overviewReload.schedule();
 }
