@@ -33,6 +33,7 @@ import {
   isSupersededRequest,
   patchJson as sharedPatchJson,
   postJson as sharedPostJson,
+  putJson as sharedPutJson,
   apiKey,
 } from './dashboardApi.js';
 import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } from './dashboardRequestState.js';
@@ -361,6 +362,7 @@ const clientsView = createClientsView({
     fetchJson,
     postJson,
     deleteJson,
+    putJson,
     fillBranchSelect,
     setFilterLoading,
     showError,
@@ -679,6 +681,10 @@ function patchJson(path, body, options = {}) {
 
 function deleteJson(path, options = {}) {
   return sharedDeleteJson(path, requestOptions(options));
+}
+
+function putJson(path, body, options = {}) {
+  return sharedPutJson(path, body, requestOptions(options));
 }
 
 function defaultDates(filter) {

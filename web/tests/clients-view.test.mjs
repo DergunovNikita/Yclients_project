@@ -38,11 +38,12 @@ const person = (id, name, more = {}) => ({
   booked_date: null,
   ...more,
 });
-const list = (status, rows, total = rows.length) => ({
+const list = (status, rows, total = rows.length, held = 0) => ({
   today: '2026-12-27',
   status,
   total,
   hidden: rows.filter((row) => row.call?.hidden).length,
+  held,
   callback_days: { min: '2026-12-28', max: '2027-03-27' },
   rows,
 });
@@ -58,6 +59,9 @@ const call = (more = {}) => ({
   can_cancel: true,
   ...more,
 });
+const HOLDOUT = '/dashboard/clients/holdout';
+// The switch «каждый пятый без звонка» as the counters send it to whoever may turn it.
+const holdout = (enabled, startedOn = enabled ? '2026-12-20' : null) => ({ enabled, started_on: startedOn });
 const BRANCHES = [
   { id: 1, title: 'Alpha' },
   { id: 2, title: 'Beta', reporting_end_date: '2026-12-27' },
@@ -73,6 +77,9 @@ let errors;
 // The one message of the page, as main.js keeps it: the latest one, with the retry it offers.
 let pageMessage;
 let readOnly;
+// What the reader answers to «turn it off?», and how many times they were asked.
+let confirmAnswer;
+let confirmAsked;
 
 const byId = (id) => doc.getElementById(id);
 const click = (element) => element.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -86,6 +93,8 @@ const callRow = (id) => byId('clients-list-table').querySelector(`tbody tr.clien
 const outcomeButton = (id, outcome) => callRow(id).querySelector(`button[data-call-outcome="${outcome}"]`);
 const offeredOutcomes = (id) => [...callRow(id).querySelectorAll('button[data-call-outcome]')]
   .map((button) => button.getAttribute('data-call-outcome'));
+const switchLine = () => byId('clients-holdout');
+const switchButton = () => byId('clients-holdout-switch');
 const showMarked = (on) => {
   byId('clients-show-marked').checked = on;
   fire(byId('clients-show-marked'), 'change');
@@ -133,6 +142,12 @@ function build() {
         if (data instanceof Error) throw data;
         return { data };
       },
+      putJson: async (path, body) => {
+        calls.push({ method: 'PUT', path, body });
+        const data = await answers.switch(body);
+        if (data instanceof Error) throw data;
+        return { data };
+      },
       readOnly: () => readOnly,
       fillBranchSelect: (select, branches) => {
         select.innerHTML = branches.map((branch) => `<option value="${branch.id}">${branch.title}</option>`).join('');
@@ -172,12 +187,20 @@ beforeEach(() => {
     [LIST]: ({ status }) => list(status, [person(1, 'Anton'), person(2, 'Boris')]),
     mark: ({ outcome }) => ({ call: call({ outcome }) }),
     cancel: () => ({ call: null }),
+    switch: ({ enabled }) => ({ holdout: holdout(enabled, enabled ? '2026-12-27' : null) }),
+  };
+  confirmAnswer = true;
+  confirmAsked = 0;
+  globalThis.confirm = () => {
+    confirmAsked += 1;
+    return confirmAnswer;
   };
   build();
 });
 
 afterEach(async () => {
   view.resetForSession();
+  delete globalThis.confirm;
   await page.close();
 });
 
@@ -967,4 +990,192 @@ test('the end of a session leaves no mark of a call in the page either', async (
   view.resetForSession();
 
   assert.equal(byId('clients-view').textContent.includes('Maria Desk'), false);
+});
+
+// --- «каждый пятый без звонка» ---------------------------------------------------------------------------------------
+
+test('the list says how many of the status are left without a call, next to the ones the marks hide', async () => {
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton', { call: call() }), person(2, 'Boris')], 2, 3);
+  await openRegulars();
+
+  // One in the table, one hidden by a mark, three left without a call.
+  assert.equal(byId('clients-list-meta').textContent.replace(/\D+/g, ' ').trim(), '1 1 3');
+  assert.equal(byId('clients-held-hint').hidden, false);
+  assert.equal(byId('clients-held-hint').textContent.includes('clients.'), false);
+});
+
+test('whoever has the switch on the page is not told its two sentences a second time over the list', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(true) });
+  answers[LIST] = ({ status }) => list(status, [person(2, 'Boris')], 1, 3);
+  await openRegulars();
+
+  assert.equal(byId('clients-list-meta').textContent.replace(/\D+/g, ' ').trim(), '1 3');
+  assert.equal(byId('clients-held-hint').hidden, true);
+});
+
+test('a list nobody is held in says nothing about it', async () => {
+  await openRegulars();
+
+  assert.equal(byId('clients-list-meta').textContent.replace(/\D+/g, ' ').trim(), '2');
+  assert.equal(byId('clients-held-hint').hidden, true);
+});
+
+test('the sentence about the held of one status does not stay over the list of the next one', async () => {
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton')], 1, status === 'regular' ? 2 : 0);
+  await openRegulars();
+  const slow = deferred();
+  answers[LIST] = () => slow.promise;
+
+  click(statusButton('at_risk'));
+
+  assert.equal(byId('clients-held-hint').hidden, true);
+  slow.resolve(list('at_risk', [person(3, 'Risky')]));
+  await settle();
+  assert.equal(byId('clients-held-hint').hidden, true);
+});
+
+test('a status whose every client is held does not read as a status nobody holds', async () => {
+  answers[LIST] = ({ status }) => list(status, []);
+  await openRegulars();
+  const nobody = byId('clients-list-empty').textContent;
+  answers[LIST] = ({ status }) => list(status, [], 0, 2);
+
+  click(byId('clients-load'));
+  await settle();
+  await settle();
+
+  assert.equal(byId('clients-list-empty').hidden, false);
+  assert.notEqual(byId('clients-list-empty').textContent, nobody);
+  assert.equal(byId('clients-list-empty').textContent.includes('clients.'), false);
+});
+
+test('the switch is drawn only for whoever the counters sent its state to', async () => {
+  await view.load();
+  assert.equal(switchLine().hidden, true);
+
+  answers[STATUSES] = () => counters({ holdout: holdout(false) });
+  await view.load();
+
+  assert.equal(switchLine().hidden, false);
+  assert.equal(switchLine().textContent.includes('clients.'), false);
+});
+
+test('a switch that is on says the day it was turned on', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(true, '2026-12-20') });
+  await view.load();
+  const since = byId('clients-holdout-state').textContent;
+
+  answers[STATUSES] = () => counters({ holdout: holdout(true, '2026-12-21') });
+  await view.load();
+
+  assert.notEqual(byId('clients-holdout-state').textContent, since);
+});
+
+test('the demo network draws no switch even when its state arrives', async () => {
+  readOnly = true;
+  answers[STATUSES] = () => counters({ holdout: holdout(true) });
+
+  await view.load();
+
+  assert.equal(switchLine().hidden, true);
+});
+
+test('a press turns the switch on, the line says since when, and the open list is read again', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(false) });
+  await openRegulars();
+  const off = byId('clients-holdout-state').textContent;
+  answers[LIST] = ({ status }) => list(status, [person(2, 'Boris')], 1, 1);
+
+  click(switchButton());
+  await settle();
+  await settle();
+
+  assert.deepEqual(writes(), [{ method: 'PUT', path: HOLDOUT, body: { enabled: true } }]);
+  assert.equal(confirmAsked, 0);
+  assert.notEqual(byId('clients-holdout-state').textContent, off);
+  // Whoever is left without a call is gone from the table at once.
+  assert.deepEqual(shownNames(), ['Boris']);
+});
+
+test('turning the switch off is asked about first: a refusal sends nothing, a yes sends it', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(true) });
+  await view.load();
+
+  confirmAnswer = false;
+  click(switchButton());
+  await settle();
+  assert.equal(confirmAsked, 1);
+  assert.deepEqual(writes(), []);
+
+  confirmAnswer = true;
+  click(switchButton());
+  await settle();
+
+  assert.deepEqual(writes().map((request) => request.body), [{ enabled: false }]);
+  // The next press would turn it on again.
+  click(switchButton());
+  await settle();
+  assert.deepEqual(writes().map((request) => request.body), [{ enabled: false }, { enabled: true }]);
+});
+
+test('a second press while the switch is on its way sends nothing', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(false) });
+  await view.load();
+  const slow = deferred();
+  answers.switch = () => slow.promise;
+
+  click(switchButton());
+  click(switchButton());
+  assert.equal(switchButton().disabled, true);
+  slow.resolve({ holdout: holdout(true) });
+  await settle();
+
+  assert.equal(writes().length, 1);
+  assert.equal(switchButton().disabled, false);
+});
+
+test('a switch that failed says so, and its repeat asks for the same state, not the opposite', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(false) });
+  await view.load();
+  answers.switch = () => new Error('temporarily unavailable');
+
+  click(switchButton());
+  await settle();
+
+  assert.equal(pageMessage?.message, 'temporarily unavailable');
+  answers.switch = ({ enabled }) => ({ holdout: holdout(enabled) });
+
+  await pageMessage.retry();
+
+  assert.deepEqual(writes().map((request) => request.body), [{ enabled: true }, { enabled: true }]);
+  assert.equal(pageMessage, null);
+});
+
+test('counters read while the switch is on its way do not draw the state it is leaving', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(false) });
+  await view.load();
+  const off = byId('clients-holdout-state').textContent;
+  const slow = deferred();
+  answers.switch = () => slow.promise;
+
+  click(switchButton());
+  await view.load();
+  slow.resolve({ holdout: holdout(true) });
+  await settle();
+
+  assert.notEqual(byId('clients-holdout-state').textContent, off);
+});
+
+test('the end of a session takes the switch out of the page, and its late answer draws nothing', async () => {
+  answers[STATUSES] = () => counters({ holdout: holdout(false) });
+  await view.load();
+  const slow = deferred();
+  answers.switch = () => slow.promise;
+  click(switchButton());
+
+  view.resetForSession();
+  slow.resolve({ holdout: holdout(true) });
+  await settle();
+
+  assert.equal(switchLine().hidden, true);
 });

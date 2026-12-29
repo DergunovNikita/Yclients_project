@@ -26,6 +26,7 @@ from clock import utcnow
 from models import (
     Appointment,
     Client,
+    ClientCallHoldout,
     ClientCallMark,
     Comment,
     Company,
@@ -199,6 +200,7 @@ ASYNC_SESSION_TABLES = PUBLIC_TABLES + [
     SyncJobEvent.__table__,
     ReportUsageEvent.__table__,
     ClientCallMark.__table__,
+    ClientCallHoldout.__table__,
 ]
 
 

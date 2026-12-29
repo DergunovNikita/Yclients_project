@@ -97,6 +97,27 @@ button.client-status[aria-pressed="true"] {
   margin: 0;
 }
 
+/* The owner's switch «каждый пятый без звонка»: a quiet line under the rule, not a block of its own. */
+.clients-holdout {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.clients-holdout__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.clients-holdout .clients-hint {
+  margin-bottom: 0;
+}
+
 .clients-list-panel {
   margin-top: 16px;
 }

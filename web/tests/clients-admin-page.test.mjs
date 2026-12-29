@@ -122,6 +122,10 @@ test('the switch shows the marked client again, and the cancel takes the mark ba
   assert.equal(page.requestsTo(CANCEL)[0].body, null);
 });
 
+test('the switch «каждый пятый без звонка» is not drawn for an administrator: the counters send its state to the owner only', () => {
+  assert.equal(byId('clients-holdout').hidden, true);
+});
+
 test('every request the page made was one the test knew', () => {
   assert.deepEqual(page.unstubbed, []);
 });

@@ -1090,3 +1090,27 @@ class ClientCallMark(Base):
     # The mark outlives the account of its author; the name is kept as it was, so history still says who called.
     author_user_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_users.id', ondelete='SET NULL'), index=True)
     author_name = Column(String(255))
+
+
+class ClientCallHoldout(Base):
+    """One stretch of days a network's «каждый пятый без звонка» switch was on (`client_calls.switch_call_holdout`).
+
+    While a row is open (`ended_on` is NULL) the network leaves every `CALL_HOLDOUT_SHARE`-th pause that reaches
+    «остывает» without a call (`client_statuses.is_held`). Who is left is not stored anywhere: it follows from the
+    person, their latest visit and `started_on`. Closed rows stay, so the report on calls can still tell which
+    pauses were watched and from which day.
+    """
+
+    __tablename__ = 'client_call_holdouts'
+    __table_args__ = {'schema': SYSTEM_SCHEMA}
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    portal_account_id = Column(
+        Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    # Branch days: the switch was turned on, and off (everybody is back in the lists on that day). Who turned it is
+    # in the audit events.
+    started_on = Column(Date, nullable=False)
+    ended_on = Column(Date)
+    started_at = Column(DateTime, nullable=False)
+    ended_at = Column(DateTime)

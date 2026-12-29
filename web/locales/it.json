@@ -704,7 +704,8 @@
       "rhythm": "La pausa abituale tra le visite di questa persona: quella centrale tra le sue ultime pause (se ne prendono al massimo {rhythm_gaps}), almeno {min_rhythm_days} e al massimo {max_rhythm_days} giorni. Si calcola da {regular_min_visits} visite in su; con meno visite le pause sono troppo poche e guardiamo solo i giorni dall'ultima visita.",
       "late": "Quanti giorni sono passati oltre il ritmo personale: giorni senza visite meno il ritmo personale, entrambi i numeri sono nell'elenco. Se i giorni senza visite sono meno del ritmo, non c'è ritardo.",
       "origin": "I limiti vengono dalla storia della rete stessa: sono i giorni dopo i quali la probabilità che un cliente torni entro un anno scende sotto {on_track_chance_pct}%, {cooling_chance_pct}% e {at_risk_chance_pct}%. «Circa N su 10» è quanti di questi clienti sono davvero tornati entro un anno.",
-      "calls": "Dopo la chiamata segna com’è andata: il cliente esce dall’elenco. «Ha prenotato»: per {call_booked_hide_days} giorni; se non viene entro allora, torna in elenco. «Richiamare»: fino al giorno scelto. «Non risponde»: per {call_no_answer_retry_days} giorni; dopo {call_no_answer_limit} volte di fila, fino alla prossima visita. «Ha rifiutato»: fino alla prossima visita. Una nuova visita cancella tutte le note. La propria nota sbagliata si annulla lo stesso giorno; quella di un altro o di un giorno precedente si corregge mettendone un’altra."
+      "calls": "Dopo la chiamata segna com’è andata: il cliente esce dall’elenco. «Ha prenotato»: per {call_booked_hide_days} giorni; se non viene entro allora, torna in elenco. «Richiamare»: fino al giorno scelto. «Non risponde»: per {call_no_answer_retry_days} giorni; dopo {call_no_answer_limit} volte di fila, fino alla prossima visita. «Ha rifiutato»: fino alla prossima visita. Una nuova visita cancella tutte le note. La propria nota sbagliata si annulla lo stesso giorno; quella di un altro o di un giorno precedente si corregge mettendone un’altra.",
+      "holdout": "Il portale sceglie a caso un cliente ogni {call_holdout_share} tra «Si raffredda» e «A rischio» e per {call_holdout_days} giorni non lo mostra negli elenchi: nessuno lo chiama. Poi chi è tornato tra i chiamati si può confrontare con chi è tornato tra i non chiamati: così si vede che cosa danno le chiamate."
     },
     "listCount": "Clienti: {count}",
     "listCut": "Sono mostrati i primi {shown} di {total}. Scegli una sede per restringere l'elenco.",
@@ -712,8 +713,17 @@
     "listCutNoMatches": "Nessuno trovato tra i primi {shown} di {total}. Scegli una sede per restringere l'elenco.",
     "listEmpty": "In questo stato ora non c'è nessuno.",
     "listHidden": "nascosti dalle note: {count}",
+    "listHeld": "lasciati senza chiamata: {count}",
     "listAllMarked": "Tutti i clienti di questo stato sono già segnati. Attiva «Mostra i clienti segnati» per vederli.",
+    "listAllHeld": "Ora non c’è nessuno da chiamare: i clienti di questo stato sono lasciati senza chiamata.",
     "showMarked": "Mostra i clienti segnati",
+    "holdout": {
+      "off": "Uno ogni {call_holdout_share} senza chiamata: disattivato.",
+      "on": "Uno ogni {call_holdout_share} senza chiamata: attivo dal {date}.",
+      "enable": "Attiva",
+      "disable": "Disattiva",
+      "disableConfirm": "Tutti quelli che il portale non mostrava torneranno subito negli elenchi e il confronto dovrà ricominciare. Disattivare?"
+    },
     "colName": "Cliente",
     "colPhone": "Telefono",
     "colVisits": "Visite",

@@ -125,6 +125,7 @@ ACCESS_CONTRACT: list[tuple[str, tuple[str, ...]]] = [
         'GET /dashboard/clients/list',
         'POST /dashboard/clients/calls',
         'DELETE /dashboard/clients/calls/{mark_id}',
+        'PUT /dashboard/clients/holdout',
         'GET /dashboard/metric-visibility',
         'PUT /dashboard/metric-visibility',
         'GET /dashboard/branch-order',

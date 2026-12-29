@@ -14,15 +14,21 @@ that hands them out: the route that serves it is gated by its own capability and
 The list is also where people are called from. How a call went is a mark (`ClientCallMark`, written by
 `client_calls.py`); the rule by which a mark hides a person from the list and returns them is here, next to the
 status rule, and like it has no SQL twin.
+
+Whether calling changes anything is measured against people nobody called: while a network's switch is on
+(`ClientCallHoldout`), every `CALL_HOLDOUT_SHARE`-th pause that reaches «остывает» is kept out of every list for
+`CALL_HOLDOUT_DAYS` days. Who is kept is not stored: it is a pure function of the person, the day of their latest
+visit and the day the switch was turned on, so a past pause can be worked out again for the report.
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from statistics import median
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,7 +42,7 @@ from dashboard_filters import (
     factual_now,
     reporting_window_clause,
 )
-from models import Appointment, Client, ClientCallMark, Company, PortalBranch, Staff
+from models import Appointment, Client, ClientCallHoldout, ClientCallMark, Company, PortalBranch, Staff
 from plan_fact_payload import round_half_up_int
 
 # A person's own rhythm: the median of their latest gaps between visit days, kept inside bounds. A weekly shave and a
@@ -131,6 +137,13 @@ CALL_NO_ANSWER_LIMIT = 3
 # «Перезвонить»: the day is chosen from tomorrow to this many days ahead.
 CALL_CALLBACK_MAX_DAYS = 90
 
+# Who is left without a call, so that what the calls give can be measured (the owner's order of 29.12.2026): one pause
+# in this many that reach «остывает», picked by chance, …
+CALL_HOLDOUT_SHARE = 5
+# … is in no list for this many days, counted from the day it became «остывает» or, for a pause that already was
+# «остывает» or «под риском» then, from the day the network's switch was turned on.
+CALL_HOLDOUT_DAYS = 60
+
 # Every number the page's explanation prints, under the name its sentences use: the page has no copy of its own.
 # The first day of a range and «N of 10» are worked out here, next to the numbers they come from.
 RULES: dict[str, int] = {
@@ -156,6 +169,8 @@ RULES: dict[str, int] = {
     'call_booked_hide_days': CALL_BOOKED_HIDE_DAYS,
     'call_no_answer_retry_days': CALL_NO_ANSWER_RETRY_DAYS,
     'call_no_answer_limit': CALL_NO_ANSWER_LIMIT,
+    'call_holdout_share': CALL_HOLDOUT_SHARE,
+    'call_holdout_days': CALL_HOLDOUT_DAYS,
     **{f'{level}_chance_pct': pct for level, pct in CHANCE_LEVELS_PCT.items()},
     **{f'{group}_of_ten': int(round_half_up_int(pct / 10)) for group, pct in RETURNED_WITHIN_YEAR_PCT.items()},
 }
@@ -177,6 +192,21 @@ class ClientPerson:
     staff_id: int | None
     client_id: int
     booked_date: date | None
+
+
+def status_border_days(rhythm_days: int | None) -> tuple[int, int, int]:
+    """The last day since the latest visit on which the on-track status, «остывает» and «под риском» still hold.
+
+    For somebody with two visits or more. Without a rhythm (fewer than `REGULAR_MIN_VISITS` visits) the days since
+    the visit are read as they are; with one the borders are days late, so they stand that rhythm further on.
+    """
+    if rhythm_days is None:
+        return FEW_ON_TRACK_DAYS, FEW_COOLING_DAYS, FEW_AT_RISK_DAYS
+    return (
+        rhythm_days + REGULAR_ON_TRACK_LATE_DAYS,
+        rhythm_days + REGULAR_COOLING_LATE_DAYS,
+        rhythm_days + REGULAR_AT_RISK_LATE_DAYS,
+    )
 
 
 def classify(visit_days: int, recent_days: Sequence[date], today: date) -> tuple[str, int | None, int]:
@@ -202,24 +232,83 @@ def classify(visit_days: int, recent_days: Sequence[date], today: date) -> tuple
     if visit_days <= 1 or not gaps:
         return (STATUS_NEW if days_since <= NEW_CLIENT_DAYS else STATUS_ONE_TIME), rhythm, days_since
 
-    if rhythm is None:
-        measured, on_track_status = days_since, STATUS_STARTING
-        on_track, cooling, at_risk = FEW_ON_TRACK_DAYS, FEW_COOLING_DAYS, FEW_AT_RISK_DAYS
-    else:
-        # Days late. Coming early makes them negative, which is on track.
-        measured, on_track_status = days_since - rhythm, STATUS_REGULAR
-        on_track, cooling, at_risk = REGULAR_ON_TRACK_LATE_DAYS, REGULAR_COOLING_LATE_DAYS, REGULAR_AT_RISK_LATE_DAYS
-    if measured > at_risk:
+    # With a rhythm the borders are days late against it; coming early is on track like any day before the first one.
+    on_track, cooling, at_risk = status_border_days(rhythm)
+    if days_since > at_risk:
         status = STATUS_LOST
-    elif measured > cooling:
+    elif days_since > cooling:
         status = STATUS_AT_RISK
-    elif measured > on_track:
+    elif days_since > on_track:
         status = STATUS_COOLING
     elif gaps[0] >= RETURN_GAP_DAYS:
         status = STATUS_RETURNED
     else:
-        status = on_track_status
+        status = STATUS_STARTING if rhythm is None else STATUS_REGULAR
     return status, rhythm, days_since
+
+
+def cooling_entry_day(visit_days: int, rhythm_days: int | None, last_visit: date) -> date | None:
+    """The first day a pause reads «остывает»; `None` for a single visit, which never does.
+
+    Args:
+        visit_days: the days with a completed visit the person had when the pause began.
+        rhythm_days: their own rhythm then, as `classify` gives it (`None` below `REGULAR_MIN_VISITS` visits).
+        last_visit: the day the pause began, that is the latest visit.
+    """
+    if visit_days < 2:
+        return None
+    return last_visit + timedelta(days=status_border_days(rhythm_days)[0] + 1)
+
+
+def holdout_drawn(key: PersonKey, last_visit: date, switched_on: date) -> bool:
+    """Whether a switch turned on on `switched_on` leaves the pause that began with `last_visit` without a call.
+
+    The same answer whenever it is asked: a digest of the person and the two days, not Python's per-process
+    `hash()`. A new visit is a new pause and a new draw. So is a switch turned on again on another day: kept, the
+    draw of the earlier stretch would compare the people it hid from the calls with people who were called
+    meanwhile. Stretches begun on one branch day share the draw: the day is the only salt, so the report needs
+    nothing but the visits and that day.
+
+    Args:
+        switched_on: the branch day the network's switch was turned on (`ClientCallHoldout.started_on`).
+    """
+    network, solo_branch, person = key
+    salted = f'{network}|{solo_branch}|{person}|{last_visit.isoformat()}|{switched_on.isoformat()}'
+    return int.from_bytes(hashlib.sha256(salted.encode()).digest()[:8], 'big') % CALL_HOLDOUT_SHARE == 0
+
+
+def holdout_start(visit_days: int, rhythm_days: int | None, last_visit: date, switched_on: date) -> date | None:
+    """The first of the `CALL_HOLDOUT_DAYS` days a drawn pause is left without a call.
+
+    The day the pause became «остывает», or the day the switch was turned on for a pause that was «остывает» or
+    «под риском» by then. `None` — the pause takes no part: a single visit, or already «потерян» on that day.
+    The same day starts the watch of a pause that was not drawn, which is what makes the two groups comparable.
+
+    Args:
+        visit_days, rhythm_days, last_visit: the pause, as for `cooling_entry_day`.
+        switched_on: the branch day the network's switch was turned on (`ClientCallHoldout.started_on`).
+    """
+    entered = cooling_entry_day(visit_days, rhythm_days, last_visit)
+    if entered is None:
+        return None
+    start = max(entered, switched_on)
+    last_at_risk_day = last_visit + timedelta(days=status_border_days(rhythm_days)[2])
+    return start if start <= last_at_risk_day else None
+
+
+def is_held(person: ClientPerson, switched_on: date | None, today: date, *, marked: bool) -> bool:
+    """Whether the person is left without a call today: in no list, and not to be marked.
+
+    Args:
+        switched_on: the day the switch of the person's network was turned on; `None` — it is off, or there is no
+            network (a branch outside any network has no switch).
+        marked: the person's current pause already has a call mark. Somebody who was called is not «untouched»,
+            and a held person cannot be marked, so such a mark was made before the days began.
+    """
+    if switched_on is None or marked or not holdout_drawn(person.key, person.last_visit, switched_on):
+        return False
+    start = holdout_start(person.visit_days, person.rhythm_days, person.last_visit, switched_on)
+    return start is not None and start <= today < start + timedelta(days=CALL_HOLDOUT_DAYS)
 
 
 def no_answer_streak(outcomes: Sequence[str]) -> int:
@@ -519,6 +608,22 @@ async def load_call_marks(db: AsyncSession, people: Sequence[ClientPerson]) -> d
     }
 
 
+async def load_holdout_days(db: AsyncSession, networks: Iterable[int | None]) -> dict[int, date]:
+    """The day the «каждый пятый без звонка» switch was turned on, for the networks where it is on now."""
+    network_ids = sorted({network for network in networks if network is not None})
+    if not network_ids:
+        return {}
+    rows = (
+        await db.execute(
+            # Two presses at once may have left two open rows: the earliest speaks, switching off closes both.
+            select(ClientCallHoldout.portal_account_id, func.min(ClientCallHoldout.started_on))
+            .where(ClientCallHoldout.portal_account_id.in_(network_ids), ClientCallHoldout.ended_on.is_(None))
+            .group_by(ClientCallHoldout.portal_account_id)
+        )
+    ).all()
+    return {int(network): started_on for network, started_on in rows}
+
+
 async def fetch_client_status_counters(
     db: AsyncSession,
     visible_company_ids: list[int] | None,
@@ -564,6 +669,8 @@ async def fetch_client_status_list(
     Every row says how the calls of the person's current pause went (`call`, see `call_state`); people a mark hides
     today stay in the answer, flagged, so that a wrong mark can be found and corrected. `viewer_user_id` is who the
     list is for: it decides which marks they may cancel.
+
+    People left without a call (`is_held`) are not in the answer at all, for anybody: only their number is (`held`).
     """
     if status not in LISTED_STATUSES:
         raise ValueError('unknown client status')
@@ -577,9 +684,15 @@ async def fetch_client_status_list(
         ),
         key=_list_order,
     )
-    shown = people[:MAX_LIST_ROWS]
     marks = await load_call_marks(db, people)
     calls = {key: call_state(person_marks, today, viewer_user_id) for key, person_marks in marks.items()}
+    switched_on = await load_holdout_days(db, (person.key[0] for person in people))
+    listed = [
+        person
+        for person in people
+        if not is_held(person, switched_on.get(person.key[0]), today, marked=person.key in marks)
+    ]
+    shown = listed[:MAX_LIST_ROWS]
 
     cards: dict[int, Any] = {}
     staff_names: dict[int, str] = {}
@@ -615,9 +728,12 @@ async def fetch_client_status_list(
     return {
         'today': today.isoformat(),
         'status': status,
-        'total': len(people),
+        # Everybody who can be listed: with `held` it adds up to the status counter of the same branches.
+        'total': len(listed),
         # How many of them a call mark keeps out of the list today; the counters do not know about marks.
         'hidden': sum(1 for call in calls.values() if call['hidden']),
+        # How many people of the status are left without a call today. A number only: nobody is told who.
+        'held': len(people) - len(listed),
         # The days «перезвонить» may be set to.
         'callback_days': {
             'min': (today + timedelta(days=1)).isoformat(),
@@ -644,6 +760,8 @@ async def fetch_client_status_list(
 
 
 __all__ = [
+    'CALL_HOLDOUT_DAYS',
+    'CALL_HOLDOUT_SHARE',
     'CALL_OUTCOMES',
     'LISTED_STATUSES',
     'MAX_LIST_ROWS',
@@ -653,12 +771,18 @@ __all__ = [
     'call_return_day',
     'call_state',
     'classify',
+    'cooling_entry_day',
     'fetch_client_status_counters',
     'fetch_client_status_list',
+    'holdout_drawn',
+    'holdout_start',
+    'is_held',
     'load_call_marks',
     'load_client_people',
+    'load_holdout_days',
     'may_cancel_call',
     'network_company_ids',
     'no_answer_streak',
     'pause_marks',
+    'status_border_days',
 ]

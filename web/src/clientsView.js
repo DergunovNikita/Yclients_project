@@ -3,7 +3,9 @@
 // who opened it, and it has neither a snapshot nor an export — it is for calling people, not for passing around.
 // Under every person of the list is the call log: how a call went is marked with a button, the mark takes the person
 // out of the list for a while (the server decides for how long and says so in `row.call`), and a wrong mark is taken
-// back. main.js owns the page; everything of it arrives through `host`.
+// back. Some people of a status may be left without a call on purpose («каждый пятый без звонка»): the server does
+// not send them at all, only their number, and whoever may turn that switch gets its state with the counters.
+// main.js owns the page; everything of it arrives through `host`.
 import { enhanceSelect } from './customSelect.js';
 import { createLatestRequestScope } from './dashboardRequestState.js';
 import { escapeHtml } from './html.js';
@@ -21,6 +23,7 @@ import './clientsView.css';
 export const CLIENTS_VIEW = 'clients';
 const SORT_STORAGE_KEY = 'portal-table-sort/v1/dashboard/clients';
 const CALLS_PATH = '/dashboard/clients/calls';
+const HOLDOUT_PATH = '/dashboard/clients/holdout';
 // The order of the buttons: the good news first.
 const CALL_OUTCOMES = ['booked', 'callback', 'no_answer', 'refused'];
 // The server's refusal to cancel somebody else's or yesterday's mark (`CALL_CANCEL_DENIED_DETAIL` in
@@ -142,7 +145,8 @@ function callNote(call, today) {
 /**
  * @param {object} deps
  * @param {HTMLElement} deps.root the view's `<section>`
- * @param {object} deps.host `fetchJson`, `postJson` and `deleteJson` (the call marks), `fillBranchSelect`,
+ * @param {object} deps.host `fetchJson`, `postJson` and `deleteJson` (the call marks), `putJson` (the switch
+ *   «каждый пятый без звонка»), `fillBranchSelect`,
  *   `setFilterLoading`, `showError`, `clearErrorOf(retry)` (clears the page message only when it offers that retry),
  *   `isSupersededRequest`, getters `viewLoadHost()`, `branchOptions()`, `today()` (the branch day, `YYYY-MM-DD`) and
  *   `readOnly()` (the demo network: nothing that writes is drawn)
@@ -162,6 +166,11 @@ export function createClientsView({ root, host }) {
     showMarked: find('#clients-show-marked'),
     showMarkedBox: find('#clients-show-marked-box'),
     callHint: find('#clients-call-hint'),
+    heldHint: find('#clients-held-hint'),
+    holdout: find('#clients-holdout'),
+    holdoutState: find('#clients-holdout-state'),
+    holdoutSwitch: find('#clients-holdout-switch'),
+    holdoutAbout: find('#clients-holdout-about'),
     table: find('#clients-list-table'),
     body: find('#clients-list-table tbody'),
     tableBox: find('#clients-list-box'),
@@ -184,9 +193,14 @@ export function createClientsView({ root, host }) {
   // `busy` — people with a mark on its way to the server. `busy` outlives a list payload (a reload must not offer
   // the buttons of a mark still being written) and is replaced only with the session, so its identity also tells an
   // answer that belongs to the previous one.
+  // `holdout` — the switch «каждый пятый без звонка» as the counters sent it (`{ enabled, started_on }`), or null for
+  // everybody who may not turn it; `switching` — the state a press asked for while its answer is on the way;
+  // `failedSwitch` — the state a failed press asked for, which «repeat» asks for again;
+  // `numbers` — the rule's numbers of the latest counters, for the sentences drawn after them.
   const state = {
     status: null, list: null, query: '',
     showMarked: false, kept: new Set(), open: null, busy: new Set(), failedCall: null,
+    holdout: null, switching: null, failedSwitch: null, numbers: {},
   };
 
   const scope = () => ({ company_ids: idListParam(selectedValues(els.branch)) });
@@ -194,6 +208,8 @@ export function createClientsView({ root, host }) {
   const retryList = () => loadList();
   // The same for a mark that failed (`failedCall` — whose and how to send it again): «repeat» sends that mark again.
   const retryCall = () => state.failedCall?.send();
+  // And for the switch: «repeat» asks for the state the failed press asked for, not for the opposite of what is drawn.
+  const retrySwitch = () => (state.failedSwitch === null ? null : switchHoldout(state.failedSwitch));
 
   function paintPressed() {
     els.statuses.querySelectorAll('button[data-status]').forEach((button) => {
@@ -201,8 +217,53 @@ export function createClientsView({ root, host }) {
     });
   }
 
+  // The switch is drawn for whoever the counters sent its state to, unless nothing that writes is drawn at all.
+  const switchDrawn = () => Boolean(state.holdout) && !host.readOnly();
+
+  /** The owner's line: whether every n-th client is left without a call, since when, and the button that turns it. */
+  function renderHoldout() {
+    const { holdout } = state;
+    els.holdout.hidden = !switchDrawn();
+    if (els.holdout.hidden) return;
+    els.holdoutState.textContent = holdout.enabled
+      ? t('clients.holdout.on', { ...state.numbers, date: formatDate(holdout.started_on) })
+      : t('clients.holdout.off', state.numbers);
+    els.holdoutSwitch.textContent = t(holdout.enabled ? 'clients.holdout.disable' : 'clients.holdout.enable');
+    els.holdoutSwitch.disabled = state.switching !== null;
+    els.holdoutAbout.textContent = t('clients.rule.holdout', state.numbers);
+  }
+
+  /**
+   * Turn the switch to `enabled`. The lists change with it at once (people leave or come back), so an open list
+   * is read again. Asking twice for the same state is harmless: the server answers with the state it is in.
+   */
+  async function switchHoldout(enabled) {
+    if (state.switching !== null) return;
+    const session = state.busy;
+    state.switching = enabled;
+    renderHoldout();
+    try {
+      const payload = await host.putJson(HOLDOUT_PATH, { enabled });
+      if (state.busy !== session) return;
+      state.holdout = payload.data.holdout;
+      state.failedSwitch = null;
+      host.clearErrorOf(retrySwitch);
+      if (state.status) void loadList();
+    } catch (error) {
+      if (host.isSupersededRequest(error) || state.busy !== session) return;
+      state.failedSwitch = enabled;
+      host.showError(error.message, { retry: retrySwitch });
+    } finally {
+      if (state.busy === session) {
+        state.switching = null;
+        renderHoldout();
+      }
+    }
+  }
+
   function renderRules(rules) {
     const numbers = ruleNumbers(rules);
+    state.numbers = numbers;
     const item = (termHtml, code) => `<dt>${termHtml}</dt><dd>${escapeHtml(t(`clients.rule.${code}`, numbers))}</dd>`;
     els.rules.innerHTML = [
       ...Object.keys(STATUS_EMOJI).map((code) => item(
@@ -224,6 +285,9 @@ export function createClientsView({ root, host }) {
       date: formatDate(data.today),
     });
     renderRules(data.rules);
+    // Sent only to whoever may turn the switch; a press whose answer is on its way knows better than these counters.
+    if (state.switching === null) state.holdout = data.holdout || null;
+    renderHoldout();
     // The branches may have changed under an open list: it follows the counters.
     if (state.status) void loadList();
   }
@@ -281,7 +345,9 @@ export function createClientsView({ root, host }) {
     let noMatches = cut ? t('clients.listCutNoMatches', counts) : t('reports.searchNoMatches');
     // Everybody the server sent is hidden by a mark: «nobody found» would send the reader away from the switch.
     if (shown.length === 0) noMatches = t('clients.listAllMarked');
-    els.empty.textContent = rows.length ? noMatches : t('clients.listEmpty');
+    // Nobody was sent, yet the counter is not zero: the people of the status are left without a call.
+    const nobody = state.list.held ? t('clients.listAllHeld') : t('clients.listEmpty');
+    els.empty.textContent = rows.length ? noMatches : nobody;
     let text;
     if (searchText(state.query)) {
       text = cut
@@ -295,7 +361,12 @@ export function createClientsView({ root, host }) {
     const hidden = state.list.hidden
       ? t('clients.listHidden', { count: formatNumber(state.list.hidden) })
       : '';
-    els.listMeta.textContent = [text, hidden].filter(Boolean).join(' · ');
+    const held = state.list.held ? t('clients.listHeld', { count: formatNumber(state.list.held) }) : '';
+    els.listMeta.textContent = [text, hidden, held].filter(Boolean).join(' · ');
+    // Why the list is shorter than the counter: nobody is named, only the rule. Whoever has the switch on the page
+    // reads the same two sentences under it.
+    els.heldHint.hidden = !state.list.held || switchDrawn();
+    els.heldHint.textContent = els.heldHint.hidden ? '' : t('clients.rule.holdout', state.numbers);
   }
 
   function drawRows() {
@@ -370,6 +441,7 @@ export function createClientsView({ root, host }) {
       state.list = null;
       els.body.innerHTML = '';
       els.listMeta.textContent = '';
+      els.heldHint.hidden = true;
       els.empty.hidden = true;
       els.tableBox.hidden = false;
     }
@@ -493,6 +565,11 @@ export function createClientsView({ root, host }) {
     closeList();
     // A mark of the session that is ending may still be on its way: its answer is not this page's any more.
     state.busy = new Set();
+    state.holdout = null;
+    state.switching = null;
+    state.failedSwitch = null;
+    host.clearErrorOf(retrySwitch);
+    renderHoldout();
     els.statuses.innerHTML = '';
     els.rules.innerHTML = '';
     els.meta.textContent = '';
@@ -568,6 +645,13 @@ export function createClientsView({ root, host }) {
     els.showMarked.addEventListener('change', () => {
       state.showMarked = els.showMarked.checked;
       drawRows();
+    });
+    els.holdoutSwitch.addEventListener('click', () => {
+      if (!state.holdout) return;
+      const enabled = !state.holdout.enabled;
+      // Turning it off cannot be taken back: the people come back into the lists and may be called the same day.
+      if (!enabled && !confirm(t('clients.holdout.disableConfirm'))) return;
+      void switchHoldout(enabled);
     });
     els.body.addEventListener('click', onCallClick);
     els.body.addEventListener('submit', onCallDay);

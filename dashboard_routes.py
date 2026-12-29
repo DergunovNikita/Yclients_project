@@ -49,6 +49,7 @@ from dashboard_filters import (
 from dashboard_payloads import (
     MAX_FILTER_IDS,
     BranchOrderPayload,
+    ClientCallHoldoutPayload,
     ClientCallPayload,
     KpiGroupCreatePayload,
     KpiGroupsPayload,
@@ -91,7 +92,15 @@ from manual_fact_editor import (
     save_manual_facts,
 )
 from branches import fetch_branches, fetch_tenant_branch_order, save_branch_order
-from client_calls import CallCancelDenied, CallMarkNotFound, ClientNotListed, cancel_call_mark, record_call_mark
+from client_calls import (
+    CallCancelDenied,
+    CallMarkNotFound,
+    ClientNotListed,
+    cancel_call_mark,
+    fetch_call_holdout,
+    record_call_mark,
+    switch_call_holdout,
+)
 from client_statuses import LISTED_STATUSES, fetch_client_status_counters, fetch_client_status_list
 from dashboard_reports import (
     REPORT_GRANULARITIES,
@@ -646,9 +655,17 @@ async def dashboard_client_statuses(
     db: AsyncSession = Depends(get_async_db),
     ctx: AccessContext = Depends(get_dashboard_access),
 ):
-    """How many clients hold each status today. Numbers only: no names, no phones."""
+    """How many clients hold each status today. Numbers only: no names, no phones.
+
+    Whoever may turn the «каждый пятый без звонка» switch of the network also gets its state (`holdout`); the page
+    draws the switch by that key, so everybody else has neither the key nor the switch.
+    """
     branches = await _client_branches(db, ctx, company_id, company_ids)
-    return {'success': True, 'data': await fetch_client_status_counters(db, branches)}
+    data = await fetch_client_status_counters(db, branches)
+    # The API key names no network on this route; the demo login cannot switch.
+    if ctx.role in CREDENTIAL_ADMIN_ROLES and ctx.portal_account_id is not None and not ctx.is_demo:
+        data['holdout'] = await fetch_call_holdout(db, ctx.portal_account_id)
+    return {'success': True, 'data': data}
 
 
 @router.get('/clients/list')
@@ -716,6 +733,20 @@ async def dashboard_client_call_cancel(
     except CallCancelDenied as exc:
         raise HTTPException(status_code=403, detail=CALL_CANCEL_DENIED_DETAIL) from exc
     return {'success': True, 'data': {'call': call}}
+
+
+@router.put('/clients/holdout', dependencies=[Depends(forbid_demo)])
+async def dashboard_client_call_holdout_switch(
+    payload: ClientCallHoldoutPayload,
+    x_portal_account_id: Int32Id | None = Header(default=None),
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    """Turn the «каждый пятый без звонка» switch of a network: its owner, or a platform admin naming the network."""
+    _require_visibility_admin(ctx, 'switch the call holdout')
+    portal_account_id = await _require_visibility_portal_account_id(db, ctx, x_portal_account_id)
+    holdout = await switch_call_holdout(db, portal_account_id, enabled=payload.enabled, actor_user_id=ctx.user_id)
+    return {'success': True, 'data': {'holdout': holdout}}
 
 
 @router.get('/reports')

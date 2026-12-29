@@ -7,6 +7,9 @@ status, branch, author and day it was made with. The rule of hiding and returnin
 
 A mark is never edited. A wrong one is cancelled (deleted) by its author on the same branch day; later it is
 corrected by a new mark, and the latest mark of a pause decides.
+
+The switch that leaves a share of the clients without a call is turned here too (`switch_call_holdout`): one row of
+`ClientCallHoldout` per stretch of days it was on. Who is left follows from the rule in `client_statuses`.
 """
 
 from __future__ import annotations
@@ -14,25 +17,30 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from client_statuses import (
     LISTED_STATUSES,
     call_return_day,
     call_state,
+    is_held,
     load_call_marks,
     load_client_people,
+    load_holdout_days,
     may_cancel_call,
     pause_marks,
 )
 from dashboard_filters import factual_branch_date, factual_now
-from models import ClientCallMark, PortalUser
+from models import ClientCallHoldout, ClientCallMark, PortalUser
 from portal_audit import log_portal_audit
 
 
 class ClientNotListed(LookupError):
-    """The card is not the latest one of a person in the lists of the caller's branches."""
+    """The card is not the latest one of a person in the lists of the caller's branches.
+
+    Somebody left without a call (`client_statuses.is_held`) is in no list either, and is refused the same way.
+    """
 
 
 class CallMarkNotFound(LookupError):
@@ -60,7 +68,8 @@ async def record_call_mark(
         client_id: the card the list row carries, the one of the person's latest visit.
 
     Raises:
-        ClientNotListed: nobody in the lists of those branches has that card today.
+        ClientNotListed: nobody in the lists of those branches has that card today, or the person is left
+            without a call and is in no list.
         ValueError: the outcome and the callback day do not make a mark (`call_return_day`).
     """
     factual_at = factual_at if factual_at is not None else factual_now()
@@ -75,7 +84,11 @@ async def record_call_mark(
     )
     if person is None:
         raise ClientNotListed
+    network, solo_branch, person_key = person.key
     earlier = (await load_call_marks(db, [person])).get(person.key, [])
+    # Left without a call: in no list, so not to be marked either. Somebody already marked in this pause is not held.
+    if not earlier and is_held(person, (await load_holdout_days(db, [network])).get(network), today, marked=False):
+        raise ClientNotListed
     return_on = call_return_day(
         outcome, today, callback_day=callback_day, earlier=[mark.outcome for mark in earlier]
     )
@@ -84,7 +97,6 @@ async def record_call_mark(
         # No e-mail fallback, as in `manual_fact_editor`: the list is open to rank-and-file staff.
         full_name = await db.scalar(select(PortalUser.full_name).where(PortalUser.id == actor_user_id))
         author_name = (full_name or '').strip() or None
-    network, solo_branch, person_key = person.key
     mark = ClientCallMark(
         portal_account_id=network,
         solo_branch_id=solo_branch,
@@ -168,10 +180,61 @@ async def cancel_call_mark(
     return state
 
 
+async def fetch_call_holdout(db: AsyncSession, portal_account_id: int) -> dict[str, Any]:
+    """Whether the network leaves a share of its clients without a call, and since which branch day."""
+    started_on = (await load_holdout_days(db, [portal_account_id])).get(portal_account_id)
+    return {'enabled': started_on is not None, 'started_on': started_on.isoformat() if started_on else None}
+
+
+async def switch_call_holdout(
+    db: AsyncSession,
+    portal_account_id: int,
+    *,
+    enabled: bool,
+    actor_user_id: int | None,
+    factual_at: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Turn the network's switch on or off and return its state (`fetch_call_holdout`).
+
+    Turning on opens a row with today's branch day: the days of everybody who is «остывает» or «под риском»
+    already count from it, and the draw is made for that day (`client_statuses.holdout_drawn`), so a switch turned on
+    again on another day leaves other people without a call. Turning off closes the row, and everybody is back in
+    the lists at once. Asking for the state the switch is already in changes nothing and leaves no event.
+    """
+    factual_at = factual_at if factual_at is not None else factual_now()
+    today = factual_branch_date(factual_at)
+    state = await fetch_call_holdout(db, portal_account_id)
+    if state['enabled'] == enabled:
+        return state
+    if enabled:
+        db.add(ClientCallHoldout(portal_account_id=portal_account_id, started_on=today, started_at=factual_at))
+        metadata = {'started_on': today.isoformat()}
+    else:
+        await db.execute(
+            update(ClientCallHoldout)
+            .where(ClientCallHoldout.portal_account_id == portal_account_id, ClientCallHoldout.ended_on.is_(None))
+            .values(ended_on=today, ended_at=factual_at)
+        )
+        metadata = {'started_on': state['started_on'], 'ended_on': today.isoformat()}
+    await log_portal_audit(
+        db,
+        actor_user_id=actor_user_id,
+        portal_account_id=portal_account_id,
+        action='client_call_holdout.started' if enabled else 'client_call_holdout.stopped',
+        target_type='portal_account',
+        target_id=portal_account_id,
+        metadata=metadata,
+    )
+    await db.commit()
+    return await fetch_call_holdout(db, portal_account_id)
+
+
 __all__ = [
     'CallCancelDenied',
     'CallMarkNotFound',
     'ClientNotListed',
     'cancel_call_mark',
+    'fetch_call_holdout',
     'record_call_mark',
+    'switch_call_holdout',
 ]

@@ -542,6 +542,13 @@
           <summary data-i18n="clients.rulesTitle">Как считаются статусы</summary>
           <dl id="clients-rules"></dl>
         </details>
+        <div class="clients-holdout" id="clients-holdout" hidden>
+          <p class="clients-holdout__state">
+            <span id="clients-holdout-state"></span>
+            <button type="button" class="secondary" id="clients-holdout-switch"></button>
+          </p>
+          <p class="meta clients-hint" id="clients-holdout-about"></p>
+        </div>
       </div>
 
       <div class="panel wide clients-list-panel" id="clients-list-panel" data-jump-target="clients-list" data-i18n-attr="data-jump-label:clients.jumpList" data-jump-label="Список" hidden>
@@ -557,6 +564,7 @@
           </label>
         </div>
         <p class="meta clients-hint" id="clients-call-hint" hidden></p>
+        <p class="meta clients-hint" id="clients-held-hint" hidden></p>
         <div class="view-loader" hidden></div>
         <div class="table-box-scroll" id="clients-list-box">
           <table id="clients-list-table">

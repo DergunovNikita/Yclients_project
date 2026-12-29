@@ -195,3 +195,9 @@ class ClientCallPayload(BaseModel):
     outcome: Literal[CALL_OUTCOMES]
     # The day the client asked to be called on: with «перезвонить» and only with it.
     callback_day: IsoDay = None
+
+
+class ClientCallHoldoutPayload(BaseModel):
+    """The network's «каждый пятый без звонка» switch. Strict: lax parsing would read `"false"` or `0` as a choice."""
+
+    enabled: StrictBool
