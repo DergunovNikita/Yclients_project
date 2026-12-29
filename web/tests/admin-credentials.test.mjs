@@ -32,6 +32,7 @@ let confirmAsked = 0;
 let accountsAnswer = null; // set by a test instead of the list of networks
 let createAnswer = null; // set by a test instead of a created network
 let checkAnswer = null; // set by a test instead of a key that connects
+let newKeyAnswer = null; // set by a test instead of an accepted new key
 
 const routes = {
   'GET /auth/me': () => ({ data: ME }),
@@ -49,7 +50,7 @@ const routes = {
     if (hold && tenant === hold.tenant) await new Promise((resolve) => { hold.release = resolve; });
     return { data: keysOf[tenant] };
   },
-  [`POST ${KEYS_PATH}`]: () => ({ data: {} }),
+  [`POST ${KEYS_PATH}`]: () => newKeyAnswer || { data: {} },
   'POST /auth/admin/users': (query, request) => createAnswer
     || { data: { id: 60, email: request.body.email, role: 'owner', portal_account_id: 3 } },
   'POST /auth/admin/distribute-credentials': () => ({ data: { sent_count: 1, errors: [] } }),
@@ -87,7 +88,14 @@ const type = (values) => Object.entries(values).forEach(([name, value]) => { fie
 const EMPTY = { title: '', appToken: '', token: '', login: '', password: '' };
 const dropTokenBox = () => byId('yclients-credential-drop-app-token');
 const dropTokenOffered = () => !byId('yclients-credential-drop-app-token-label').hidden;
-const editing = () => !byId('cancel-yclients-credential-edit').hidden;
+const form = () => byId('yclients-credentials-form');
+const editing = () => !form().hidden && form().dataset.mode === 'edit';
+const addingKey = () => !form().hidden && form().dataset.mode === 'new';
+// The way a person gets an empty form of a new key: «add» is offered only while no form is open.
+const openNewKey = () => {
+  if (!form().hidden) click(byId('cancel-yclients-credential-edit'));
+  click(byId('open-yclients-credential-form'));
+};
 // The browser asks before closing the tab exactly when the event is cancelled.
 const tabCloseIsPrevented = () => {
   const event = new page.window.Event('beforeunload', { cancelable: true });
@@ -129,8 +137,13 @@ after(async () => {
 });
 
 test('the form of a new key offers the branches of the tenant, or the key could not be tied to one', () => {
+  assert.equal(form().hidden, true, 'no form until a key is added or opened');
+  openNewKey();
+  assert.equal(addingKey(), true);
   const offered = [...byId('yclients-credential-branches').options].map((option) => option.value);
   assert.deepEqual(offered, ['7', '8']);
+  click(byId('cancel-yclients-credential-edit'));
+  assert.equal(form().hidden, true);
 });
 
 test('an untouched form is not unsaved work: the tab closes and another key opens without a question', () => {
@@ -157,8 +170,20 @@ test('editing a key without retyping its secrets sends none of them: an empty on
   assert.equal(editing(), false);
 });
 
+test('a saved key closes the form: left open and empty, it took the next save as a second key over the same branches', async () => {
+  const sentBefore = count(`PATCH ${KEYS_PATH}/5`);
+  click(rowButton('edit', 5));
+  type({ appToken: 'new-jwt' });
+  submit();
+  await until(() => count(`PATCH ${KEYS_PATH}/5`) === sentBefore + 1 && !byId('save-yclients-credential').disabled, 'the save');
+
+  assert.equal(form().hidden, true);
+  assert.equal(byId('open-yclients-credential-form').hidden, false, 'a new key is one deliberate click away');
+});
+
 for (const missing of ['token', 'login', 'password']) {
   test(`a new key without its ${missing} is not sent and the form says why`, async () => {
+    openNewKey();
     type({ title: 'Main', token: 'partner', login: 'user', password: 'secret', [missing]: missing === 'password' ? '' : '   ' });
     submit();
     // Busy from the submit until the form has answered: an error left by an earlier test would not do.
@@ -170,6 +195,7 @@ for (const missing of ['token', 'login', 'password']) {
 
 test('the password goes out as typed, the token and the login without the spaces around them', async () => {
   const reads = count(`GET ${KEYS_PATH}`);
+  openNewKey();
   type({ title: ' Main ', token: ' partner ', login: ' user ', password: ' pass word ' });
   click(byId('test-yclients-credential-draft'));
   await until(() => count(`POST ${KEYS_PATH}/test`) === 1, 'the check of the typed keys');
@@ -189,6 +215,7 @@ test('the password goes out as typed, the token and the login without the spaces
 
 test('an application token alone makes a new key: no partner token, login or password is asked for or sent', async () => {
   const sentBefore = count(`POST ${KEYS_PATH}`);
+  openNewKey();
   type({ title: 'On a token', appToken: ' app-jwt ' });
   submit();
   await until(() => count(`POST ${KEYS_PATH}`) === sentBefore + 1, 'the key to be sent');
@@ -198,6 +225,22 @@ test('an application token alone makes a new key: no partner token, login or pas
   });
   await until(() => !byId('save-yclients-credential').disabled, 'the form to settle');
   assert.deepEqual(typed(), EMPTY);
+  assert.equal(form().hidden, true);
+});
+
+test('a new key the server refuses stays in the form with what was typed, and the form says why', async () => {
+  const sentBefore = count(`POST ${KEYS_PATH}`);
+  newKeyAnswer = { status: 409, body: { detail: 'Branches already belong to another credential' } };
+  openNewKey();
+  type({ title: 'Again', appToken: 'app-jwt' });
+  submit();
+  await until(() => count(`POST ${KEYS_PATH}`) === sentBefore + 1 && !byId('save-yclients-credential').disabled, 'the refusal');
+
+  assert.equal(formError().hidden, false);
+  assert.equal(addingKey(), true);
+  assert.equal(field('title').value, 'Again');
+  newKeyAnswer = null;
+  click(byId('cancel-yclients-credential-edit'));
 });
 
 test('the way back to the login is offered only to a key that has both a token and a login', () => {
@@ -270,6 +313,7 @@ test('a refused deletion keeps the key on screen and says so', async () => {
 
 test('opening a key over a started form asks first; staying keeps what was typed, leaving carries no typed secret over', async () => {
   const started = { title: 'Half typed', appToken: 'half-jwt', token: 'half-partner', login: 'half', password: 'half-secret' };
+  openNewKey();
   type(started);
   assert.equal(tabCloseIsPrevented(), true);
 
@@ -291,6 +335,7 @@ test('opening a key over a started form asks first; staying keeps what was typed
 });
 
 test('after a tenant switch the form is empty and a late answer of the previous tenant does not fill the table', async () => {
+  openNewKey();
   type({ title: 'Typed for Alpha', token: 'alpha-partner' });
   heldKeys = { tenant: '2' };
   await switchTenant('2');
@@ -298,6 +343,7 @@ test('after a tenant switch the form is empty and a late answer of the previous 
   dialog().close('leave');
   await until(() => Boolean(heldKeys.release), 'the keys of the new tenant to be asked for');
   assert.deepEqual(typed(), EMPTY);
+  assert.equal(form().hidden, true);
   assert.equal(tabCloseIsPrevented(), false);
   assert.deepEqual(listed(), [], 'the previous tenant keys must not stay clickable under the new tenant');
 
@@ -312,6 +358,7 @@ test('after a tenant switch the form is empty and a late answer of the previous 
 });
 
 test('typing the person agreed to drop is dropped, even when the leave then does not happen', async () => {
+  openNewKey();
   type({ title: 'Typed', token: 'typed-partner' });
   createAnswer = { status: 409, body: { detail: 'Email already registered' } };
   createNetwork('Delta', 'taken@example.test');
