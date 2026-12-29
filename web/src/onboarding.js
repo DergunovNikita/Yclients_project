@@ -4,6 +4,7 @@ import { authFetch, loadCurrentUser, requireAuthRedirect } from './auth.js';
 import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { initAppPage, t } from './i18n.js';
+import { hasCompleteScheme, sourceSecrets } from './sourceSecrets.js';
 
 initAppPage({ onLocaleChange: refreshState });
 
@@ -103,10 +104,14 @@ els.credsForm.addEventListener('submit', async (event) => {
     await withBusyButton(els.credsSubmit, async () => {
       const body = {
         title: document.getElementById('title').value.trim() || 'YClients integration',
-        partner_token: document.getElementById('partner_token').value.trim(),
-        login: document.getElementById('login').value.trim(),
-        password: document.getElementById('password').value,
+        ...sourceSecrets({
+          appToken: document.getElementById('app_token').value,
+          partnerToken: document.getElementById('partner_token').value,
+          login: document.getElementById('login').value,
+          password: document.getElementById('password').value,
+        }),
       };
+      if (!hasCompleteScheme(body)) throw new Error(t('onboarding.secretsRequired'));
       const response = await authFetch('/onboarding/credentials', {
         method: 'POST',
         body: JSON.stringify(body),

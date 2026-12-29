@@ -81,7 +81,7 @@
 
     <section class="settings-panel" data-panel="sources" hidden>
       <h1 data-i18n="settings.sourcesTitle">Источники YClients</h1>
-      <p class="settings-hint" data-i18n="settings.sourcesHint">Каждая запись — отдельный набор partner_token / login / password. Один филиал может принадлежать только одной записи.</p>
+      <p class="settings-hint" data-i18n="settings.sourcesHint">Каждая запись — отдельное подключение YClients: токен приложения или, до 25.01.2027, partner_token / login / password. Один филиал может принадлежать только одной записи.</p>
 
       <article class="settings-card">
         <div class="settings-card__head">
@@ -98,9 +98,11 @@
         <div class="alert success" id="add-cred-success" hidden></div>
         <form class="settings-form" id="add-cred-form">
           <label><span data-i18n="settings.credTitleLabel">Название</span><input type="text" id="cred-title" required maxlength="255" value="YClients integration" /></label>
-          <label>Partner token<input type="password" id="cred-token" required autocomplete="off" /></label>
-          <label><span data-i18n="onboarding.login">Логин</span><input type="text" id="cred-login" required autocomplete="off" /></label>
-          <label><span data-i18n="common.password">Пароль</span><input type="password" id="cred-password" required autocomplete="new-password" /></label>
+          <label><span data-i18n="admin.credAppToken">Токен приложения</span><input type="password" id="cred-app-token" autocomplete="off" /></label>
+          <p class="settings-hint" data-i18n="onboarding.legacyHint">Partner token, логин и пароль — прежний способ, YClients отключает его 25.01.2027. Заполняйте их, только если токена приложения ещё нет.</p>
+          <label>Partner token<input type="password" id="cred-token" autocomplete="off" /></label>
+          <label><span data-i18n="onboarding.login">Логин</span><input type="text" id="cred-login" autocomplete="off" /></label>
+          <label><span data-i18n="common.password">Пароль</span><input type="password" id="cred-password" autocomplete="new-password" /></label>
           <button type="submit" class="btn btn--primary" data-i18n="settings.credSubmit">Сохранить и подключить</button>
         </form>
       </article>

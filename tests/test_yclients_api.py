@@ -1,6 +1,7 @@
 """Tests for the YClients HTTP client retry hardening."""
 
 import pytest
+import requests
 
 from datetime import date, timedelta
 
@@ -509,3 +510,138 @@ def test_the_etl_client_sends_the_headers_the_api_expects_with_its_browser_user_
     assert sent['login'][2] == {'login': 'login', 'password': 'password'}
     assert sent['login'][1] == {'Authorization': 'Bearer partner', **common}
     assert sent['call'] == {'Authorization': 'Bearer partner, User user', **common}
+
+
+class _StatusResponse(_AuthResponse):
+    def __init__(self, status_code, body=None):
+        super().__init__(body if body is not None else {'success': True, 'data': []})
+        self.status_code = status_code
+        self.text = ''
+
+
+def test_an_application_token_travels_alone_to_the_partner_host():
+    """The JWT scheme: no login call, no `User` part, the new host — and the old scheme is untouched without it.
+
+    Catches the application token being sent as a partner token with a user token glued on (YClients answers 401),
+    a login attempt the new host no longer serves, or the old mode silently moving to the new host.
+    """
+    api = YClientsAPI('', '', '', request_delay=0, app_token='app-jwt')
+    sent = []
+
+    def fake_get(url, headers, params=None, timeout=None):
+        sent.append((url, headers))
+        return _StatusResponse(200)
+
+    def no_login(*_args, **_kwargs):
+        raise AssertionError('the JWT scheme has no login call')
+
+    api.session.get = fake_get
+    api.session.post = no_login
+
+    assert api.authenticate() is True
+    assert api.get_services('7') == []
+
+    assert [url for url, _headers in sent] == [
+        'https://partner-api.yclients.ru/api/v1/groups',
+        'https://partner-api.yclients.ru/api/v1/company/7/services',
+    ]
+    for _url, headers in sent:
+        assert headers['Authorization'] == 'Bearer app-jwt'
+        assert headers['User-Agent'] == YClientsAPI._UA
+    assert YClientsAPI('partner', 'login', 'password').base_url == YClientsAPI.BASE_URL
+
+
+@pytest.mark.parametrize(('status_code', 'accepted'), [(200, True), (403, True), (401, False)])
+def test_an_application_token_is_refused_only_by_not_authorized(status_code, accepted):
+    """A 403 on the network list is a missing right, not a bad token: the branches decide on their own steps."""
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    api.session.get = lambda *args, **kwargs: _StatusResponse(status_code)
+
+    assert api.authenticate() is accepted
+
+
+def test_an_unreachable_host_does_not_pass_for_an_accepted_application_token():
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+
+    def unreachable(*_args, **_kwargs):
+        raise requests.ConnectionError('boom')
+
+    api.session.get = unreachable
+
+    assert api.authenticate() is False
+
+
+def _my_company(company_id, main, *networks):
+    """A row of `/companies?my=1&show_groups=1` as YClients sends it: the networks come keyed by id."""
+    return {
+        'id': company_id, 'title': f'Branch {company_id}', 'timezone': 3, 'timezone_name': 'Europe/Moscow',
+        'main_group_id': main, 'main_group': {'id': main, 'title': f'Net {main}'},
+        'groups': {str(network): {'id': network, 'title': f'Net {network}'} for network in networks},
+    }
+
+
+def test_an_application_token_reads_its_networks_from_the_branches_it_is_connected_to():
+    """`/groups` is empty for an application token: without another source the sync would know no branch and a new
+    network could not be connected. Each branch is in several networks at once (a franchise-wide one included) and
+    must land in one: a branch that joined the network later stays with the rest of it, not in a network of its own."""
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    asked = []
+    companies = [
+        _my_company(11, 100, 7, 100),
+        _my_company(12, 100, 7, 100),
+        _my_company(13, 300, 7, 100, 300),  # joined network 100 later: its own main network is 300
+        _my_company(14, 400, 400),  # another network altogether
+    ]
+
+    def fake_get(url, headers, params=None, timeout=None):
+        asked.append((url, params))
+        return _StatusResponse(200, {'success': True, 'data': companies, 'meta': []})
+
+    api.session.get = fake_get
+
+    groups = api.get_groups()
+
+    assert [(url, params['my']) for url, params in asked] == [('https://partner-api.yclients.ru/api/v1/companies', 1)]
+    assert {group['id']: [company['id'] for company in group['companies']] for group in groups} == {
+        100: [11, 12, 13], 400: [14],
+    }
+    assert (groups[0]['title'], groups[0]['companies'][0]) == (
+        'Net 100', {'id': 11, 'title': 'Branch 11', 'timezone': 'Europe/Moscow'},
+    )
+
+
+def test_a_failed_listing_of_the_branches_of_a_token_is_a_failure_not_an_empty_network():
+    api = YClientsAPI('', '', '', app_token='app-jwt')
+    api.session.get = lambda *args, **kwargs: _StatusResponse(500)
+
+    assert api.get_groups() is None
+
+
+def _token_networks(companies):
+    api = YClientsAPI('', '', '', app_token='app-jwt', request_delay=0)
+    api.session.get = lambda url, headers, params=None, timeout=None: _StatusResponse(
+        200, {'success': True, 'data': companies, 'meta': []}
+    )
+    groups = api.get_groups()
+    return groups and {group['id']: [company['id'] for company in group['companies']] for group in groups}
+
+
+def test_branches_with_no_shared_main_network_stay_in_their_own():
+    """Two branches that only share the franchise-wide network (nobody's main one) are two networks, not one filed
+    under the franchise; and the answer may carry the networks as a list or the ids as text."""
+    first = {
+        'id': '21', 'title': 'A', 'main_group_id': 500,
+        'groups': [{'id': 7, 'title': 'F'}, {'id': 500, 'title': 'N'}],
+    }
+    second = _my_company(22, 600, 7, 600)
+    without_main = {'id': 23, 'title': 'C', 'groups': {'7': {'id': 7, 'title': 'F'}}}
+
+    assert _token_networks([first, second, without_main]) == {500: [21], 600: [22], 7: [23]}
+
+
+def test_a_listing_with_an_id_that_is_not_a_number_is_a_failure_not_a_crash():
+    """`get_groups()` answers None on a failed read and its callers rely on it: an exception here would be a 500 in
+    the wizard and a traceback in the sync instead of a failed step."""
+    broken = _my_company(31, 100, 100) | {'main_group_id': 'not-a-number'}
+
+    assert _token_networks([broken]) is None

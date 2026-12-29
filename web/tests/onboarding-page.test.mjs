@@ -62,6 +62,32 @@ test('accepted keys open the branch step with the branches of the answer', async
   assert.deepEqual(wizard.boxes().map((box) => box.dataset.companyId), ['501', '502']);
 });
 
+test('an application token alone is enough: the wizard sends it and none of the old three', async (t) => {
+  const wizard = await openWizard(t);
+  wizard.byId('app_token').value = ' app-jwt ';
+  wizard.byId('creds-submit').click();
+  await wizard.reaches('step-branches');
+
+  assert.deepEqual(wizard.page.requestsTo(KEYS).map((request) => request.body), [
+    { title: 'YClients integration', app_token: 'app-jwt' },
+  ]);
+});
+
+test('half of the old keys is not sent, with a token or without: the step stays and says why', async (t) => {
+  const wizard = await openWizard(t);
+  wizard.byId('login').value = 'api-user';
+  wizard.byId('password').value = 'secret';
+  wizard.byId('creds-submit').click();
+  await until(() => !wizard.byId('creds-error').hidden, 'the refusal');
+
+  wizard.byId('app_token').value = 'app-jwt';
+  wizard.byId('creds-submit').click();
+  await until(() => !wizard.byId('creds-submit').disabled && !wizard.byId('creds-error').hidden, 'the second refusal');
+
+  assert.equal(wizard.page.requestsTo(KEYS).length, 0);
+  assert.deepEqual(wizard.shown(), ['step-credentials']);
+});
+
 test('only the ticked branches are sent, with the id of the saved keys, and the wizard is done', async (t) => {
   const wizard = await openWizard(t);
   wizard.sendKeys();

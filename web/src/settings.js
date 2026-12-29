@@ -13,7 +13,8 @@ import { createBranchOrderEditor } from './branchOrderEditor.js';
 import { clearAlert, showError, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { initAppPage, roleLabel, t } from './i18n.js';
-import { formatBranchDateTime } from './timestamps.js';
+import { formatBranchDate, formatBranchDateTime } from './timestamps.js';
+import { appTokenStatus, hasCompleteScheme, sourceSecrets } from './sourceSecrets.js';
 
 initAppPage();
 
@@ -168,6 +169,12 @@ function credentialStatus(item) {
   return t('settings.credActive');
 }
 
+// « · токен приложения до 27.12.2027» for a credential of the new scheme, nothing for one that still logs in.
+function appTokenMeta(item) {
+  const status = appTokenStatus(item, formatBranchDate);
+  return status ? ` · ${escapeHtml(status)}` : '';
+}
+
 async function revokeSession(id, button) {
   try {
     await withBusyButton(button, async () => {
@@ -208,7 +215,7 @@ async function loadCredentials() {
           <div class="settings-credential">
             <div class="settings-credential__main">
               <span class="settings-credential__title">${escapeHtml(item.title)}</span>
-              <span class="settings-credential__meta">${credentialStatus(item)} · ${t('settings.credBranches')}: ${(item.company_ids || []).join(', ') || '—'} · ${t('settings.credCreated')} ${formatDate(item.created_at)} · ${t('settings.credUsed')} ${formatDate(item.last_used_at)}</span>
+              <span class="settings-credential__meta">${credentialStatus(item)} · ${t('settings.credBranches')}: ${(item.company_ids || []).join(', ') || '—'} · ${t('settings.credCreated')} ${formatDate(item.created_at)} · ${t('settings.credUsed')} ${formatDate(item.last_used_at)}${appTokenMeta(item)}</span>
               ${
                 item.last_error
                   ? `<span class="settings-credential__meta">${t('settings.credLastError')} ${formatDate(item.last_error_at)}: ${escapeHtml(item.last_error)}</span>`
@@ -268,14 +275,16 @@ els.addCredForm.addEventListener('submit', async (event) => {
   try {
     // A second submit while the first is in flight would create a duplicate credential.
     await withBusyButton(event.submitter ?? els.addCredForm.querySelector('[type="submit"]'), async () => {
+      const secrets = sourceSecrets({
+        appToken: document.getElementById('cred-app-token').value,
+        partnerToken: document.getElementById('cred-token').value,
+        login: document.getElementById('cred-login').value,
+        password: document.getElementById('cred-password').value,
+      });
+      if (!hasCompleteScheme(secrets)) throw new Error(t('onboarding.secretsRequired'));
       await authFetch('/auth/admin/yclients-credentials', {
         method: 'POST',
-        body: JSON.stringify({
-          title: document.getElementById('cred-title').value.trim(),
-          partner_token: document.getElementById('cred-token').value.trim(),
-          login: document.getElementById('cred-login').value.trim(),
-          password: document.getElementById('cred-password').value,
-        }),
+        body: JSON.stringify({ title: document.getElementById('cred-title').value.trim(), ...secrets }),
       });
       els.addCredSuccess.textContent = t('settings.credCreated2');
       els.addCredSuccess.hidden = false;

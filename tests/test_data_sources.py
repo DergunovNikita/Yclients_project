@@ -1,10 +1,17 @@
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 
 from clock import utcnow
-from data_sources import SOURCE_YCLIENTS, YClientsDataSourceAdapter, normalize_source_type
+from data_sources import (
+    APP_NOT_CONNECTED_DETAIL,
+    SOURCE_YCLIENTS,
+    SourceSecrets,
+    YClientsDataSourceAdapter,
+    normalize_source_type,
+)
 from models import Company, Group, KpiGroup, KpiGroupService, PortalAccount, PortalBranch, PortalUser
 
 
@@ -59,6 +66,30 @@ def test_yclients_adapter_handles_empty_groups():
     )
 
     assert adapter.list_branches() == []
+
+
+def test_an_application_connected_to_no_branch_is_not_an_empty_network():
+    """YClients accepts a token before its application is connected anywhere: read as «no branches», the answer
+    would save a credential that syncs nothing and looks connected."""
+    class TokenAPI(FakeYClientsAPI):
+        def __init__(self, *args, app_token=None, **kwargs):
+            super().__init__(*args, **kwargs)
+
+    adapter = YClientsDataSourceAdapter('', '', '', app_token='app-jwt', api_factory=TokenAPI)
+
+    with pytest.raises(HTTPException) as caught:
+        adapter.list_branches()
+
+    assert (caught.value.status_code, caught.value.detail) == (400, APP_NOT_CONNECTED_DETAIL)
+
+
+@pytest.mark.parametrize('half', [{'login': 'user'}, {'partner_token': 'partner', 'password': 'secret'}])
+def test_half_a_login_is_refused_even_next_to_a_token(half):
+    """Stored, it would look like a way back to the old scheme that does not work."""
+    with pytest.raises(ValidationError):
+        SourceSecrets(app_token='app-jwt', **half)
+
+    assert SourceSecrets(app_token='app-jwt').secrets()['app_token'] == 'app-jwt'
 
 
 def test_a_failed_group_request_is_not_an_empty_network():
@@ -206,3 +237,17 @@ async def test_a_company_taken_over_by_another_tenant_loses_the_old_tenants_grou
     await async_session.commit()
 
     assert (await async_session.execute(select(KpiGroupService))).scalars().all() == []
+
+
+def test_the_adapter_hands_the_application_token_to_the_client_only_when_there_is_one():
+    """A credential of the JWT scheme builds a client on its token; the old scheme builds it exactly as before."""
+    built = []
+
+    def factory(*args, **kwargs):
+        built.append(kwargs)
+        return FakeYClientsAPI(*args)
+
+    YClientsDataSourceAdapter('', '', '', app_token='app-jwt', api_factory=factory, timeout=5).build_sync_client()
+    YClientsDataSourceAdapter('partner', 'login', 'password', api_factory=factory, timeout=5).build_sync_client()
+
+    assert built == [{'timeout': 5, 'app_token': 'app-jwt'}, {'timeout': 5}]

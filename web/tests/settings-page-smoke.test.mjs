@@ -9,6 +9,7 @@ const { createPage, until } = await import('./helpers/page-env.mjs');
 
 const ME = { id: 1, email: 'root@example.test', full_name: 'Root', role: 'platform_admin', portal_account_id: null, company_ids: [] };
 const PATH = '/dashboard/branch-order';
+const KEYS = '/auth/admin/yclients-credentials';
 
 let tenantChosen = false;
 let order = [11, 22, 33]; // what the server holds; null sort_order = the default order
@@ -20,6 +21,8 @@ const rows = () => order.map((id, index) => ({
 const routes = {
   'GET /auth/me': () => ({ data: ME }),
   'GET /auth/sessions': () => ({ data: [] }),
+  [`GET ${KEYS}`]: () => ({ data: [] }),
+  [`POST ${KEYS}`]: () => ({ data: {} }),
   [`GET ${PATH}`]: () => (tenantChosen ? { data: rows() } : { status: 400, body: { detail: 'Select a tenant' } }),
   [`PUT ${PATH}`]: (query, request) => {
     const ids = request.body.company_ids;
@@ -130,6 +133,24 @@ test('the reset button is bound: it saves an empty order', async () => {
   click(byId('branch-order-reset'));
   await until(() => count(`PUT ${PATH}`) === 2, 'the reset PUT');
   assert.deepEqual(page.requestsTo(`PUT ${PATH}`)[1].body, { company_ids: [] });
+});
+
+test('the «Sources» form sends an application token alone, and nothing while only half of the old keys is typed', async () => {
+  const submitKeys = () => byId('add-cred-form').dispatchEvent(
+    new page.window.Event('submit', { bubbles: true, cancelable: true }),
+  );
+  byId('cred-login').value = 'api-user';
+  byId('cred-password').value = 'secret';
+  submitKeys();
+  await until(() => !byId('add-cred-error').hidden, 'the refusal next to the form');
+  assert.equal(count(`POST ${KEYS}`), 0);
+
+  byId('cred-login').value = '';
+  byId('cred-password').value = '';
+  byId('cred-app-token').value = ' app-jwt ';
+  submitKeys();
+  await until(() => count(`POST ${KEYS}`) === 1 && count(`GET ${KEYS}`) >= 1, 'the key to be sent and the list re-read');
+  assert.deepEqual(page.requestsTo(`POST ${KEYS}`)[0].body, { title: 'YClients integration', app_token: 'app-jwt' });
 });
 
 test('every request the page made was one the test knew', () => {

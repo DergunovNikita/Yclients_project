@@ -1,7 +1,8 @@
 from collections import Counter
 import types
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
+import jwt
 import pytest
 
 from helpers import sqlite_session_with_system
@@ -1007,6 +1008,32 @@ def test_sync_groups_and_companies_creates_updates_and_keeps_titles():
         assert [g.title for g in db.query(Group)] == ['Net']
         assert sorted(c.title for c in db.query(Company)) == ['New salon', 'Salon']
         assert db.query(Company).count() == 2
+
+
+def test_execute_sync_reports_only_the_tokens_in_their_last_month(monkeypatch):
+    """The line is the owner's only early warning: it must leave the run with its result, and a token with a
+    year ahead of it must not add noise to every hourly message."""
+    with sqlite_session_with_system([Group.__table__, Company.__table__]) as db:
+        def credential(credential_id, expires_at):
+            token = jwt.encode({'exp': int(expires_at.replace(tzinfo=UTC).timestamp())}, 'k' * 32, algorithm='HS256')
+            return YClientsCredentialValue(
+                id=credential_id, title=f'Net {credential_id}', partner_token='', login='', password='',
+                company_ids=(), portal_account_id=credential_id, app_token=token,
+            )
+
+        credentials = [credential(1, datetime(2027, 1, 20)), credential(2, datetime(2027, 12, 27))]
+        monkeypatch.setattr('yclients_credentials.utcnow', lambda: datetime(2027, 1, 1))
+        monkeypatch.setattr(sync_pipeline, 'init_database', lambda *_args, **_kwargs: FakeSyncDatabase(db))
+        monkeypatch.setattr(sync_pipeline, 'load_active_credentials_sync', lambda *_args, **_kwargs: credentials)
+        monkeypatch.setattr(sync_pipeline, '_undecryptable_credentials', lambda *_a, **_k: [])
+        monkeypatch.setattr(sync_pipeline, 'build_api_for_credential', lambda _credential: FakeSyncAPI())
+        monkeypatch.setattr(sync_pipeline, 'mark_credential_success_sync', lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(sync_pipeline, 'mark_credential_failure_sync', lambda *_args, **_kwargs: None)
+
+        result = execute_sync(mode='incremental', end_date=date(2026, 6, 30))
+
+        (notice,) = result['notices']
+        assert 'Net 1' in notice and '20.01.2027' in notice
 
 
 def test_sync_records_uses_internal_client_and_appointment_keys():

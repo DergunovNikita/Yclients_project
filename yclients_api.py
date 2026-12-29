@@ -3,6 +3,7 @@
 """
 import requests
 import time
+from collections import Counter
 from datetime import date, timedelta
 from typing import Dict, Optional, List
 from requests.adapters import HTTPAdapter
@@ -17,8 +18,23 @@ def _api_headers(authorization: str) -> Dict[str, str]:
     }
 
 
+def _networks_of(company: dict) -> tuple[Optional[int], Dict[int, str]]:
+    """Main network id and `{network id: title}` of a `/companies` row (`groups` comes keyed by id, or as a list)."""
+    networks: Dict[int, str] = {}
+    raw = company.get('groups') or []
+    for item in (raw.values() if isinstance(raw, dict) else raw):
+        if isinstance(item, dict) and item.get('id') is not None:
+            networks[int(item['id'])] = item.get('title') or ''
+    main_group = company.get('main_group') if isinstance(company.get('main_group'), dict) else {}
+    main = company.get('main_group_id') or main_group.get('id')
+    if main is None:
+        return None, networks
+    networks.setdefault(int(main), main_group.get('title') or '')
+    return int(main), networks
+
+
 def partner_headers(partner_token: str) -> Dict[str, str]:
-    """Headers of the login call, which only the partner token can sign."""
+    """Headers signed by one bearer token: the login call of the old scheme and every call of the JWT one."""
     return _api_headers(f'Bearer {partner_token}')
 
 
@@ -38,6 +54,8 @@ class YClientsAPI:
     """Класс для работы с YClients API"""
 
     BASE_URL = 'https://api.yclients.com/api/v1'
+    # Host of the JWT scheme, the only one YClients serves partners on from 2027-01-25; the paths under it are the same.
+    APP_BASE_URL = 'https://partner-api.yclients.ru/api/v1'
     MAX_PER_PAGE = 200
     # Ceiling for an undated listing (clients, goods): 400k rows, far above any branch.
     MAX_PLAIN_PAGES = 2000
@@ -57,15 +75,18 @@ class YClientsAPI:
         retry_total: int = 3,
         retry_backoff: float = 1.0,
         retry_after_max: float = 60.0,
+        app_token: Optional[str] = None,
     ):
         self.partner_token = partner_token
         self.login = login
         self.password = password
+        # An application token (JWT) works alone: no partner token, no login and no user token ride with it.
+        self.app_token = (app_token or '').strip() or None
         self.user_token: Optional[str] = None
         self._split_seen: Optional[set] = None
         self._split_requests = 0
         self.last_dated_fetch_complete = True
-        self.base_url = self.BASE_URL
+        self.base_url = self.APP_BASE_URL if self.app_token else self.BASE_URL
         self.request_delay = max(0.0, request_delay)
         self.timeout = max(1.0, timeout)
         self.retry_after_max = max(0, int(retry_after_max))
@@ -92,7 +113,25 @@ class YClientsAPI:
         'Chrome/122.0.0.0 Safari/537.36'
     )
 
+    def _app_token_accepted(self) -> bool:
+        """The JWT scheme has no login: the token is good unless YClients answers «not authorized».
+
+        Asked on the network list, which answers 200 even to an application connected to no branch, so a refusal
+        here is about the token itself; a branch the application may not read fails later, on its own step.
+        """
+        try:
+            response = self.session.get(f'{self.base_url}/groups', headers=self._get_headers(), timeout=self.timeout)
+        except requests.RequestException as e:
+            print(f"✗ Ошибка проверки токена приложения: {e.__class__.__name__}")
+            return False
+        if response.status_code == 401:
+            print("✗ Токен приложения не принят: 401")
+            return False
+        return True
+
     def authenticate(self) -> bool:
+        if self.app_token:
+            return self._app_token_accepted()
         url = f'{self.base_url}/auth'
 
         headers = {**partner_headers(self.partner_token), 'User-Agent': self._UA}
@@ -131,12 +170,16 @@ class YClientsAPI:
             return False
 
     def _get_headers(self) -> Dict[str, str]:
+        if self.app_token:
+            return {**partner_headers(self.app_token), 'User-Agent': self._UA}
         if not self.user_token:
             raise ValueError("Необходимо сначала выполнить авторизацию")
 
         return {**user_headers(self.partner_token, self.user_token), 'User-Agent': self._UA}
 
     def _ensure_auth(self) -> bool:
+        if self.app_token:
+            return True
         if not self.user_token:
             return self.authenticate()
         return True
@@ -371,8 +414,54 @@ class YClientsAPI:
     def get_groups(self) -> Optional[List[Dict]]:
         if not self._ensure_auth():
             return None
+        if self.app_token:
+            return self._networks_of_my_companies()
         url = f'{self.base_url}/groups'
         return self._list_response_data(self._get(url), url)
+
+    def _networks_of_my_companies(self) -> Optional[List[Dict]]:
+        """The shape of `/groups`, rebuilt for an application token from the branches it is connected to.
+
+        `/groups` answers such a token with an empty list; `/companies?my=1` lists exactly the branches the
+        application is connected to (both measured 2026-12-28). A branch belongs to several networks at once and is
+        filed under one: of its networks, the one that is the main network of the most of these branches (its own
+        main network on a tie) — so a branch that joined a network later stays with the rest of it.
+        """
+        url = f'{self.base_url}/companies'
+        try:
+            companies = self._get_all_pages(url, {'my': 1, 'show_groups': 1})
+        except RuntimeError as exc:
+            print(f"✗ {exc}")
+            return None
+
+        listed = []
+        for company in companies:
+            if not isinstance(company, dict) or company.get('id') is None:
+                continue
+            try:
+                company_id = int(company['id'])
+                main, networks = _networks_of(company)
+            except (ValueError, TypeError):
+                # An id that is not a number cannot be filed: a failed listing, like a failed request, not a short one.
+                print(f"✗ YClients endpoint {url} returned a branch or network id that is not a number")
+                return None
+            if not networks:
+                print(f"! Филиал {company_id} не входит ни в одну сеть — пропущен")
+                continue
+            listed.append((company_id, company, main, networks))
+        main_of = Counter(main for _id, _company, main, _networks in listed if main is not None)
+
+        groups: dict[int, dict] = {}
+        for company_id, company, main, networks in listed:
+            network_id = max(networks, key=lambda item: (main_of[item], item == main, -item))
+            group = groups.setdefault(network_id, {'id': network_id, 'title': '', 'companies': []})
+            group['title'] = group['title'] or networks[network_id]
+            group['companies'].append({
+                'id': company_id,
+                'title': company.get('title', ''),
+                'timezone': company.get('timezone_name'),
+            })
+        return list(groups.values())
 
     # ------------------------------------------------------------------
     # Категории услуг
