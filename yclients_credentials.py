@@ -63,9 +63,14 @@ def app_token_expiry(token: str) -> datetime | None:
     The signature is YClients' to check; the date only feeds the «token is about to expire» warning.
     """
     try:
-        expires = jwt.decode(token, options={'verify_signature': False}).get('exp')
+        # Unverified on purpose (the scanner's finding is accepted): there is no key to check YClients' signature
+        # with, and nothing is granted by this claim — it only dates a reminder.
+        claims = jwt.decode(  # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
+            token, options={'verify_signature': False}
+        )
     except jwt.PyJWTError:
         return None
+    expires = claims.get('exp')
     if isinstance(expires, bool) or not isinstance(expires, int | float):
         return None
     try:
