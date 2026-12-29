@@ -64,10 +64,10 @@ def app_token_expiry(token: str) -> datetime | None:
     """
     try:
         # Unverified on purpose (the scanner's finding is accepted): there is no key to check YClients' signature
-        # with, and nothing is granted by this claim — it only dates a reminder.
-        claims = jwt.decode(  # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
-            token, options={'verify_signature': False}
-        )
+        # with, and nothing is granted by this claim — it only dates a reminder. The marker works only as the
+        # line right above the call.
+        # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
+        claims = jwt.decode(token, options={'verify_signature': False})
     except jwt.PyJWTError:
         return None
     expires = claims.get('exp')

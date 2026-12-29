@@ -123,10 +123,10 @@ def describe_token(token: str) -> str:
     """What the token says about itself, signature unchecked: its expiry day and claim names, never the values."""
     try:
         # Unverified on purpose (the scanner's finding is accepted): the script only prints the expiry day and the
-        # claim names of a token its owner has just issued; YClients checks the signature on every request.
-        claims = jwt.decode(  # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
-            token, options={'verify_signature': False}
-        )
+        # claim names of a token its owner has just issued; YClients checks the signature on every request. The
+        # marker works only as the line right above the call.
+        # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
+        claims = jwt.decode(token, options={'verify_signature': False})
     except jwt.PyJWTError:
         return 'не похож на JWT — проверьте, что в файле новый токен'
     expires = claims.get('exp')
