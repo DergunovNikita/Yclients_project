@@ -749,7 +749,7 @@
     "credentialsTitle": "YClients credentials",
     "credentialsHint": "Secrets are stored encrypted. After saving, tokens and passwords are not shown.",
     "metricVisibilityTitle": "Role access",
-    "metricVisibilityHint": "Tick which money, reports and sections each role can use. Owner and platform_admin always have everything; team management, sources and credentials, and this table itself are not configurable. A capability stays unavailable while the one it depends on is unticked.",
+    "metricVisibilityHint": "Tick which money, reports and sections each role can use. Owner and platform_admin always have everything; team management, sources and credentials, and this table itself are not configurable. A capability stays unavailable while the one it depends on is unticked. A tick in the «Clients» section shows employees with that role clients' names and phone numbers — only for the branches they have access to.",
     "metricVisibilitySaved": "Role access updated.",
     "colAccess": "Capability",
     "sectionMoney": "Money",
@@ -862,7 +862,7 @@
     "dismissedInYclientsHint": "Every linked YClients employee is dismissed, so sign-in is closed. Access returns after a rehire in YClients or once the row is unlinked.",
     "invitesUnavailable": "Invite e-mails are not sent from this server: hand the login and password to the person directly.",
     "invitesUnavailableShort": "Mail is not set up",
-    "capClientsLists": "Client statuses and lists with phone numbers",
+    "capClientsLists": "Client statuses and lists with names and phone numbers",
     "sectionClients": "Clients"
   },
   "authErrors": {

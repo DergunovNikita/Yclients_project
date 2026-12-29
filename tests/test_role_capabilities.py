@@ -81,6 +81,14 @@ def test_a_switch_outside_the_ceiling_is_ignored_on_read():
     assert effective_capabilities('admin', stored, ALL_MONEY) == DEFAULTS['admin']
 
 
+def test_the_client_lists_are_off_for_an_administrator_until_switched_on_and_never_reach_a_barber():
+    stored = {'clients.lists': True}
+
+    assert 'clients.lists' not in effective_capabilities('admin', None, ALL_MONEY)
+    assert effective_capabilities('admin', stored, ALL_MONEY) == DEFAULTS['admin'] | {'clients.lists'}
+    assert effective_capabilities('barber', stored, ALL_MONEY) == DEFAULTS['barber']
+
+
 def test_a_switch_inside_the_ceiling_can_close_a_default():
     stored = {'reports.finance': False, 'manual_facts.edit': False}
 
@@ -454,6 +462,30 @@ async def test_get_shows_what_was_ticked_not_what_survives_the_dependencies(clie
     assert data['role_capabilities']['branch_admin']['services.manage'] is False
 
 
+@pytest.mark.asyncio
+async def test_the_client_lists_ticked_for_administrators_come_back_ticked_and_the_barbers_have_no_such_box(client):
+    """What the panel does: read the table, send the role's whole map with one box ticked, read the table again."""
+    async def table():
+        return (await client.get(VISIBILITY, headers=_auth('owner'))).json()['data']
+
+    before = await table()
+    lists = next(item for item in before['capabilities'] if item['code'] == 'clients.lists')
+    assert lists['roles'] == ['branch_admin', 'manager', 'admin']
+    assert before['role_capabilities']['admin']['clients.lists'] is False
+    assert 'clients.lists' not in before['role_capabilities']['barber']
+
+    ticked = {**before['role_capabilities']['admin'], 'clients.lists': True}
+    saved = await _put(client, 'admin', before['roles']['admin'], ticked)
+
+    after = await table()
+    assert saved.status_code == 200
+    assert after['role_capabilities']['admin'] == ticked
+    assert after['roles']['admin'] == before['roles']['admin']
+    assert after['role_capabilities']['barber'] == before['role_capabilities']['barber']
+    assert await _permissions(client, 'admin') == sorted(DEFAULTS['admin'] | {'clients.lists'})
+    assert await _permissions(client, 'barber') == sorted(DEFAULTS['barber'])
+
+
 async def _money_in_context(db, who):
     """Money codes in the access context the app-wide auth dependency builds for a real login of `who`."""
     request = Request({'type': 'http', 'method': 'GET', 'path': VISIBILITY, 'query_string': b'', 'headers': []})
@@ -501,6 +533,7 @@ async def test_the_matrix_shows_the_money_a_role_really_gets(client, seeded, sto
         ('manager', {'nonsense': True}),
         ('manager', {'kpi_groups.manage': True}),  # exists, but not for a manager
         ('barber', {'plan.settings': True}),
+        ('barber', {'clients.lists': True}),  # names and phones: an administrator may get them, a barber never
         ('owner', {'reports.team': True}),
     ],
 )

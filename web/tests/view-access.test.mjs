@@ -112,9 +112,12 @@ test('with a permissions list each settings tab needs its own permission, whatev
 });
 
 test('the clients tab, which shows names and phones, opens only with its own permission', () => {
-  const holder = ctxFor({ role: 'manager', permissions: ['clients.lists'] });
-  assert.equal(canAccessView('clients', holder), true);
-  assert.equal(viewFromLocation({ pathname: '/', hash: '#clients' }, holder), 'clients');
+  // An administrator the owner gave the lists to opens the tab like a manager: the permission decides, not the role.
+  for (const role of ['manager', 'admin']) {
+    const holder = ctxFor({ role, permissions: ['clients.lists'] });
+    assert.equal(canAccessView('clients', holder), true, role);
+    assert.equal(viewFromLocation({ pathname: '/', hash: '#clients' }, holder), 'clients', role);
+  }
 
   for (const user of [
     { role: 'owner' },

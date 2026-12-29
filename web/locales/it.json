@@ -749,7 +749,7 @@
     "credentialsTitle": "Credenziali YClients",
     "credentialsHint": "I segreti sono memorizzati cifrati. Dopo il salvataggio, token e password non vengono mostrati.",
     "metricVisibilityTitle": "Accesso dei ruoli",
-    "metricVisibilityHint": "Seleziona quali dati monetari, report e sezioni può usare ogni ruolo. Owner e platform_admin hanno sempre tutto; gestione del team, fonti e credenziali e questa stessa tabella non sono configurabili. Una funzione resta non disponibile finché non è selezionata quella da cui dipende.",
+    "metricVisibilityHint": "Seleziona quali dati monetari, report e sezioni può usare ogni ruolo. Owner e platform_admin hanno sempre tutto; gestione del team, fonti e credenziali e questa stessa tabella non sono configurabili. Una funzione resta non disponibile finché non è selezionata quella da cui dipende. La spunta nella sezione «Clienti» mostra ai dipendenti con quel ruolo nomi e telefoni dei clienti, solo delle filiali a cui hanno accesso.",
     "metricVisibilitySaved": "Accesso dei ruoli aggiornato.",
     "colAccess": "Funzione",
     "sectionMoney": "Denaro",
@@ -862,7 +862,7 @@
     "dismissedInYclientsHint": "Tutti i dipendenti YClients collegati sono licenziati, quindi l’accesso è chiuso. Torna dopo la riassunzione in YClients o scollegando la riga.",
     "invitesUnavailable": "Da questo server non partono email di invito: consegna login e password di persona.",
     "invitesUnavailableShort": "Posta non configurata",
-    "capClientsLists": "Stati dei clienti ed elenchi con i telefoni",
+    "capClientsLists": "Stati dei clienti ed elenchi con nomi e telefoni",
     "sectionClients": "Clienti"
   },
   "authErrors": {

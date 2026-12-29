@@ -33,6 +33,7 @@ from models import (
     PortalAccount,
     PortalAuditEvent,
     PortalBranch,
+    PortalMetricVisibility,
     PortalUser,
     PortalUserBranch,
     Staff,
@@ -609,39 +610,105 @@ async def _audit_events(session):
     return (await session.scalars(select(PortalAuditEvent).order_by(PortalAuditEvent.id))).all()
 
 
+async def _switch_lists(portal, role, on):
+    """The owner ticks or unticks the client lists for a role in the access panel."""
+    return await portal.put(
+        '/dashboard/metric-visibility',
+        json={'role': role, 'visible_codes': [], 'capabilities': {'clients.lists': on}},
+        headers=_auth('owner'),
+    )
+
+
+async def _permissions(portal, who):
+    return (await portal.get('/auth/me', headers=_auth(who))).json()['data']['permissions']
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('who', ['admin', 'barber'])
-async def test_the_front_desk_and_the_chair_get_neither_the_counters_nor_the_lists(portal, who):
+async def test_until_the_owner_says_so_the_front_desk_and_the_chair_get_neither_the_counters_nor_the_lists(
+    portal, who
+):
     for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
         response = await portal.get(path, params=params, headers=_auth(who))
 
         assert (response.status_code, response.json()['detail']) == (403, DENIED)
+    assert 'clients.lists' not in await _permissions(portal, who)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('who', ['admin', 'barber'])
-async def test_the_owner_cannot_hand_the_lists_to_the_front_desk_or_the_chair(portal, who):
-    response = await portal.put(
-        '/dashboard/metric-visibility',
-        json={'role': who, 'visible_codes': [], 'capabilities': {'clients.lists': True}},
-        headers=_auth('owner'),
-    )
+async def test_an_administrator_gets_the_lists_when_the_owner_switches_them_on_and_the_chair_still_does_not(portal):
+    assert (await _switch_lists(portal, 'admin', True)).status_code == 200
+
+    assert 'clients.lists' in await _permissions(portal, 'admin')
+    for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
+        assert (await portal.get(path, params=params, headers=_auth('admin'))).status_code == 200
+        # Same rank, two roles: the administrators' switch is not the barbers'.
+        assert (await portal.get(path, params=params, headers=_auth('barber'))).status_code == 403
+
+    await _switch_lists(portal, 'admin', False)
+
+    for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
+        assert (await portal.get(path, params=params, headers=_auth('admin'))).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_an_administrator_with_the_lists_reads_the_whole_branch_and_no_branch_outside_their_own(portal):
+    """The list is the branch's clients whoever served them: not the administrator's own staff row, not the network."""
+    await _switch_lists(portal, 'admin', True)
+
+    # Anna (staff 11) served the visits; the administrator's own row is 104 and served nobody.
+    assert await _regulars(portal, 'admin') == ['Alpha Regular']
+    assert await _regulars(portal, 'admin', company_id=ALPHA) == ['Alpha Regular']
+    counters = (await portal.get(STATUSES, headers=_auth('admin'))).json()['data']
+    assert {row['code']: row['clients'] for row in counters['statuses'] if row['clients']} == {'regular': 1}
+    for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
+        for branches in ({'company_ids': str(BETA)}, {'company_id': FOREIGN}, {'company_ids': f'{ALPHA},{BETA}'}):
+            response = await portal.get(path, params={**params, **branches}, headers=_auth('admin'))
+
+            assert response.status_code == 403, (path, branches)
+
+
+@pytest.mark.asyncio
+async def test_a_list_opened_by_an_administrator_is_recorded_like_anybody_elses(portal, async_session):
+    await _switch_lists(portal, 'admin', True)
+
+    await _regulars(portal, 'admin')
+
+    opened = [event for event in await _audit_events(async_session) if event.action == 'client_list.viewed']
+    assert [(event.actor_user_id, event.portal_account_id, event.target_id, event.metadata_json)
+            for event in opened] == [(4, 1, 'regular', {'company_ids': [ALPHA], 'rows': 1, 'total': 1})]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_cannot_hand_the_lists_to_the_chair(portal, async_session):
+    response = await _switch_lists(portal, 'barber', True)
 
     assert response.status_code == 400
-    assert (await portal.get(STATUSES, headers=_auth(who))).status_code == 403
+    assert (await async_session.scalars(select(PortalMetricVisibility))).all() == []
+    assert (await portal.get(STATUSES, headers=_auth('barber'))).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_switch_stored_for_the_chair_around_the_panel_opens_nothing(portal, async_session):
+    """The ceiling holds on read: a row written past the editor must not hand out names and phones."""
+    async_session.add(PortalMetricVisibility(
+        portal_account_id=1, role='barber', visible_codes=[], capability_overrides={'clients.lists': True},
+        updated_at=datetime(2026, 1, 1),
+    ))
+    await async_session.commit()
+
+    for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
+        assert (await portal.get(path, params=params, headers=_auth('barber'))).status_code == 403
+    assert 'clients.lists' not in await _permissions(portal, 'barber')
 
 
 @pytest.mark.asyncio
 async def test_managers_hold_the_lists_until_the_owner_switches_them_off(portal):
     for who in ('branch_admin', 'manager'):
         assert (await portal.get(STATUSES, headers=_auth(who))).status_code == 200
-        assert 'clients.lists' in (await portal.get('/auth/me', headers=_auth(who))).json()['data']['permissions']
+        assert 'clients.lists' in await _permissions(portal, who)
 
-    await portal.put(
-        '/dashboard/metric-visibility',
-        json={'role': 'manager', 'visible_codes': [], 'capabilities': {'clients.lists': False}},
-        headers=_auth('owner'),
-    )
+    await _switch_lists(portal, 'manager', False)
 
     for path, params in ((STATUSES, {}), (LIST, {'status': 'regular'})):
         assert (await portal.get(path, params=params, headers=_auth('manager'))).status_code == 403

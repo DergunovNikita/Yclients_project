@@ -84,13 +84,17 @@ CAPABILITIES: tuple[Capability, ...] = (
         requires_money=('revenue',),
     ),
     Capability('manual_facts.edit', 'Ручные факты', 'editors', _STAFF_ROLES, _STAFF_ROLES),
-    # The one capability that opens personal data (names and phones): the front desk and the chair never get it.
+    # The one capability that opens personal data (names and phones). The front desk makes the call-backs, so the
+    # owner may switch it on for `admin` (his decision of 29.12.2026); the chair never gets it. Off for `admin` until
+    # he ticks it: on by default would be `admin` added to the first tuple (`default_roles`) below, no other code edit.
+    # A stored value wins over the default only where the row holds this key: a row saved from the panel since the box
+    # exists (the panel sends the role's whole map). A row saved earlier has no such key and follows the default.
     Capability(
         'clients.lists',
-        'Статусы клиентов и списки с телефонами',
+        'Статусы клиентов и списки с именами и телефонами',
         'clients',
         ('branch_admin', 'manager'),
-        ('branch_admin', 'manager'),
+        ('branch_admin', 'manager', 'admin'),
     ),
 )
 
