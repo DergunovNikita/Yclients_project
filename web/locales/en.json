@@ -703,13 +703,17 @@
       "archive": "No visit for more than a year ({archive_days} days). A number only, there is no list.",
       "rhythm": "The usual break between this person's visits: the middle one of their latest breaks (no more than {rhythm_gaps} are taken), at least {min_rhythm_days} and at most {max_rhythm_days} days. It is worked out from {regular_min_visits} visits on; with fewer there are too few breaks, so we simply look at the days since the latest visit.",
       "late": "How many days have passed beyond the own rhythm: days without a visit minus the own rhythm, both numbers are in the list. With fewer days without a visit than the rhythm nobody is late.",
-      "origin": "The borders come from the network's own history: they are the days after which the chance that a client comes again within a year drops below {on_track_chance_pct}%, {cooling_chance_pct}% and {at_risk_chance_pct}%. «About N in 10» is how many such clients did come again within a year."
+      "origin": "The borders come from the network's own history: they are the days after which the chance that a client comes again within a year drops below {on_track_chance_pct}%, {cooling_chance_pct}% and {at_risk_chance_pct}%. «About N in 10» is how many such clients did come again within a year.",
+      "calls": "After a call, mark how it went and the client leaves the list. “Booked”: for {call_booked_hide_days} days; without a visit by then they come back. “Call back”: until the chosen day. “No answer”: for {call_no_answer_retry_days} days; after {call_no_answer_limit} in a row, until the next visit. “Refused”: until the next visit. A new visit clears every mark. Your own wrong mark can be cancelled on the same day; somebody else's or an earlier one is corrected by setting another."
     },
     "listCount": "Clients: {count}",
     "listCut": "The first {shown} of {total} are shown. Pick a branch to narrow the list.",
     "listCutSearch": "Found: {found}. Only the first {shown} of {total} were searched.",
     "listCutNoMatches": "Nobody was found among the first {shown} of {total}. Pick a branch to narrow the list.",
     "listEmpty": "Nobody holds this status right now.",
+    "listHidden": "hidden by marks: {count}",
+    "listAllMarked": "Every client of this status is already marked. Switch on “Show marked clients” to see them.",
+    "showMarked": "Show marked clients",
     "colName": "Client",
     "colPhone": "Phone",
     "colVisits": "Visits",
@@ -718,7 +722,36 @@
     "colRhythm": "Own rhythm, days",
     "colBranch": "Branch",
     "colStaff": "Barber",
-    "colBooked": "Booked for"
+    "colBooked": "Booked for",
+    "call": {
+      "outcome": {
+        "booked": "Booked",
+        "callback": "Call back",
+        "no_answer": "No answer",
+        "refused": "Refused"
+      },
+      "cancel": "Cancel",
+      "change": "Another outcome",
+      "close": "Back",
+      "save": "Save",
+      "callbackDay": "When to call back",
+      "author": "Marked by {author}.",
+      "stale": "The list is out of date: this client or this mark is no longer in it. The list has been reloaded.",
+      "cancelDenied": "A mark can be cancelled only by whoever set it, and only on the same day. The list has been reloaded.",
+      "inForce": {
+        "booked": "Booked ({day}). Without a visit, back in the list on {return}.",
+        "callback": "Call back on {return} (marked {day}).",
+        "no_answer": "No answer on {day}, attempts in a row: {attempts}. Back in the list on {return}.",
+        "no_answer_last": "No answer on {day}, attempts in a row: {attempts}. Hidden until the next visit.",
+        "refused": "Refused ({day}). Hidden until the next visit."
+      },
+      "returned": {
+        "booked": "Said they had booked ({day}) but have not come since.",
+        "callback": "Asked to be called back on {return}.",
+        "callback_today": "Asked to be called back today.",
+        "no_answer": "No answer, attempts in a row: {attempts}, the latest on {day}."
+      }
+    }
   },
   "admin": {
     "newNetwork": "New network",
@@ -872,7 +905,7 @@
     "dismissedInYclientsHint": "Every linked YClients employee is dismissed, so sign-in is closed. Access returns after a rehire in YClients or once the row is unlinked.",
     "invitesUnavailable": "Invite e-mails are not sent from this server: hand the login and password to the person directly.",
     "invitesUnavailableShort": "Mail is not set up",
-    "capClientsLists": "Client statuses and lists with names and phone numbers",
+    "capClientsLists": "Client statuses, lists with names and phone numbers, call marks",
     "sectionClients": "Clients",
     "dropAppToken": "Remove the application token (go back to the login and password)",
     "credAppToken": "Application token",

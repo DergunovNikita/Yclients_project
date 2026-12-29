@@ -49,6 +49,7 @@ from dashboard_filters import (
 from dashboard_payloads import (
     MAX_FILTER_IDS,
     BranchOrderPayload,
+    ClientCallPayload,
     KpiGroupCreatePayload,
     KpiGroupsPayload,
     ManualFactsPayload,
@@ -90,6 +91,7 @@ from manual_fact_editor import (
     save_manual_facts,
 )
 from branches import fetch_branches, fetch_tenant_branch_order, save_branch_order
+from client_calls import CallCancelDenied, CallMarkNotFound, ClientNotListed, cancel_call_mark, record_call_mark
 from client_statuses import LISTED_STATUSES, fetch_client_status_counters, fetch_client_status_list
 from dashboard_reports import (
     REPORT_GRANULARITIES,
@@ -156,6 +158,11 @@ MANUAL_FACT_ROW_CLOSED_DETAIL = 'Manual fact row is not open for entry'
 PAYMENT_ROW_CLOSED_DETAIL = 'Payment row is not open for entry'
 CLIENT_LISTS_DENIED_DETAIL = 'Client lists are not allowed for this role'
 CLIENT_LISTS_CAPABILITY = 'clients.lists'
+# The page compares these three refusals of the call log word for word (`STALE_LIST_DETAILS` and `CANCEL_DENIED_DETAIL`
+# in web/src/clientsView.js) and says them in its own words: changing a text here needs the same change in `web/`.
+CLIENT_NOT_LISTED_DETAIL = 'Client is not in the lists of your branches'
+CALL_MARK_NOT_FOUND_DETAIL = 'Call mark not found'
+CALL_CANCEL_DENIED_DETAIL = 'Only the author can cancel a call mark, on the day it was made'
 # A tuple subscript is the same as listing the values: the query parameter takes a listed status or answers 422.
 ClientListStatus = Literal[LISTED_STATUSES]
 
@@ -654,7 +661,7 @@ async def dashboard_client_list(
 ):
     """Names and phones of the clients holding a status: the one route that hands out personal data."""
     branches = await _client_branches(db, ctx, company_id, company_ids)
-    data = await fetch_client_status_list(db, branches, status)
+    data = await fetch_client_status_list(db, branches, status, viewer_user_id=ctx.user_id)
     if not ctx.is_demo:
         # Written before the answer leaves: a list nobody can be shown to have opened is not served. The demo
         # tenant holds invented people, and its shared login would only fill the journal.
@@ -669,6 +676,46 @@ async def dashboard_client_list(
         )
         await db.commit()
     return {'success': True, 'data': data}
+
+
+@router.post('/clients/calls', dependencies=[Depends(forbid_demo)])
+async def dashboard_client_call_mark(
+    payload: ClientCallPayload,
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    """Record how a call to a client of the lists went. Whoever may open the lists may mark, in their own branches."""
+    branches = await _client_branches(db, ctx, None, None)
+    with _value_error_as_400():
+        try:
+            call = await record_call_mark(
+                db,
+                branches,
+                client_id=payload.client_id,
+                outcome=payload.outcome,
+                callback_day=payload.callback_day,
+                actor_user_id=ctx.user_id,
+            )
+        except ClientNotListed as exc:
+            raise HTTPException(status_code=404, detail=CLIENT_NOT_LISTED_DETAIL) from exc
+    return {'success': True, 'data': {'call': call}}
+
+
+@router.delete('/clients/calls/{mark_id}', dependencies=[Depends(forbid_demo)])
+async def dashboard_client_call_cancel(
+    mark_id: Int32Id,
+    db: AsyncSession = Depends(get_async_db),
+    ctx: AccessContext = Depends(get_dashboard_access),
+):
+    """Take back a call mark made by mistake: its author, on the day it was made."""
+    branches = await _client_branches(db, ctx, None, None)
+    try:
+        call = await cancel_call_mark(db, branches, mark_id=mark_id, actor_user_id=ctx.user_id)
+    except CallMarkNotFound as exc:
+        raise HTTPException(status_code=404, detail=CALL_MARK_NOT_FOUND_DETAIL) from exc
+    except CallCancelDenied as exc:
+        raise HTTPException(status_code=403, detail=CALL_CANCEL_DENIED_DETAIL) from exc
+    return {'success': True, 'data': {'call': call}}
 
 
 @router.get('/reports')

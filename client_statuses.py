@@ -10,18 +10,23 @@ the branch counters add up to the network.
 
 The counters carry no personal data. The list does (names and phones), and it is the only place in the portal
 that hands them out: the route that serves it is gated by its own capability and writes an audit event.
+
+The list is also where people are called from. How a call went is a mark (`ClientCallMark`, written by
+`client_calls.py`); the rule by which a mark hides a person from the list and returns them is here, next to the
+status rule, and like it has no SQL twin.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import String, case, cast, func, literal, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from dashboard_filters import (
     business_appointment_condition,
@@ -31,7 +36,7 @@ from dashboard_filters import (
     factual_now,
     reporting_window_clause,
 )
-from models import Appointment, Client, Company, PortalBranch, Staff
+from models import Appointment, Client, ClientCallMark, Company, PortalBranch, Staff
 from plan_fact_payload import round_half_up_int
 
 # A person's own rhythm: the median of their latest gaps between visit days, kept inside bounds. A weekly shave and a
@@ -110,6 +115,22 @@ MIN_PHONE_DIGITS = 10
 # YClients attendance of a booking that is still ahead: 0 — expected, 2 — confirmed.
 BOOKED_ATTENDANCE = (0, 2)
 
+# What an administrator marks after calling a client from a list, and for how long the mark keeps the client out of it.
+# The numbers are defaults the owner may still change (task of 29.12.2026). A mark stores the day it returns the client
+# on (`ClientCallMark.return_on`), so changing a number here never moves the marks already made.
+CALL_BOOKED = 'booked'
+CALL_CALLBACK = 'callback'
+CALL_NO_ANSWER = 'no_answer'
+CALL_REFUSED = 'refused'
+CALL_OUTCOMES: tuple[str, ...] = (CALL_BOOKED, CALL_CALLBACK, CALL_NO_ANSWER, CALL_REFUSED)
+# «Записался»: back in the list after this many days, unless a visit came first.
+CALL_BOOKED_HIDE_DAYS = 30
+# «Не дозвонились»: back after this many days; the `CALL_NO_ANSWER_LIMIT`-th one in a row hides until the next visit.
+CALL_NO_ANSWER_RETRY_DAYS = 2
+CALL_NO_ANSWER_LIMIT = 3
+# «Перезвонить»: the day is chosen from tomorrow to this many days ahead.
+CALL_CALLBACK_MAX_DAYS = 90
+
 # Every number the page's explanation prints, under the name its sentences use: the page has no copy of its own.
 # The first day of a range and «N of 10» are worked out here, next to the numbers they come from.
 RULES: dict[str, int] = {
@@ -132,6 +153,9 @@ RULES: dict[str, int] = {
     'regular_at_risk_late_days': REGULAR_AT_RISK_LATE_DAYS,
     'return_gap_days': RETURN_GAP_DAYS,
     'archive_days': ARCHIVE_DAYS,
+    'call_booked_hide_days': CALL_BOOKED_HIDE_DAYS,
+    'call_no_answer_retry_days': CALL_NO_ANSWER_RETRY_DAYS,
+    'call_no_answer_limit': CALL_NO_ANSWER_LIMIT,
     **{f'{level}_chance_pct': pct for level, pct in CHANCE_LEVELS_PCT.items()},
     **{f'{group}_of_ten': int(round_half_up_int(pct / 10)) for group, pct in RETURNED_WITHIN_YEAR_PCT.items()},
 }
@@ -198,20 +222,118 @@ def classify(visit_days: int, recent_days: Sequence[date], today: date) -> tuple
     return status, rhythm, days_since
 
 
+def no_answer_streak(outcomes: Sequence[str]) -> int:
+    """How many «не дозвонились» end the marks of a pause (oldest first); any other outcome starts the count anew."""
+    streak = 0
+    for outcome in reversed(outcomes):
+        if outcome != CALL_NO_ANSWER:
+            break
+        streak += 1
+    return streak
+
+
+def call_return_day(
+    outcome: str, today: date, *, callback_day: date | None = None, earlier: Sequence[str] = ()
+) -> date | None:
+    """The first day a new mark no longer hides the person; `None` — only their next visit brings them back.
+
+    Args:
+        outcome: one of `CALL_OUTCOMES`.
+        today: the branch day the mark is made on.
+        callback_day: the day the person asked to be called on; required for «перезвонить» and refused otherwise.
+        earlier: outcomes of the marks already made in this pause, oldest first.
+
+    Raises:
+        ValueError: an unknown outcome, or a callback day that is missing, misplaced or outside tomorrow …
+            `CALL_CALLBACK_MAX_DAYS` days ahead.
+    """
+    if outcome == CALL_CALLBACK:
+        if callback_day is None:
+            raise ValueError('callback_day is required for a callback')
+        if not today < callback_day <= today + timedelta(days=CALL_CALLBACK_MAX_DAYS):
+            raise ValueError(f'callback_day must be from tomorrow to {CALL_CALLBACK_MAX_DAYS} days ahead')
+        return callback_day
+    if callback_day is not None:
+        raise ValueError('callback_day is only for a callback')
+    if outcome == CALL_BOOKED:
+        return today + timedelta(days=CALL_BOOKED_HIDE_DAYS)
+    if outcome == CALL_NO_ANSWER:
+        if no_answer_streak(earlier) + 1 >= CALL_NO_ANSWER_LIMIT:
+            return None
+        return today + timedelta(days=CALL_NO_ANSWER_RETRY_DAYS)
+    if outcome == CALL_REFUSED:
+        return None
+    raise ValueError('unknown call outcome')
+
+
+def pause_marks(marks: Sequence[ClientCallMark], last_visit: date) -> list[ClientCallMark]:
+    """The marks that still speak about a person: the ones made since their latest visit, in the order given.
+
+    A mark belongs to the pause it was made in (`ClientCallMark.last_visit`). A later visit ends that pause, and
+    whatever was marked in it no longer hides the person.
+    """
+    return [mark for mark in marks if mark.last_visit >= last_visit]
+
+
+def may_cancel_call(mark: ClientCallMark, user_id: int | None, today: date) -> bool:
+    """A mark is cancelled by whoever made it, on the branch day it was made; later it is corrected by a new mark.
+
+    The API key has no user: it cancels the marks that have no author.
+    """
+    return mark.author_user_id == user_id and mark.mark_day == today
+
+
+def call_state(marks: Sequence[ClientCallMark], today: date, viewer_user_id: int | None) -> dict[str, Any] | None:
+    """What the list says about the calls of a person's current pause; the latest mark decides.
+
+    Args:
+        marks: the marks of the pause, oldest first (`pause_marks`).
+        viewer_user_id: who the answer is for; it decides `can_cancel`.
+    """
+    if not marks:
+        return None
+    latest = marks[-1]
+    return {
+        'mark_id': latest.id,
+        'outcome': latest.outcome,
+        'mark_day': latest.mark_day.isoformat(),
+        'return_on': latest.return_on.isoformat() if latest.return_on else None,
+        'hidden': latest.return_on is None or today < latest.return_on,
+        'attempts': no_answer_streak([mark.outcome for mark in marks]),
+        'author': latest.author_name,
+        'can_cancel': may_cancel_call(latest, viewer_user_id, today),
+    }
+
+
+def _person_of_card(card: Any = Client) -> Any:
+    """The phone of a card as a person is told by it, or the card itself when it has no usable phone.
+
+    The phone is compared without its leading plus: that is the only way the same number is written twice in
+    YClients (`+7…` and `7…`).
+    """
+    phone = func.ltrim(func.coalesce(card.phone, ''), '+')
+    return case(
+        (func.length(phone) >= MIN_PHONE_DIGITS, phone),
+        else_=literal('card:').concat(cast(card.id, String)),
+    )
+
+
 def _person_columns() -> tuple[Any, Any, Any]:
     """The three columns that make a person: network, a stand-in for a branch outside any network, phone.
 
-    The phone is compared without its leading plus: that is the only way the same number is written twice in
-    YClients (`+7…` and `7…`). A branch that no `portal_branches` row gives to a network is a network of its own,
-    so its clients never merge with anybody else's by phone.
+    A branch that no `portal_branches` row gives to a network is a network of its own, so its clients never merge
+    with anybody else's by phone.
     """
-    phone = func.ltrim(func.coalesce(Client.phone, ''), '+')
-    person = case(
-        (func.length(phone) >= MIN_PHONE_DIGITS, phone),
-        else_=literal('card:').concat(cast(Client.id, String)),
-    )
     solo_branch = case((PortalBranch.portal_account_id.is_(None), Appointment.company_id), else_=0)
-    return PortalBranch.portal_account_id, solo_branch, person
+    return PortalBranch.portal_account_id, solo_branch, _person_of_card()
+
+
+def _same_person_as_card(card_id: int | None) -> list[Any]:
+    """A filter that keeps only the visits of whoever the card belongs to, in any network; nothing for `None`."""
+    if card_id is None:
+        return []
+    card = aliased(Client)
+    return [_person_of_card() == select(_person_of_card(card)).where(card.id == card_id).scalar_subquery()]
 
 
 def _branch_still_ours(today: date) -> Any:
@@ -237,7 +359,7 @@ async def network_company_ids(db: AsyncSession, visible_company_ids: list[int] |
 
 
 async def _booked_days(
-    db: AsyncSession, company_ids: list[int] | None, today: date
+    db: AsyncSession, company_ids: list[int] | None, today: date, card_id: int | None = None
 ) -> dict[PersonKey, date]:
     """The nearest booking that is still ahead, per person."""
     network, solo_branch, person = _person_columns()
@@ -247,6 +369,7 @@ async def _booked_days(
         business_appointment_condition(),
         reporting_window_clause(Appointment.company_id, Appointment.date),
         _branch_still_ours(today),
+        *_same_person_as_card(card_id),
     ]
     scope = company_scope_clause(Appointment.company_id, None, company_ids)
     if scope is not None:
@@ -269,12 +392,16 @@ async def load_client_people(
     visible_company_ids: list[int] | None,
     *,
     factual_at: Optional[datetime] = None,
+    card_id: int | None = None,
 ) -> list[ClientPerson]:
     """People whose latest visit is in one of the visible branches, each with a status as of the branch day.
 
     The status is read from the person's visits in every branch of the network, including the ones the caller
     may not open: otherwise a client who moved to the neighbouring branch would be «lost» to the first one and
     called back by its manager. Such a person is not returned at all — they belong to the other branch.
+
+    `card_id` reads only whoever that card belongs to (the same phone in another network is another person and
+    comes along), with their whole history: the way to find one list row again without working out everybody.
     """
     factual_at = factual_at if factual_at is not None else factual_now()
     today = factual_branch_date(factual_at)
@@ -308,6 +435,7 @@ async def load_client_people(
             *client_visit_filters(None, company_ids, factual_at),
             Appointment.date.is_not(None),
             _branch_still_ours(today),
+            *_same_person_as_card(card_id),
         )
         .cte('ranked_visits')
     )
@@ -330,7 +458,7 @@ async def load_client_people(
             ).group_by(ranked.c.network, ranked.c.solo_branch, ranked.c.person)
         )
     ).all()
-    booked = await _booked_days(db, company_ids, today)
+    booked = await _booked_days(db, company_ids, today, card_id)
 
     visible = None if visible_company_ids is None else set(visible_company_ids)
     people: list[ClientPerson] = []
@@ -355,6 +483,40 @@ async def load_client_people(
             )
         )
     return people
+
+
+async def load_call_marks(db: AsyncSession, people: Sequence[ClientPerson]) -> dict[PersonKey, list[ClientCallMark]]:
+    """The call marks of the pause each of these people is in, oldest first; nobody without marks is in the answer."""
+    if not people:
+        return {}
+    last_visits = {person.key: person.last_visit for person in people}
+    networks = sorted({key[0] for key in last_visits if key[0] is not None})
+    solo_branches = sorted({key[1] for key in last_visits if key[0] is None})
+    scopes = []
+    if networks:
+        scopes.append(ClientCallMark.portal_account_id.in_(networks))
+    if solo_branches:
+        scopes.append(
+            and_(ClientCallMark.portal_account_id.is_(None), ClientCallMark.solo_branch_id.in_(solo_branches))
+        )
+    # No pause of these people began earlier: the marks of pauses long over are not read at all.
+    filters = [or_(*scopes), ClientCallMark.last_visit >= min(last_visits.values())]
+    if len(last_visits) == 1:
+        # One person (a mark being written): their marks only, not every mark of the network since their last visit.
+        filters.append(ClientCallMark.person_key == next(iter(last_visits))[2])
+    rows = (
+        await db.scalars(
+            select(ClientCallMark).where(*filters).order_by(ClientCallMark.marked_at, ClientCallMark.id)
+        )
+    ).all()
+    by_person: dict[PersonKey, list[ClientCallMark]] = {}
+    for mark in rows:
+        by_person.setdefault((mark.portal_account_id, mark.solo_branch_id, mark.person_key), []).append(mark)
+    return {
+        key: marks
+        for key, person_marks in by_person.items()
+        if key in last_visits and (marks := pause_marks(person_marks, last_visits[key]))
+    }
 
 
 async def fetch_client_status_counters(
@@ -394,12 +556,19 @@ async def fetch_client_status_list(
     visible_company_ids: list[int] | None,
     status: str,
     *,
+    viewer_user_id: int | None = None,
     factual_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Names and phones of the people holding a status: personal data, read only for the rows it returns."""
+    """Names and phones of the people holding a status: personal data, read only for the rows it returns.
+
+    Every row says how the calls of the person's current pause went (`call`, see `call_state`); people a mark hides
+    today stay in the answer, flagged, so that a wrong mark can be found and corrected. `viewer_user_id` is who the
+    list is for: it decides which marks they may cancel.
+    """
     if status not in LISTED_STATUSES:
         raise ValueError('unknown client status')
     factual_at = factual_at if factual_at is not None else factual_now()
+    today = factual_branch_date(factual_at)
     people = sorted(
         (
             person
@@ -409,6 +578,8 @@ async def fetch_client_status_list(
         key=_list_order,
     )
     shown = people[:MAX_LIST_ROWS]
+    marks = await load_call_marks(db, people)
+    calls = {key: call_state(person_marks, today, viewer_user_id) for key, person_marks in marks.items()}
 
     cards: dict[int, Any] = {}
     staff_names: dict[int, str] = {}
@@ -442,9 +613,16 @@ async def fetch_client_status_list(
         }
 
     return {
-        'today': factual_branch_date(factual_at).isoformat(),
+        'today': today.isoformat(),
         'status': status,
         'total': len(people),
+        # How many of them a call mark keeps out of the list today; the counters do not know about marks.
+        'hidden': sum(1 for call in calls.values() if call['hidden']),
+        # The days «перезвонить» may be set to.
+        'callback_days': {
+            'min': (today + timedelta(days=1)).isoformat(),
+            'max': (today + timedelta(days=CALL_CALLBACK_MAX_DAYS)).isoformat(),
+        },
         'rows': [
             {
                 'client_id': person.client_id,
@@ -458,6 +636,7 @@ async def fetch_client_status_list(
                 'branch': branch_titles.get(person.company_id),
                 'staff': staff_names.get(person.staff_id) if person.staff_id is not None else None,
                 'booked_date': person.booked_date.isoformat() if person.booked_date else None,
+                'call': calls.get(person.key),
             }
             for person in shown
         ],
@@ -465,14 +644,21 @@ async def fetch_client_status_list(
 
 
 __all__ = [
+    'CALL_OUTCOMES',
     'LISTED_STATUSES',
     'MAX_LIST_ROWS',
     'RULES',
     'STATUS_ORDER',
     'ClientPerson',
+    'call_return_day',
+    'call_state',
     'classify',
     'fetch_client_status_counters',
     'fetch_client_status_list',
+    'load_call_marks',
     'load_client_people',
+    'may_cancel_call',
     'network_company_ids',
+    'no_answer_streak',
+    'pause_marks',
 ]

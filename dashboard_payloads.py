@@ -2,11 +2,12 @@
 
 import re
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, model_validator
 
 from api_types import INT32_MAX, INT32_MIN, MAX_BODY_ITEMS, Int32Id
+from client_statuses import CALL_OUTCOMES
 
 
 class MetricVisibilityPayload(BaseModel):
@@ -184,3 +185,13 @@ class KpiGroupsPayload(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError('duplicate group id')
         return self
+
+
+class ClientCallPayload(BaseModel):
+    """How a call to a client of the «Клиенты» lists went. The server works out everything else about the mark."""
+
+    # The card of the list row.
+    client_id: Int32Id
+    outcome: Literal[CALL_OUTCOMES]
+    # The day the client asked to be called on: with «перезвонить» and only with it.
+    callback_day: IsoDay = None

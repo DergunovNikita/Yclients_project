@@ -91,7 +91,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     # exists (the panel sends the role's whole map). A row saved earlier has no such key and follows the default.
     Capability(
         'clients.lists',
-        'Статусы клиентов и списки с именами и телефонами',
+        'Статусы клиентов, списки с именами и телефонами, отметки звонков',
         'clients',
         ('branch_admin', 'manager'),
         ('branch_admin', 'manager', 'admin'),

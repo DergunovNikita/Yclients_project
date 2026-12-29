@@ -1,6 +1,7 @@
 // An administrator the owner gave the client lists to (`clients.lists` in the access panel). The role reads its own
 // row in other places, so the page must neither keep the «Клиенты» tab from it nor ask for «my clients»: the list is
-// the branch's. One file = one page (ES modules evaluate once), so this user does not fit into the other page files.
+// the branch's. The same right is the right to mark how a call went: the administrators are the ones who call.
+// One file = one page (ES modules evaluate once), so this user does not fit into the other page files.
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 
@@ -18,6 +19,14 @@ const ADMINISTRATOR = {
 };
 const STATUSES = 'GET /dashboard/clients/statuses';
 const LIST = 'GET /dashboard/clients/list';
+const MARK = 'POST /dashboard/clients/calls';
+const CANCEL = 'DELETE /dashboard/clients/calls/31';
+const MARKED = {
+  mark_id: 31, outcome: 'no_answer', mark_day: '2026-12-15', return_on: '2026-12-17', hidden: true, attempts: 1,
+  author: 'Front Desk', can_cancel: true,
+};
+// What the server holds about the calls of the one client: the list is drawn from it, the writes change it.
+let serverCall = null;
 
 const routes = {
   'GET /auth/me': () => ({ data: ADMINISTRATOR }),
@@ -30,15 +39,31 @@ const routes = {
   }),
   [LIST]: () => ({
     data: {
-      status: 'cooling', total: 1, rows: [{ client_id: 1, name: 'Anton Client', phone: '+79160000001', visits: 4 }],
+      today: '2026-12-15',
+      status: 'cooling',
+      total: 1,
+      hidden: serverCall?.hidden ? 1 : 0,
+      callback_days: { min: '2026-12-16', max: '2027-03-15' },
+      rows: [{ client_id: 1, name: 'Anton Client', phone: '+79160000001', visits: 4, call: serverCall }],
     },
   }),
+  [MARK]: () => {
+    serverCall = MARKED;
+    return { data: { call: serverCall } };
+  },
+  [CANCEL]: () => {
+    serverCall = null;
+    return { data: { call: null } };
+  },
 };
 
 let page;
 const byId = (id) => page.document.getElementById(id);
 const tab = () => page.document.querySelector('[data-view-link="clients"]');
 const status = () => page.document.querySelector('#clients-statuses button[data-status="cooling"]');
+const click = (element) => element.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+const callRow = () => page.document.querySelector('#clients-list-table tr.client-call-row[data-client-id="1"]');
+const listed = () => page.document.querySelector('#clients-list-table tr.client-row');
 
 before(async () => {
   // The link an administrator is sent, or a reload on the tab: the page starts on «Клиенты».
@@ -65,6 +90,36 @@ test('the counters and the list are asked for the branch, never for the administ
   assert.equal(queries.flat().some((name) => name.startsWith('staff')), false);
   // The role never needs the staff list for this tab: asking for it would be the start of a personal clamp.
   assert.equal(page.requestsTo('GET /dashboard/staff').length, 0);
+});
+
+test('the administrator marks how a call went with a button under the client, and only the card and the outcome leave the page', async () => {
+  click(callRow().querySelector('button[data-call-outcome="no_answer"]'));
+  await until(() => callRow().querySelector('button[data-call-cancel]'), 'the mark to be drawn');
+
+  assert.deepEqual(page.requestsTo(MARK).map((request) => request.body), [{ client_id: 1, outcome: 'no_answer' }]);
+  assert.deepEqual(page.requestsTo(MARK).map((request) => request.query), [{}]);
+  // Still in view, so that a wrong press can be taken back.
+  assert.ok(listed());
+});
+
+test('a marked client is gone from the list the next time it is read', async () => {
+  const reads = page.requestsTo(LIST).length;
+  click(byId('clients-load'));
+  await until(() => page.requestsTo(LIST).length > reads && !listed(), 'the list without the marked client');
+
+  assert.equal(byId('clients-view').textContent.includes('Anton Client'), false);
+});
+
+test('the switch shows the marked client again, and the cancel takes the mark back', async () => {
+  byId('clients-show-marked').checked = true;
+  byId('clients-show-marked').dispatchEvent(new page.window.Event('change', { bubbles: true }));
+  assert.ok(listed());
+
+  click(callRow().querySelector('button[data-call-cancel]'));
+  await until(() => callRow().querySelector('button[data-call-outcome]'), 'the outcome buttons to come back');
+
+  assert.equal(page.requestsTo(CANCEL).length, 1);
+  assert.equal(page.requestsTo(CANCEL)[0].body, null);
 });
 
 test('every request the page made was one the test knew', () => {

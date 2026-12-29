@@ -28,6 +28,7 @@ import {
   setSelectedPortalAccountId,
 } from './auth.js';
 import {
+  deleteJson as sharedDeleteJson,
   fetchJson as sharedFetchJson,
   isSupersededRequest,
   patchJson as sharedPatchJson,
@@ -358,6 +359,8 @@ const clientsView = createClientsView({
   root: els.clientsView,
   host: {
     fetchJson,
+    postJson,
+    deleteJson,
     fillBranchSelect,
     setFilterLoading,
     showError,
@@ -366,6 +369,8 @@ const clientsView = createClientsView({
     viewLoadHost: () => viewLoadHost,
     branchOptions: () => branchOptions,
     today: () => inputDateValue(branchToday()),
+    // The demo network is read-only: nothing that writes is drawn there, as with the editors.
+    readOnly: () => currentUser?.is_demo === true,
   },
 });
 // The own staff rows of a personal account holding administrator rows in several branches, once startSession found it: its branch
@@ -670,6 +675,10 @@ function postJson(path, body, options = {}) {
 
 function patchJson(path, body, options = {}) {
   return sharedPatchJson(path, body, requestOptions(options));
+}
+
+function deleteJson(path, options = {}) {
+  return sharedDeleteJson(path, requestOptions(options));
 }
 
 function defaultDates(filter) {

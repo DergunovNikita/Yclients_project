@@ -1,5 +1,5 @@
 // The «Клиенты» view on its own: the real index.html (happy-dom), the real request scopes, sorting and loaders, and a
-// scripted host that answers the two routes. What the server said is whatever the test says at that moment.
+// scripted host that answers the routes of the view. What the server said is whatever the test says at that moment.
 import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach } from 'node:test';
 
@@ -11,6 +11,7 @@ await bootPage.close();
 
 const STATUSES = '/dashboard/clients/statuses';
 const LIST = '/dashboard/clients/list';
+const CALLS = '/dashboard/clients/calls';
 const RULES = { new_client_days: 60, archive_days: 777, regular_min_visits: 4 };
 const counters = (more = {}) => ({
   today: '2026-12-27',
@@ -37,7 +38,26 @@ const person = (id, name, more = {}) => ({
   booked_date: null,
   ...more,
 });
-const list = (status, rows, total = rows.length) => ({ today: '2026-12-27', status, total, rows });
+const list = (status, rows, total = rows.length) => ({
+  today: '2026-12-27',
+  status,
+  total,
+  hidden: rows.filter((row) => row.call?.hidden).length,
+  callback_days: { min: '2026-12-28', max: '2027-03-27' },
+  rows,
+});
+// What the server says about the calls of a person's pause: by default a call nobody answered today, which hides them.
+const call = (more = {}) => ({
+  mark_id: 7,
+  outcome: 'no_answer',
+  mark_day: '2026-12-27',
+  return_on: '2026-12-29',
+  hidden: true,
+  attempts: 1,
+  author: 'Maria Desk',
+  can_cancel: true,
+  ...more,
+});
 const BRANCHES = [
   { id: 1, title: 'Alpha' },
   { id: 2, title: 'Beta', reporting_end_date: '2026-12-27' },
@@ -52,14 +72,24 @@ let answers;
 let errors;
 // The one message of the page, as main.js keeps it: the latest one, with the retry it offers.
 let pageMessage;
+let readOnly;
 
 const byId = (id) => doc.getElementById(id);
 const click = (element) => element.dispatchEvent(new page.window.MouseEvent('click', { bubbles: true, cancelable: true }));
 const fire = (element, type) => element.dispatchEvent(new page.window.Event(type, { bubbles: true }));
 const statusButton = (code) => byId('clients-statuses').querySelector(`button[data-status="${code}"]`);
-const shownNames = () => [...byId('clients-list-table').querySelectorAll('tbody tr')]
+const shownNames = () => [...byId('clients-list-table').querySelectorAll('tbody tr.client-row')]
   .map((row) => row.querySelector('td').textContent);
-const callsTo = (path) => calls.filter((call) => call.path === path);
+const callsTo = (path) => calls.filter((request) => request.path === path);
+const writes = () => calls.filter((request) => request.method);
+const callRow = (id) => byId('clients-list-table').querySelector(`tbody tr.client-call-row[data-client-id="${id}"]`);
+const outcomeButton = (id, outcome) => callRow(id).querySelector(`button[data-call-outcome="${outcome}"]`);
+const offeredOutcomes = (id) => [...callRow(id).querySelectorAll('button[data-call-outcome]')]
+  .map((button) => button.getAttribute('data-call-outcome'));
+const showMarked = (on) => {
+  byId('clients-show-marked').checked = on;
+  fire(byId('clients-show-marked'), 'change');
+};
 const settle = () => new Promise((resolve) => { setImmediate(resolve); });
 
 function chooseBranches(...ids) {
@@ -91,6 +121,19 @@ function build() {
         if (data instanceof Error) throw data;
         return { data };
       },
+      postJson: async (path, body) => {
+        calls.push({ method: 'POST', path, body });
+        const data = await answers.mark(body);
+        if (data instanceof Error) throw data;
+        return { data };
+      },
+      deleteJson: async (path) => {
+        calls.push({ method: 'DELETE', path });
+        const data = await answers.cancel(path);
+        if (data instanceof Error) throw data;
+        return { data };
+      },
+      readOnly: () => readOnly,
       fillBranchSelect: (select, branches) => {
         select.innerHTML = branches.map((branch) => `<option value="${branch.id}">${branch.title}</option>`).join('');
       },
@@ -123,9 +166,12 @@ beforeEach(() => {
   calls = [];
   errors = [];
   pageMessage = null;
+  readOnly = false;
   answers = {
     [STATUSES]: () => counters(),
     [LIST]: ({ status }) => list(status, [person(1, 'Anton'), person(2, 'Boris')]),
+    mark: ({ outcome }) => ({ call: call({ outcome }) }),
+    cancel: () => ({ call: null }),
   };
   build();
 });
@@ -467,4 +513,458 @@ test('the explanation has a sentence for every status and every term it lists, f
   assert.deepEqual([...terms, ...sentences].filter((text) => !text || text.includes('clients.')), []);
   assert.equal(sentences.length, terms.length);
   assert.equal(sentences.some((sentence) => sentence.includes(String(RULES.archive_days))), true);
+});
+
+// --- the call log ------------------------------------------------------------------------------------------------
+
+const openRegulars = async () => {
+  await view.load();
+  click(statusButton('regular'));
+  await settle();
+};
+const refusal = (status, detail) => Object.assign(new Error(detail), { status });
+
+test('an outcome pressed under a client sends who and what, and nothing else about them', async () => {
+  await openRegulars();
+
+  click(outcomeButton(2, 'refused'));
+  await settle();
+
+  assert.deepEqual(writes(), [{ method: 'POST', path: CALLS, body: { client_id: 2, outcome: 'refused' } }]);
+});
+
+test('a client marked a moment ago stays in view with the way back, and is out of the list when it is read again', async () => {
+  await openRegulars();
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton', { call: call() }), person(2, 'Boris')]);
+
+  click(outcomeButton(1, 'no_answer'));
+  await settle();
+
+  assert.deepEqual(shownNames(), ['Anton', 'Boris']);
+  assert.deepEqual(offeredOutcomes(1), []);
+  assert.ok(callRow(1).querySelector('button[data-call-cancel]'));
+
+  click(byId('clients-load'));
+  await settle();
+  await settle();
+
+  assert.deepEqual(shownNames(), ['Boris']);
+});
+
+test('the switch brings the clients hidden by marks back into the table and takes them away again', async () => {
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton', { call: call() }), person(2, 'Boris')]);
+  await openRegulars();
+  assert.deepEqual(shownNames(), ['Boris']);
+
+  showMarked(true);
+  assert.deepEqual(shownNames(), ['Anton', 'Boris']);
+
+  showMarked(false);
+  assert.deepEqual(shownNames(), ['Boris']);
+});
+
+test('the list says how many clients the marks hide, and the number follows a mark and its cancel', async () => {
+  const hiddenInHeader = () => byId('clients-list-meta').textContent.replace(/\D+/g, ' ').trim().split(' ');
+  answers[LIST] = ({ status }) => list(status, [
+    person(1, 'Anton', { call: call() }), person(2, 'Boris'), person(3, 'Viktor'),
+  ]);
+  await openRegulars();
+  // Two in the table, one hidden.
+  assert.deepEqual(hiddenInHeader(), ['2', '1']);
+
+  click(outcomeButton(2, 'refused'));
+  await settle();
+  assert.deepEqual(hiddenInHeader(), ['2', '2']);
+
+  click(callRow(2).querySelector('button[data-call-cancel]'));
+  await settle();
+  assert.deepEqual(hiddenInHeader(), ['2', '1']);
+});
+
+test('a cancel takes back that very mark and the client can be marked again', async () => {
+  await openRegulars();
+  answers.mark = () => ({ call: call({ mark_id: 41 }) });
+  click(outcomeButton(1, 'no_answer'));
+  await settle();
+
+  click(callRow(1).querySelector('button[data-call-cancel]'));
+  await settle();
+
+  assert.deepEqual(writes().at(-1), { method: 'DELETE', path: `${CALLS}/41` });
+  assert.deepEqual(offeredOutcomes(1), ['booked', 'callback', 'no_answer', 'refused']);
+});
+
+test('a mark of somebody else or of another day offers no cancel, only another outcome', async () => {
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton', { call: call({ can_cancel: false }) })]);
+  await openRegulars();
+  showMarked(true);
+
+  assert.equal(callRow(1).querySelector('button[data-call-cancel]'), null);
+  click(callRow(1).querySelector('button[data-call-open]'));
+  click(outcomeButton(1, 'booked'));
+  await settle();
+
+  assert.deepEqual(writes(), [{ method: 'POST', path: CALLS, body: { client_id: 1, outcome: 'booked' } }]);
+});
+
+test('«call back» asks for the day before anything is sent, within the days the server offered', async () => {
+  await openRegulars();
+
+  click(outcomeButton(1, 'callback'));
+
+  assert.deepEqual(writes(), []);
+  const day = callRow(1).querySelector('input[type="date"]');
+  assert.deepEqual([day.getAttribute('min'), day.getAttribute('max')], ['2026-12-28', '2027-03-27']);
+
+  day.value = '2027-01-12';
+  callRow(1).querySelector('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+
+  assert.deepEqual(writes(), [{
+    method: 'POST', path: CALLS, body: { client_id: 1, outcome: 'callback', callback_day: '2027-01-12' },
+  }]);
+});
+
+test('a day outside the offered ones is not sent', async () => {
+  await openRegulars();
+  click(outcomeButton(1, 'callback'));
+
+  for (const wrong of ['2026-12-27', '2027-03-28', '']) {
+    callRow(1).querySelector('input[type="date"]').value = wrong;
+    callRow(1).querySelector('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }));
+  }
+  await settle();
+
+  assert.deepEqual(writes(), []);
+});
+
+test('a «call back» that failed keeps the chosen day in the field, and saving again sends that day', async () => {
+  const dayField = () => callRow(1).querySelector('input[type="date"]');
+  const save = () => callRow(1).querySelector('form')
+    .dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }));
+  answers.mark = () => new Error('temporarily unavailable');
+  await openRegulars();
+  click(outcomeButton(1, 'callback'));
+  dayField().value = '2027-01-12';
+
+  save();
+  await settle();
+
+  // The row was drawn again around the failed write: the day must not fall back to the first offered one.
+  assert.equal(dayField().value, '2027-01-12');
+
+  save();
+  await settle();
+
+  assert.deepEqual(writes().map((request) => request.body.callback_day), ['2027-01-12', '2027-01-12']);
+});
+
+test('only one client has its day or outcomes unfolded at a time, and «back» folds them', async () => {
+  await openRegulars();
+
+  click(outcomeButton(1, 'callback'));
+  click(outcomeButton(2, 'callback'));
+
+  assert.equal(callRow(1).querySelector('input[type="date"]'), null);
+  assert.ok(callRow(2).querySelector('input[type="date"]'));
+
+  click(callRow(2).querySelector('button[data-call-close]'));
+
+  assert.equal(callRow(2).querySelector('input[type="date"]'), null);
+  assert.deepEqual(offeredOutcomes(2), ['booked', 'callback', 'no_answer', 'refused']);
+});
+
+test('a second press while a mark is on its way sends nothing', async () => {
+  const slow = deferred();
+  answers.mark = () => slow.promise;
+  await openRegulars();
+
+  click(outcomeButton(1, 'refused'));
+  click(outcomeButton(1, 'refused'));
+  click(outcomeButton(1, 'booked'));
+  // Another client is not held up by it.
+  click(outcomeButton(2, 'booked'));
+  slow.resolve({ call: call() });
+  await settle();
+
+  assert.deepEqual(writes().map((request) => request.body), [
+    { client_id: 1, outcome: 'refused' }, { client_id: 2, outcome: 'booked' },
+  ]);
+});
+
+test('a mark that failed says so, and its repeat sends the same mark and takes the message away', async () => {
+  answers.mark = () => new Error('temporarily unavailable');
+  await openRegulars();
+
+  click(outcomeButton(1, 'refused'));
+  await settle();
+
+  assert.equal(pageMessage?.message, 'temporarily unavailable');
+  assert.deepEqual(offeredOutcomes(1), ['booked', 'callback', 'no_answer', 'refused']);
+  answers.mark = () => ({ call: call({ outcome: 'refused', return_on: null }) });
+
+  await pageMessage.retry();
+
+  assert.deepEqual(writes().map((request) => request.body), [
+    { client_id: 1, outcome: 'refused' }, { client_id: 1, outcome: 'refused' },
+  ]);
+  assert.equal(pageMessage, null);
+  assert.ok(callRow(1).querySelector('button[data-call-cancel]'));
+});
+
+test('a mark of another client that goes through leaves the message and the repeat of the failed one', async () => {
+  answers.mark = () => new Error('temporarily unavailable');
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+  await settle();
+  answers.mark = () => ({ call: call() });
+
+  click(outcomeButton(2, 'booked'));
+  await settle();
+
+  assert.equal(pageMessage?.message, 'temporarily unavailable');
+  await pageMessage.retry();
+  assert.deepEqual(writes().map((request) => request.body), [
+    { client_id: 1, outcome: 'refused' }, { client_id: 2, outcome: 'booked' }, { client_id: 1, outcome: 'refused' },
+  ]);
+  assert.equal(pageMessage, null);
+});
+
+test('a mark the server no longer takes because the list is behind reads the list again instead of offering a repeat', async () => {
+  const cases = [
+    [() => click(outcomeButton(1, 'refused')), refusal(404, 'Client is not in the lists of your branches')],
+    [() => click(callRow(1).querySelector('button[data-call-cancel]')), refusal(404, 'Call mark not found')],
+    [
+      () => click(callRow(1).querySelector('button[data-call-cancel]')),
+      refusal(403, 'Only the author can cancel a call mark, on the day it was made'),
+    ],
+  ];
+  for (const [press, error] of cases) {
+    answers[LIST] = ({ status }) => list(status, [person(1, 'Anton')]);
+    answers.mark = () => ({ call: call() });
+    await openRegulars();
+    if (error.message !== 'Client is not in the lists of your branches') {
+      click(outcomeButton(1, 'no_answer'));
+      await settle();
+    }
+    answers.mark = () => error;
+    answers.cancel = () => error;
+    const listsRead = callsTo(LIST).length;
+
+    press();
+    await settle();
+    await settle();
+
+    assert.equal(callsTo(LIST).length, listsRead + 1, error.message);
+    assert.equal(pageMessage?.retry ?? null, null, error.message);
+    // Said in the page's words, not in the server's English.
+    assert.notEqual(pageMessage?.message, error.message);
+    click(statusButton('regular'));
+  }
+});
+
+test('a refusal that is not about a stale list is shown as it came', async () => {
+  answers.mark = () => refusal(403, 'Client lists are not allowed for this role');
+  await openRegulars();
+
+  click(outcomeButton(1, 'refused'));
+  await settle();
+
+  assert.equal(pageMessage?.message, 'Client lists are not allowed for this role');
+  assert.equal(callsTo(LIST).length, 1);
+});
+
+test('a 404 of a route that is not served is a failed mark with a repeat, not a stale list', async () => {
+  const notServed = refusal(404, 'The data could not be loaded');
+  const presses = [
+    () => click(outcomeButton(1, 'refused')),
+    () => click(callRow(1).querySelector('button[data-call-cancel]')),
+  ];
+  for (const press of presses) {
+    answers.mark = () => ({ call: call() });
+    await openRegulars();
+    if (press === presses[1]) {
+      click(outcomeButton(1, 'no_answer'));
+      await settle();
+    }
+    answers.mark = () => notServed;
+    answers.cancel = () => notServed;
+    const listsRead = callsTo(LIST).length;
+    const written = writes().length;
+
+    press();
+    await settle();
+    await settle();
+
+    assert.equal(pageMessage?.message, notServed.message);
+    assert.equal(callsTo(LIST).length, listsRead);
+    await pageMessage.retry();
+    assert.equal(writes().length, written + 2);
+    click(statusButton('regular'));
+  }
+});
+
+test('closing the list takes the message of a failed mark away with it', async () => {
+  answers.mark = () => new Error('temporarily unavailable');
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+  await settle();
+
+  click(statusButton('regular'));
+
+  assert.equal(pageMessage, null);
+});
+
+test('a mark answered or failed after its client left the screen draws nothing and says nothing', async () => {
+  for (const answer of [{ call: call() }, new Error('temporarily unavailable')]) {
+    const slow = deferred();
+    answers.mark = () => slow.promise;
+    answers[LIST] = ({ status }) => list(status, status === 'regular' ? [person(1, 'Anton')] : [person(3, 'Viktor')]);
+    await openRegulars();
+    click(outcomeButton(1, 'refused'));
+
+    click(statusButton('at_risk'));
+    await settle();
+    slow.resolve(answer);
+    await settle();
+
+    assert.deepEqual(shownNames(), ['Viktor']);
+    assert.deepEqual(offeredOutcomes(3), ['booked', 'callback', 'no_answer', 'refused']);
+    assert.equal(pageMessage, null);
+    click(statusButton('at_risk'));
+  }
+});
+
+test('a list read again while a mark is on its way does not offer that client a second mark', async () => {
+  const slow = deferred();
+  answers.mark = () => slow.promise;
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+
+  click(byId('clients-load'));
+  await settle();
+  await settle();
+
+  assert.equal(outcomeButton(1, 'booked').disabled, true);
+  assert.equal(outcomeButton(2, 'booked').disabled, false);
+  slow.resolve({ call: call() });
+  await settle();
+});
+
+test('a mark answered after the list was read again shows on the client the fresh list still called unmarked', async () => {
+  const slow = deferred();
+  answers.mark = () => slow.promise;
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+  // The list is read again before the server has stored the mark: it still says nobody called Anton.
+  click(byId('clients-load'));
+  await settle();
+  await settle();
+
+  slow.resolve({ call: call({ outcome: 'refused', return_on: null }) });
+  await settle();
+
+  assert.deepEqual(offeredOutcomes(1), []);
+  assert.ok(callRow(1).querySelector('button[data-call-cancel]'));
+  assert.equal(byId('clients-list-meta').textContent.replace(/\D+/g, ' ').trim(), '2 1');
+});
+
+test('a mark answered after a fresh list already hid its client does not bring them back into the table', async () => {
+  const slow = deferred();
+  answers.mark = () => slow.promise;
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton', { call: call() }), person(2, 'Boris')]);
+  click(byId('clients-load'));
+  await settle();
+  await settle();
+
+  slow.resolve({ call: call() });
+  await settle();
+  fire(byId('clients-list-search'), 'input');
+
+  assert.deepEqual(shownNames(), ['Boris']);
+  assert.equal(byId('clients-list-meta').textContent.replace(/\D+/g, ' ').trim(), '1 1');
+});
+
+test('the repeat of a failed mark sends nothing while another mark of that client is on its way', async () => {
+  answers.mark = () => new Error('temporarily unavailable');
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+  await settle();
+  const slow = deferred();
+  answers.mark = () => slow.promise;
+  click(outcomeButton(1, 'booked'));
+
+  await pageMessage.retry();
+  slow.resolve({ call: call({ outcome: 'booked' }) });
+  await settle();
+
+  assert.deepEqual(writes().map((request) => request.body.outcome), ['refused', 'booked']);
+});
+
+test('a mark answered after the session ended is not drawn for whoever signs in next', async () => {
+  const slow = deferred();
+  answers.mark = () => slow.promise;
+  await openRegulars();
+  click(outcomeButton(1, 'refused'));
+
+  view.resetForSession();
+  await openRegulars();
+  slow.resolve({ call: call() });
+  await settle();
+
+  assert.deepEqual(offeredOutcomes(1), ['booked', 'callback', 'no_answer', 'refused']);
+  assert.equal(outcomeButton(1, 'booked').disabled, false);
+});
+
+test('a client who is back in the list comes with who marked what before, and can be marked again', async () => {
+  answers[LIST] = ({ status }) => list(status, [
+    person(1, 'Anton', { call: call({ hidden: false, attempts: 2 }) }), person(2, 'Boris'),
+  ]);
+  await openRegulars();
+
+  assert.deepEqual(shownNames(), ['Anton', 'Boris']);
+  assert.equal(callRow(1).textContent.includes('Maria Desk'), true);
+  assert.equal(callRow(2).textContent.includes('Maria Desk'), false);
+  assert.deepEqual(offeredOutcomes(1), ['booked', 'callback', 'no_answer', 'refused']);
+});
+
+test('a sentence is there for every way a mark can read, so that no key is printed instead', async () => {
+  const states = [
+    call({ outcome: 'booked' }), call({ outcome: 'callback' }), call(), call({ return_on: null, attempts: 3 }),
+    call({ outcome: 'refused', return_on: null }),
+    call({ outcome: 'booked', hidden: false }), call({ outcome: 'callback', hidden: false }),
+    call({ outcome: 'callback', hidden: false, return_on: '2026-12-27' }), call({ hidden: false }),
+  ];
+  answers[LIST] = ({ status }) => list(status, states.map((state, index) => person(index + 1, `P${index + 1}`, {
+    call: state,
+  })));
+  await openRegulars();
+  showMarked(true);
+
+  const notes = states.map((_, index) => callRow(index + 1).textContent);
+
+  assert.deepEqual(notes.filter((note) => note.includes('clients.')), []);
+  assert.equal(new Set(notes.map((note) => note.split('Maria Desk')[0].trim())).size, states.length);
+  assert.equal(byId('clients-call-hint').textContent.includes('clients.'), false);
+});
+
+test('the demo network draws nothing that writes: no outcome buttons and no switch', async () => {
+  readOnly = true;
+  await openRegulars();
+
+  assert.deepEqual(shownNames(), ['Anton', 'Boris']);
+  assert.equal(callRow(1), null);
+  assert.equal(byId('clients-show-marked-box').hidden, true);
+  assert.equal(byId('clients-call-hint').hidden, true);
+});
+
+test('the end of a session leaves no mark of a call in the page either', async () => {
+  answers[LIST] = ({ status }) => list(status, [person(1, 'Anton', { call: call({ hidden: false }) })]);
+  await openRegulars();
+
+  view.resetForSession();
+
+  assert.equal(byId('clients-view').textContent.includes('Maria Desk'), false);
 });

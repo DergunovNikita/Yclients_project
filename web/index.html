@@ -551,7 +551,12 @@
         </div>
         <div class="clients-list-tools">
           <input type="search" class="clients-list-search" id="clients-list-search" autocomplete="off" data-i18n-attr="placeholder:common.search,aria-label:reports.tableSearch" placeholder="Поиск…" aria-label="Поиск по таблице" />
+          <label class="clients-show-marked" id="clients-show-marked-box" hidden>
+            <input type="checkbox" id="clients-show-marked" />
+            <span data-i18n="clients.showMarked">Показать отмеченных</span>
+          </label>
         </div>
+        <p class="meta clients-hint" id="clients-call-hint" hidden></p>
         <div class="view-loader" hidden></div>
         <div class="table-box-scroll" id="clients-list-box">
           <table id="clients-list-table">

@@ -148,6 +148,101 @@ button.client-status[aria-pressed="true"] {
   color: inherit;
 }
 
+/* The switch sits in the row of the search, as a plain line of text: the dashboard's `label` is an upper-case
+   caption above a field. */
+.clients-show-marked {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+  cursor: pointer;
+}
+
+.clients-show-marked input {
+  width: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--brand);
+}
+
+/* A person is two rows, the data and the call log under it: no line between them. Where no call log is drawn
+   (the read-only demo) the row keeps its line. */
+.client-row:has(+ .client-call-row) td {
+  border-bottom: 0;
+}
+
+.client-call-row td {
+  padding-top: 0;
+}
+
+/* Somebody a mark keeps out of the list, shown again by the switch or kept in view right after the mark. */
+.client-row.is-marked td,
+.client-row.is-marked a {
+  color: var(--muted);
+}
+
+/* The box is the query container of the call log: its buttons wrap within the visible width of the box, however
+   wide the table inside it is, and stay at its left edge when the table is scrolled sideways (a phone). */
+#clients-list-box {
+  container-type: inline-size;
+}
+
+.client-call {
+  position: sticky;
+  left: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  width: fit-content;
+  max-width: calc(100cqw - 16px);
+}
+
+.client-call__note {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.client-call__buttons,
+.client-call__day {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Small buttons: four of them under every person of a long list. The 36px keep a finger's target. */
+.client-call button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.client-call__day label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+}
+
+.client-call__day input {
+  width: auto;
+  min-height: 36px;
+  padding: 4px 8px;
+}
+
+.client-call__day input[aria-invalid="true"] {
+  border-color: var(--danger-border-strong);
+}
+
 @media (max-width: 560px) {
   .clients-toolbar {
     grid-template-columns: minmax(0, 1fr);

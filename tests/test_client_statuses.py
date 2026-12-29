@@ -498,6 +498,7 @@ async def test_the_list_names_the_card_branch_and_master_of_the_latest_visit(asy
         'branch': 'Beta',
         'staff': 'Boris',
         'booked_date': None,
+        'call': None,
     }]
 
 
@@ -562,10 +563,8 @@ def _user(user_id, role, account=1, **extra):
     )
 
 
-@pytest_asyncio.fixture
-async def portal(async_session, client, login_required, freeze_now):
-    """The network with its people logged in, and one client in each branch plus one in the foreign network."""
-    freeze_now(NOW)
+async def seed_portal(async_session):
+    """The network with its people, and one client in each branch plus one in the foreign network."""
     await _network(async_session)
     seed = Seed()
     seed.card(100, ALPHA, '+79160000001', name='Alpha Regular')
@@ -591,6 +590,13 @@ async def portal(async_session, client, login_required, freeze_now):
         Staff(id=105, name='Barber', position='Барбер', company_id=ALPHA, portal_user_id=5),
     ])
     await async_session.commit()
+
+
+@pytest_asyncio.fixture
+async def portal(async_session, client, login_required, freeze_now):
+    """The seeded network (`seed_portal`) behind a client that has to log in, on the branch day `TODAY`."""
+    freeze_now(NOW)
+    await seed_portal(async_session)
     return client
 
 
