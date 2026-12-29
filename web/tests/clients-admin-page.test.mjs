@@ -49,7 +49,7 @@ before(async () => {
 
 after(() => page?.close());
 
-test('the tab is on the tab bar and its link opens the clients view, not the overview', () => {
+test('the section is in the side menu and its address opens the clients view, not the overview', () => {
   assert.equal(tab().hidden, false);
   assert.equal(byId('clients-view').hidden, false);
   assert.equal(byId('clients-view').classList.contains('active'), true);
