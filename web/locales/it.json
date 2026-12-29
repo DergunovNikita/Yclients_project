@@ -663,8 +663,6 @@
     "jumpStatuses": "Stati",
     "jumpList": "Elenco",
     "rulesTitle": "Come si calcolano gli stati",
-    "rhythmTerm": "Ritmo personale",
-    "rhythmRule": "La pausa abituale tra le visite di questa persona: quella centrale tra le sue ultime pause, almeno {min_rhythm_days} e al massimo {max_rhythm_days} giorni. Per chi è venuto una sola volta il ritmo è di {default_rhythm_days} giorni.",
     "status": {
       "new": "Nuovo",
       "starting": "Inizia a venire",
@@ -676,16 +674,24 @@
       "one_time": "Venuto una volta",
       "archive": "Archivio"
     },
+    "ruleTerm": {
+      "rhythm": "Ritmo personale",
+      "late": "Ritardo",
+      "origin": "Da dove vengono i numeri"
+    },
     "rule": {
-      "new": "È venuto una volta, non più di {new_client_days} giorni fa.",
-      "starting": "Meno di {regular_min_visits} visite finora, viene con il suo ritmo.",
-      "regular": "{regular_min_visits} visite o più, viene con il suo ritmo.",
-      "returned": "È venuto dopo una pausa di {return_gap_days} giorni o più. La prossima visita dirà se resta.",
-      "cooling": "La pausa si allunga: è passato più di {cooling_factor} del suo ritmo.",
-      "at_risk": "Più di {at_risk_factor} dei suoi ritmi senza una visita.",
-      "lost": "Più di {lost_factor} dei suoi ritmi senza una visita, ma meno di un anno.",
-      "one_time": "È venuto una volta e non è tornato: sono passati più di {new_client_days} giorni.",
-      "archive": "Nessuna visita da più di un anno ({archive_days} giorni). Solo il numero, senza elenco."
+      "new": "È venuto una volta, non più di {new_client_days} giorni fa. Entro un anno torna circa {new_of_ten} su 10 di questi clienti.",
+      "starting": "{few_visits_from}–{few_visits_to} visite, l'ultima non più di {few_on_track_days} giorni fa. Entro un anno torna circa {starting_of_ten} su 10.",
+      "regular": "{regular_min_visits} visite o più; la pausa abituale non è ancora passata, oppure è in ritardo sul suo ritmo di non più di {regular_on_track_late_days} giorni. Entro un anno torna circa {regular_of_ten} su 10.",
+      "returned": "L'ultima visita è arrivata dopo una pausa di {return_gap_days} giorni o più. Lo stato resta finché per i tempi sarebbe «Inizia a venire» o «Abituale»; la prossima visita dirà se resta.",
+      "cooling": "{few_visits_from}–{few_visits_to} visite: da {few_cooling_from_days} a {few_cooling_days} giorni dall'ultima — entro un anno torna circa {few_cooling_of_ten} su 10. {regular_min_visits} visite o più: in ritardo sul suo ritmo di {regular_cooling_from_late_days}–{regular_cooling_late_days} giorni — circa {regular_cooling_of_ten} su 10.",
+      "at_risk": "{few_visits_from}–{few_visits_to} visite: da {few_at_risk_from_days} a {few_at_risk_days} giorni dall'ultima — entro un anno torna circa {few_at_risk_of_ten} su 10. {regular_min_visits} visite o più: in ritardo sul suo ritmo di {regular_at_risk_from_late_days}–{regular_at_risk_late_days} giorni — circa {regular_at_risk_of_ten} su 10.",
+      "lost": "{few_visits_from}–{few_visits_to} visite: più di {few_at_risk_days} giorni dall'ultima — entro un anno torna circa {few_lost_of_ten} su 10. {regular_min_visits} visite o più: in ritardo sul suo ritmo di più di {regular_at_risk_late_days} giorni — circa {regular_lost_of_ten} su 10. Non è ancora passato un anno senza visite.",
+      "one_time": "È venuto una volta e non è tornato: sono passati più di {new_client_days} giorni. Entro un anno torna circa {one_time_of_ten} su 10.",
+      "archive": "Nessuna visita da più di un anno ({archive_days} giorni). Solo il numero, senza elenco.",
+      "rhythm": "La pausa abituale tra le visite di questa persona: quella centrale tra le sue ultime pause (se ne prendono al massimo {rhythm_gaps}), almeno {min_rhythm_days} e al massimo {max_rhythm_days} giorni. Si calcola da {regular_min_visits} visite in su; con meno visite le pause sono troppo poche e guardiamo solo i giorni dall'ultima visita.",
+      "late": "Quanti giorni sono passati oltre il ritmo personale: giorni senza visite meno il ritmo personale, entrambi i numeri sono nell'elenco. Se i giorni senza visite sono meno del ritmo, non c'è ritardo.",
+      "origin": "I limiti vengono dalla storia della rete stessa: sono i giorni dopo i quali la probabilità che un cliente torni entro un anno scende sotto {on_track_chance_pct}%, {cooling_chance_pct}% e {at_risk_chance_pct}%. «Circa N su 10» è quanti di questi clienti sono davvero tornati entro un anno."
     },
     "listCount": "Clienti: {count}",
     "listCut": "Sono mostrati i primi {shown} di {total}. Scegli una sede per restringere l'elenco.",

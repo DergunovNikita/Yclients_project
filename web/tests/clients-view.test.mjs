@@ -11,7 +11,7 @@ await bootPage.close();
 
 const STATUSES = '/dashboard/clients/statuses';
 const LIST = '/dashboard/clients/list';
-const RULES = { new_client_days: 45, cooling_factor: 1.3, regular_min_visits: 4 };
+const RULES = { new_client_days: 60, archive_days: 777, regular_min_visits: 4 };
 const counters = (more = {}) => ({
   today: '2026-12-27',
   active_clients: 3,
@@ -449,10 +449,22 @@ test('a name is found whichever way «ё» is typed, and a phone by its digits h
   assert.deepEqual(names('   '), ['Семён Петров', 'Олег']);
 });
 
-test('the numbers of the rule are written for the page language, a fraction included', () => {
-  const numbers = ruleNumbers({ cooling_factor: 1.3, archive_days: 365 });
+test('the numbers of the rule are written for the page language, and no rule is no numbers', () => {
+  const numbers = ruleNumbers({ regular_min_visits: 4, archive_days: 365 });
 
-  assert.equal(numbers.cooling_factor.replace(',', '.'), '1.3');
-  assert.equal(numbers.archive_days, '365');
+  assert.deepEqual(numbers, { regular_min_visits: '4', archive_days: '365' });
   assert.deepEqual(ruleNumbers(undefined), {});
+});
+
+test('the explanation has a sentence for every status and every term it lists, filled with the server numbers', async () => {
+  await view.load();
+
+  const texts = (tag) => [...byId('clients-rules').querySelectorAll(tag)].map((node) => node.textContent.trim());
+  const terms = texts('dt');
+  const sentences = texts('dd');
+
+  // A term the page lists without its words in the locale file would print the key instead.
+  assert.deepEqual([...terms, ...sentences].filter((text) => !text || text.includes('clients.')), []);
+  assert.equal(sentences.length, terms.length);
+  assert.equal(sentences.some((sentence) => sentence.includes(String(RULES.archive_days))), true);
 });

@@ -32,6 +32,9 @@ const STATUS_EMOJI = {
   archive: '🗄️',
 };
 
+// What the fold-out explains after the statuses: the two yardsticks of the rule and where its numbers come from.
+const RULE_TERMS = ['rhythm', 'late', 'origin'];
+
 const SORT_COLUMNS = {
   name: { value: (row) => row.name },
   visits: { value: (row) => row.visits, firstDir: 'desc' },
@@ -156,12 +159,14 @@ export function createClientsView({ root, host }) {
 
   function renderRules(rules) {
     const numbers = ruleNumbers(rules);
-    const items = Object.keys(STATUS_EMOJI).map((code) => (
-      `<dt><span aria-hidden="true">${STATUS_EMOJI[code]}</span> ${escapeHtml(statusLabel(code))}</dt>`
-      + `<dd>${escapeHtml(t(`clients.rule.${code}`, numbers))}</dd>`
-    ));
-    els.rules.innerHTML = `${items.join('')}<dt>${escapeHtml(t('clients.rhythmTerm'))}</dt>`
-      + `<dd>${escapeHtml(t('clients.rhythmRule', numbers))}</dd>`;
+    const item = (termHtml, code) => `<dt>${termHtml}</dt><dd>${escapeHtml(t(`clients.rule.${code}`, numbers))}</dd>`;
+    els.rules.innerHTML = [
+      ...Object.keys(STATUS_EMOJI).map((code) => item(
+        `<span aria-hidden="true">${STATUS_EMOJI[code]}</span> ${escapeHtml(statusLabel(code))}`,
+        code,
+      )),
+      ...RULE_TERMS.map((code) => item(escapeHtml(t(`clients.ruleTerm.${code}`)), code)),
+    ].join('');
   }
 
   function renderCounters(data) {

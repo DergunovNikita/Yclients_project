@@ -663,8 +663,6 @@
     "jumpStatuses": "Statuses",
     "jumpList": "List",
     "rulesTitle": "How the statuses are worked out",
-    "rhythmTerm": "Own rhythm",
-    "rhythmRule": "The usual break between this person's visits: the middle one of their latest breaks, at least {min_rhythm_days} and at most {max_rhythm_days} days. For somebody seen once the rhythm is taken as {default_rhythm_days} days.",
     "status": {
       "new": "New",
       "starting": "Starting to come",
@@ -676,16 +674,24 @@
       "one_time": "Came once",
       "archive": "Archive"
     },
+    "ruleTerm": {
+      "rhythm": "Own rhythm",
+      "late": "Days late",
+      "origin": "Where the numbers come from"
+    },
     "rule": {
-      "new": "Came once, no more than {new_client_days} days ago.",
-      "starting": "Fewer than {regular_min_visits} visits so far, coming in their own rhythm.",
-      "regular": "{regular_min_visits} visits or more, coming in their own rhythm.",
-      "returned": "Came after a break of {return_gap_days} days or more. The next visit will show whether they stay.",
-      "cooling": "The break is getting long: more than {cooling_factor} of their own rhythm has passed.",
-      "at_risk": "More than {at_risk_factor} of their own rhythms without a visit.",
-      "lost": "More than {lost_factor} of their own rhythms without a visit, but less than a year.",
-      "one_time": "Came once and did not return: more than {new_client_days} days have passed.",
-      "archive": "No visit for more than a year ({archive_days} days). A number only, there is no list."
+      "new": "Came once, no more than {new_client_days} days ago. About {new_of_ten} in 10 such clients come again within a year.",
+      "starting": "{few_visits_from}–{few_visits_to} visits, the latest no more than {few_on_track_days} days ago. About {starting_of_ten} in 10 come again within a year.",
+      "regular": "{regular_min_visits} visits or more; the usual break has not passed yet, or they are no more than {regular_on_track_late_days} days late against their own rhythm. About {regular_of_ten} in 10 come again within a year.",
+      "returned": "The latest visit came after a break of {return_gap_days} days or more. The status holds while the timing would make them «Starting to come» or «Regular»; the next visit will show whether they stay.",
+      "cooling": "{few_visits_from}–{few_visits_to} visits: {few_cooling_from_days} to {few_cooling_days} days since the latest one — about {few_cooling_of_ten} in 10 come again within a year. {regular_min_visits} visits or more: {regular_cooling_from_late_days}–{regular_cooling_late_days} days late against their own rhythm — about {regular_cooling_of_ten} in 10.",
+      "at_risk": "{few_visits_from}–{few_visits_to} visits: {few_at_risk_from_days} to {few_at_risk_days} days since the latest one — about {few_at_risk_of_ten} in 10 come again within a year. {regular_min_visits} visits or more: {regular_at_risk_from_late_days}–{regular_at_risk_late_days} days late against their own rhythm — about {regular_at_risk_of_ten} in 10.",
+      "lost": "{few_visits_from}–{few_visits_to} visits: more than {few_at_risk_days} days since the latest one — about {few_lost_of_ten} in 10 come again within a year. {regular_min_visits} visits or more: more than {regular_at_risk_late_days} days late against their own rhythm — about {regular_lost_of_ten} in 10. Less than a year without a visit so far.",
+      "one_time": "Came once and did not return: more than {new_client_days} days have passed. About {one_time_of_ten} in 10 come again within a year.",
+      "archive": "No visit for more than a year ({archive_days} days). A number only, there is no list.",
+      "rhythm": "The usual break between this person's visits: the middle one of their latest breaks (no more than {rhythm_gaps} are taken), at least {min_rhythm_days} and at most {max_rhythm_days} days. It is worked out from {regular_min_visits} visits on; with fewer there are too few breaks, so we simply look at the days since the latest visit.",
+      "late": "How many days have passed beyond the own rhythm: days without a visit minus the own rhythm, both numbers are in the list. With fewer days without a visit than the rhythm nobody is late.",
+      "origin": "The borders come from the network's own history: they are the days after which the chance that a client comes again within a year drops below {on_track_chance_pct}%, {cooling_chance_pct}% and {at_risk_chance_pct}%. «About N in 10» is how many such clients did come again within a year."
     },
     "listCount": "Clients: {count}",
     "listCut": "The first {shown} of {total} are shown. Pick a branch to narrow the list.",

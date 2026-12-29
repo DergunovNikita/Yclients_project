@@ -1,4 +1,7 @@
-"""Client statuses: one person across the whole network, classified by the rhythm of their own visits.
+"""Client statuses: one person across the whole network, classified by how long ago they last came.
+
+The yardstick is plain days since the last visit while the person is little known, and days late against their
+own rhythm from `REGULAR_MIN_VISITS` visits.
 
 Unlike the client reports, which count a branch card (`Appointment.client_id`), a person here is a phone number
 inside one network (`portal_branches.portal_account_id`): somebody who visits two branches is one client. The
@@ -29,21 +32,50 @@ from dashboard_filters import (
     reporting_window_clause,
 )
 from models import Appointment, Client, Company, PortalBranch, Staff
+from plan_fact_payload import round_half_up_int
 
-# The rhythm of somebody seen once is unknown, so the network's median gap between visits stands in for it.
-DEFAULT_RHYTHM_DAYS = 35
-# A weekly shave and a twice-a-year visitor would otherwise get thresholds nobody could act on.
-MIN_RHYTHM_DAYS = 21
-MAX_RHYTHM_DAYS = 90
+# A person's own rhythm: the median of their latest gaps between visit days, kept inside bounds. A weekly shave and a
+# twice-a-year visitor would otherwise be «late» by a yardstick nobody could act on.
 RHYTHM_GAPS = 5
+MIN_RHYTHM_DAYS = 21
+MAX_RHYTHM_DAYS = 60
 
-NEW_CLIENT_DAYS = 45
-COOLING_FACTOR = 1.3
-AT_RISK_FACTOR = 2
-LOST_FACTOR = 3
-RETURN_GAP_DAYS = 180
+# The yardstick depends on how well the person is known. Each number is the last day its status still holds.
+# The owner approved them on 29.12.2026; they are the days at which the chance of coming back within a year fell below
+# `CHANCE_LEVELS_PCT` on the network's own history (back-test of December 2026), re-derived by hand when he asks.
+#
+# One visit: days since it.
+NEW_CLIENT_DAYS = 60
+# Two or three visits, too few for a rhythm: days since the latest one.
+FEW_ON_TRACK_DAYS = 30
+FEW_COOLING_DAYS = 70
+FEW_AT_RISK_DAYS = 160
+# `REGULAR_MIN_VISITS` visits and more: days late, that is days since the latest visit minus the own rhythm.
 REGULAR_MIN_VISITS = 4
+REGULAR_ON_TRACK_LATE_DAYS = 20
+REGULAR_COOLING_LATE_DAYS = 60
+REGULAR_AT_RISK_LATE_DAYS = 170
 ARCHIVE_DAYS = 365
+# «Came back» takes the place of the on-track status after a gap this long. No part of what was approved on
+# 29.12.2026: the number and the place among the checks stay as they were until the owner decides.
+RETURN_GAP_DAYS = 180
+
+# A status holds while the chance of coming back within a year is not below its level; under the last one is «lost».
+CHANCE_LEVELS_PCT: dict[str, int] = {'on_track': 70, 'cooling': 50, 'at_risk': 25}
+# What the same back-test measured: the share of such clients who came back within a year (snapshots of 2025).
+# The page prints them as «N of 10»; they are facts of that measurement, not a part of the rule.
+RETURNED_WITHIN_YEAR_PCT: dict[str, int] = {
+    'new': 36,
+    'one_time': 10,
+    'starting': 70,
+    'few_cooling': 57,
+    'few_at_risk': 32,
+    'few_lost': 15,
+    'regular': 87,
+    'regular_cooling': 54,
+    'regular_at_risk': 31,
+    'regular_lost': 18,
+}
 
 STATUS_NEW = 'new'
 STATUS_STARTING = 'starting'
@@ -78,17 +110,30 @@ MIN_PHONE_DIGITS = 10
 # YClients attendance of a booking that is still ahead: 0 — expected, 2 — confirmed.
 BOOKED_ATTENDANCE = (0, 2)
 
-RULES: dict[str, Any] = {
-    'default_rhythm_days': DEFAULT_RHYTHM_DAYS,
+# Every number the page's explanation prints, under the name its sentences use: the page has no copy of its own.
+# The first day of a range and «N of 10» are worked out here, next to the numbers they come from.
+RULES: dict[str, int] = {
+    'rhythm_gaps': RHYTHM_GAPS,
     'min_rhythm_days': MIN_RHYTHM_DAYS,
     'max_rhythm_days': MAX_RHYTHM_DAYS,
-    'new_client_days': NEW_CLIENT_DAYS,
-    'cooling_factor': COOLING_FACTOR,
-    'at_risk_factor': AT_RISK_FACTOR,
-    'lost_factor': LOST_FACTOR,
-    'return_gap_days': RETURN_GAP_DAYS,
+    'few_visits_from': 2,
+    'few_visits_to': REGULAR_MIN_VISITS - 1,
     'regular_min_visits': REGULAR_MIN_VISITS,
+    'new_client_days': NEW_CLIENT_DAYS,
+    'few_on_track_days': FEW_ON_TRACK_DAYS,
+    'few_cooling_from_days': FEW_ON_TRACK_DAYS + 1,
+    'few_cooling_days': FEW_COOLING_DAYS,
+    'few_at_risk_from_days': FEW_COOLING_DAYS + 1,
+    'few_at_risk_days': FEW_AT_RISK_DAYS,
+    'regular_on_track_late_days': REGULAR_ON_TRACK_LATE_DAYS,
+    'regular_cooling_from_late_days': REGULAR_ON_TRACK_LATE_DAYS + 1,
+    'regular_cooling_late_days': REGULAR_COOLING_LATE_DAYS,
+    'regular_at_risk_from_late_days': REGULAR_COOLING_LATE_DAYS + 1,
+    'regular_at_risk_late_days': REGULAR_AT_RISK_LATE_DAYS,
+    'return_gap_days': RETURN_GAP_DAYS,
     'archive_days': ARCHIVE_DAYS,
+    **{f'{level}_chance_pct': pct for level, pct in CHANCE_LEVELS_PCT.items()},
+    **{f'{group}_of_ten': int(round_half_up_int(pct / 10)) for group, pct in RETURNED_WITHIN_YEAR_PCT.items()},
 }
 
 PersonKey = tuple[Optional[int], int, str]
@@ -103,15 +148,17 @@ class ClientPerson:
     visit_days: int
     last_visit: date
     days_since: int
-    rhythm_days: int
+    rhythm_days: int | None
     company_id: int
     staff_id: int | None
     client_id: int
     booked_date: date | None
 
 
-def classify(visit_days: int, recent_days: Sequence[date], today: date) -> tuple[str, int, int]:
-    """Status, personal rhythm and days since the last visit.
+def classify(visit_days: int, recent_days: Sequence[date], today: date) -> tuple[str, int | None, int]:
+    """Status, own rhythm and days since the last visit.
+
+    The rhythm is `None` below `REGULAR_MIN_VISITS` visits: the rule does not read it there.
 
     Args:
         visit_days: every day the person has a completed visit on, over their whole history.
@@ -120,24 +167,35 @@ def classify(visit_days: int, recent_days: Sequence[date], today: date) -> tuple
     """
     days_since = max((today - recent_days[0]).days, 0)
     gaps = [(later - earlier).days for later, earlier in zip(recent_days, recent_days[1:])][:RHYTHM_GAPS]
-    rhythm = min(max(median(gaps), MIN_RHYTHM_DAYS), MAX_RHYTHM_DAYS) if gaps else DEFAULT_RHYTHM_DAYS
+    rhythm = None
+    if gaps and visit_days >= REGULAR_MIN_VISITS:
+        # Whole days, so that the two numbers of the list give the status. The half day of a median is dropped:
+        # with whole days since the visit that is exactly the unrounded rule.
+        rhythm = int(min(max(median(gaps), MIN_RHYTHM_DAYS), MAX_RHYTHM_DAYS))
+
     if days_since > ARCHIVE_DAYS:
-        status = STATUS_ARCHIVE
-    elif visit_days <= 1 or not gaps:
-        status = STATUS_NEW if days_since <= NEW_CLIENT_DAYS else STATUS_ONE_TIME
-    elif days_since > LOST_FACTOR * rhythm:
+        return STATUS_ARCHIVE, rhythm, days_since
+    if visit_days <= 1 or not gaps:
+        return (STATUS_NEW if days_since <= NEW_CLIENT_DAYS else STATUS_ONE_TIME), rhythm, days_since
+
+    if rhythm is None:
+        measured, on_track_status = days_since, STATUS_STARTING
+        on_track, cooling, at_risk = FEW_ON_TRACK_DAYS, FEW_COOLING_DAYS, FEW_AT_RISK_DAYS
+    else:
+        # Days late. Coming early makes them negative, which is on track.
+        measured, on_track_status = days_since - rhythm, STATUS_REGULAR
+        on_track, cooling, at_risk = REGULAR_ON_TRACK_LATE_DAYS, REGULAR_COOLING_LATE_DAYS, REGULAR_AT_RISK_LATE_DAYS
+    if measured > at_risk:
         status = STATUS_LOST
-    elif days_since > AT_RISK_FACTOR * rhythm:
+    elif measured > cooling:
         status = STATUS_AT_RISK
-    elif days_since > COOLING_FACTOR * rhythm:
+    elif measured > on_track:
         status = STATUS_COOLING
     elif gaps[0] >= RETURN_GAP_DAYS:
         status = STATUS_RETURNED
-    elif visit_days >= REGULAR_MIN_VISITS:
-        status = STATUS_REGULAR
     else:
-        status = STATUS_STARTING
-    return status, round(rhythm), days_since
+        status = on_track_status
+    return status, rhythm, days_since
 
 
 def _person_columns() -> tuple[Any, Any, Any]:

@@ -1,6 +1,9 @@
 """Client statuses: one person across the network, the status rule, the lists with personal data and who gets them."""
 
+import json
+import re
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -11,17 +14,10 @@ import client_statuses
 from auth_service import create_access_token, hash_password
 from client_statuses import (
     ARCHIVE_DAYS,
-    AT_RISK_FACTOR,
-    COOLING_FACTOR,
-    DEFAULT_RHYTHM_DAYS,
     LISTED_STATUSES,
-    LOST_FACTOR,
-    MAX_RHYTHM_DAYS,
-    MIN_RHYTHM_DAYS,
-    NEW_CLIENT_DAYS,
     REGULAR_MIN_VISITS,
     RETURN_GAP_DAYS,
-    RHYTHM_GAPS,
+    RULES,
     STATUS_ORDER,
     classify,
     fetch_client_status_counters,
@@ -63,61 +59,100 @@ def status_of(days: list[date]) -> str:
 
 
 # --- the rule ----------------------------------------------------------------------------------------------------
+# The numbers below are the table the owner approved on 29.12.2026: the last day a status holds and the first day
+# of the next one. A threshold changed in the code without him fails here.
 
 
-def test_the_same_absence_is_read_by_each_persons_own_rhythm():
-    absence = int(AT_RISK_FACTOR * MIN_RHYTHM_DAYS) + 1
-    frequent = visit_days(MIN_RHYTHM_DAYS, 6, absence)
-    rare = visit_days(60, 6, absence)
-
-    assert status_of(frequent) == 'at_risk'
-    assert status_of(rare) == 'regular'
-
-
-@pytest.mark.parametrize(
-    ('factor', 'inside', 'outside'),
-    [
-        (COOLING_FACTOR, 'regular', 'cooling'),
-        (AT_RISK_FACTOR, 'cooling', 'at_risk'),
-        (LOST_FACTOR, 'at_risk', 'lost'),
-    ],
-)
-def test_a_threshold_is_crossed_on_the_day_after_it(factor, inside, outside):
-    gap = 40
-    edge = int(factor * gap)
-
-    assert status_of(visit_days(gap, 6, edge)) == inside
-    assert status_of(visit_days(gap, 6, edge + 1)) == outside
-
-
-def test_somebody_seen_once_is_new_for_a_while_and_then_a_one_time_client():
-    assert status_of([days_ago(NEW_CLIENT_DAYS)]) == 'new'
-    assert status_of([days_ago(NEW_CLIENT_DAYS + 1)]) == 'one_time'
+def test_somebody_seen_once_is_new_for_sixty_days_and_then_a_one_time_client():
+    assert status_of([days_ago(0)]) == 'new'
+    assert status_of([days_ago(60)]) == 'new'
+    assert status_of([days_ago(61)]) == 'one_time'
     assert status_of([days_ago(ARCHIVE_DAYS)]) == 'one_time'
 
 
-def test_a_year_without_a_visit_is_the_archive_whatever_the_history():
-    assert status_of([days_ago(ARCHIVE_DAYS + 1)]) == 'archive'
-    assert status_of(visit_days(MAX_RHYTHM_DAYS, 6, ARCHIVE_DAYS + 1)) == 'archive'
+@pytest.mark.parametrize(
+    ('days_since', 'status'),
+    [(0, 'starting'), (30, 'starting'), (31, 'cooling'), (70, 'cooling'), (71, 'at_risk'), (160, 'at_risk'),
+     (161, 'lost'), (ARCHIVE_DAYS, 'lost')],
+)
+@pytest.mark.parametrize('visits', [2, 3])
+@pytest.mark.parametrize('gap', [21, 100])
+def test_two_or_three_visits_are_read_by_the_days_since_the_last_one_whatever_the_gaps(
+    days_since, status, visits, gap
+):
+    assert status_of(visit_days(gap, visits, days_since)) == status
 
 
-def test_the_rhythm_is_kept_inside_its_bounds_and_has_a_stand_in_for_one_visit():
-    assert classify(6, visit_days(7, 6), TODAY)[1] == MIN_RHYTHM_DAYS
-    assert classify(6, visit_days(200, 6), TODAY)[1] == MAX_RHYTHM_DAYS
-    assert classify(1, [TODAY], TODAY)[1] == DEFAULT_RHYTHM_DAYS
+@pytest.mark.parametrize(
+    ('days_late', 'status'),
+    [(-15, 'regular'), (0, 'regular'), (20, 'regular'), (21, 'cooling'), (60, 'cooling'), (61, 'at_risk'),
+     (170, 'at_risk'), (171, 'lost')],
+)
+@pytest.mark.parametrize('rhythm', [25, 50])
+def test_a_regular_is_read_by_the_days_late_against_their_own_rhythm(days_late, status, rhythm):
+    assert status_of(visit_days(rhythm, 6, rhythm + days_late)) == status
 
 
-def test_the_rhythm_is_the_median_of_the_latest_gaps_only():
-    recent = visit_days(30, RHYTHM_GAPS + 1)
-    old = [recent[-1] - timedelta(days=80 * step) for step in range(1, 6)]
+def test_the_fourth_visit_switches_the_yardstick_from_days_since_to_days_late():
+    absence, gap = 45, 60
 
-    assert classify(len(recent) + len(old), recent + old, TODAY)[1] == 30
-    # One long break among the latest gaps does not move the median either.
+    assert classify(3, visit_days(gap, 3, absence), TODAY)[:2] == ('cooling', None)
+    assert classify(4, visit_days(gap, 4, absence), TODAY)[:2] == ('regular', gap)
+
+
+def test_no_rhythm_is_reported_where_the_rule_does_not_read_one():
+    assert classify(1, [TODAY], TODAY)[1] is None
+    assert classify(REGULAR_MIN_VISITS - 1, visit_days(40, REGULAR_MIN_VISITS - 1), TODAY)[1] is None
+    assert classify(REGULAR_MIN_VISITS, visit_days(40, REGULAR_MIN_VISITS), TODAY)[1] == 40
+
+
+def test_the_rhythm_is_kept_between_21_and_60_days_and_lateness_counts_from_the_kept_one():
+    weekly, rare = 7, 120
+
+    assert classify(6, visit_days(weekly, 6, 41), TODAY)[:2] == ('regular', 21)
+    assert classify(6, visit_days(weekly, 6, 42), TODAY)[:2] == ('cooling', 21)
+    assert classify(6, visit_days(rare, 6, 80), TODAY)[:2] == ('regular', 60)
+    assert classify(6, visit_days(rare, 6, 81), TODAY)[:2] == ('cooling', 60)
+
+
+def test_the_rhythm_is_the_median_of_the_five_latest_gaps():
+    # Newest first. The five latest give 50; four of them would give 40, and so would all six.
+    gaps = (30, 30, 50, 50, 50, 21)
+    days = [days_ago(sum(gaps[:count])) for count in range(len(gaps) + 1)]
+
+    assert classify(len(days), days, TODAY)[1] == 50
+    # One long break among the latest gaps does not move the median.
     after_a_break = [TODAY, days_ago(30), days_ago(60), days_ago(60 + 85), days_ago(60 + 85 + 30)]
     assert classify(5, after_a_break, TODAY)[1] == 30
 
 
-def test_coming_back_after_a_long_break_is_its_own_status_until_the_next_visit():
+@pytest.mark.parametrize(
+    ('gaps', 'rhythm', 'last_regular_day'),
+    [((30, 31, 31, 30), 30, 50), ((31, 32, 32, 31), 31, 51)],
+)
+def test_a_half_day_of_rhythm_is_dropped_and_the_status_follows_the_number_the_list_shows(
+    gaps, rhythm, last_regular_day
+):
+    # Four gaps with a median half a day above `rhythm`. The borders are the ones of the unrounded median, and the
+    # rhythm reported is the number that gives them: a rhythm rounded up moves each border a day later, and one
+    # rounded only for the list (30.5 and 31.5 round differently in Python) shows a number the status was not read by.
+    def history(absence):
+        return [days_ago(absence + sum(gaps[:count])) for count in range(len(gaps) + 1)]
+
+    assert classify(5, history(last_regular_day), TODAY) == ('regular', rhythm, last_regular_day)
+    assert classify(5, history(last_regular_day + 1), TODAY) == ('cooling', rhythm, last_regular_day + 1)
+
+
+def test_a_year_without_a_visit_is_the_archive_before_any_other_check():
+    year = ARCHIVE_DAYS + 1
+
+    assert status_of([days_ago(year)]) == 'archive'
+    assert status_of(visit_days(40, 3, year)) == 'archive'
+    assert status_of(visit_days(40, 6, year)) == 'archive'
+    assert status_of([days_ago(year), days_ago(year + RETURN_GAP_DAYS)]) == 'archive'
+
+
+def test_coming_back_after_a_long_break_stands_in_for_the_on_track_status_until_the_next_visit():
     came_back = [days_ago(10), days_ago(10 + RETURN_GAP_DAYS), days_ago(40 + RETURN_GAP_DAYS)]
     came_again = [days_ago(5), *came_back]
 
@@ -126,13 +161,28 @@ def test_coming_back_after_a_long_break_is_its_own_status_until_the_next_visit()
     assert status_of([days_ago(10), days_ago(10 + RETURN_GAP_DAYS - 1)]) == 'starting'
 
 
-def test_a_regular_needs_enough_visits_and_a_beginner_has_fewer():
-    assert status_of(visit_days(30, REGULAR_MIN_VISITS)) == 'regular'
-    assert status_of(visit_days(30, REGULAR_MIN_VISITS - 1)) == 'starting'
+def test_somebody_who_came_back_cools_off_like_anybody_else():
+    def came_back(visits, absence):
+        long_ago = absence + RETURN_GAP_DAYS
+        return [days_ago(absence), *(days_ago(long_ago + 30 * index) for index in range(visits - 1))]
+
+    assert [status_of(came_back(2, absence)) for absence in (30, 31)] == ['returned', 'cooling']
+    # Four visits: the rhythm is 30 days, so the 50th day is the last one on track.
+    assert [status_of(came_back(4, absence)) for absence in (50, 51)] == ['returned', 'cooling']
 
 
 def test_days_since_never_goes_below_zero_for_a_visit_dated_ahead():
     assert classify(1, [TODAY + timedelta(days=1)], TODAY)[2] == 0
+
+
+def test_every_number_the_page_explanation_asks_for_is_sent_by_the_server():
+    """The fold-out «how the statuses are worked out» fills its sentences from `rules`: a renamed key prints `{key}`."""
+    locale = Path(__file__).resolve().parent.parent / 'web' / 'locales' / 'ru.json'
+    sentences = json.loads(locale.read_text(encoding='utf-8'))['clients']['rule']
+
+    asked = {name for sentence in sentences.values() for name in re.findall(r'\{(\w+)\}', sentence)}
+
+    assert asked and asked <= set(RULES)
 
 
 # --- people across the network ----------------------------------------------------------------------------------
@@ -414,6 +464,8 @@ async def test_the_counters_add_up_and_say_who_is_already_booked(async_session):
     assert data['active_clients'] == 3
     assert [row['code'] for row in data['statuses'] if not row['listed']] == ['archive']
     assert data['today'] == TODAY.isoformat()
+    # The page fills the sentences of its explanation from these numbers.
+    assert data['rules'] == RULES
     alpha_only = await fetch_client_status_counters(async_session, [ALPHA], factual_at=NOW)
     assert {row['code']: row['clients'] for row in alpha_only['statuses'] if row['clients']} == {'new': 2}
 
