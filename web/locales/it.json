@@ -822,6 +822,9 @@
     "invitesUnavailable": "Da questo server non partono email di invito: consegna login e password di persona.",
     "invitesUnavailableShort": "Posta non configurata",
     "dropAppToken": "Rimuovi il token dell'applicazione (torna a login e password)",
+    "addCredential": "Aggiungi chiave",
+    "newCredentialTitle": "Nuova chiave YClients",
+    "editCredentialTitle": "Modifica della chiave «{title}»",
     "credAppToken": "Token dell'applicazione",
     "dropAppTokenConfirm": "Rimuovere il token dell'applicazione salvato? La chiave torna a login e password, e YClients mostra un token una sola volta — per ripristinarlo dovrai emetterne uno nuovo."
   },

@@ -822,6 +822,9 @@
     "invitesUnavailable": "Invite e-mails are not sent from this server: hand the login and password to the person directly.",
     "invitesUnavailableShort": "Mail is not set up",
     "dropAppToken": "Remove the application token (go back to the login and password)",
+    "addCredential": "Add a key",
+    "newCredentialTitle": "New YClients key",
+    "editCredentialTitle": "Editing the key «{title}»",
     "credAppToken": "Application token",
     "dropAppTokenConfirm": "Remove the stored application token? The key goes back to the login and password, and YClients shows a token only once — to bring it back you will have to issue a new one."
   },

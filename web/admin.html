@@ -115,9 +115,14 @@
           <h2 data-i18n="admin.credentialsTitle">YClients credentials</h2>
           <p class="admin-card__hint" data-i18n="admin.credentialsHint">Секреты сохраняются в зашифрованном виде. После сохранения токены и пароли не отображаются.</p>
         </div>
+        <div class="admin-card__header-actions">
+          <button type="button" class="btn btn--primary" id="open-yclients-credential-form" data-i18n="admin.addCredential">Добавить ключ</button>
+        </div>
       </div>
       <div class="alert error" id="yclients-credentials-error" hidden></div>
-      <form class="admin-toolbar admin-toolbar--create" id="yclients-credentials-form">
+      <!-- Closed until asked for: an always-open empty form read as the form of the key just saved. -->
+      <form class="admin-toolbar admin-toolbar--create" id="yclients-credentials-form" hidden>
+        <h3 class="admin-toolbar__title" id="yclients-credential-form-title"></h3>
         <label><span data-i18n="admin.credName">Название</span><input type="text" id="yclients-credential-title" required autocomplete="off" placeholder="Основная сеть" data-i18n-attr="placeholder:admin.credNamePlaceholder" /></label>
         <label><span data-i18n="admin.credAppToken">Токен приложения</span><input type="password" id="yclients-credential-app-token" name="yclients_app_token" autocomplete="new-password" /></label>
         <label>Partner token<input type="password" id="yclients-credential-partner-token" name="yclients_partner_token" autocomplete="new-password" /></label>
@@ -127,7 +132,7 @@
         <label><input type="checkbox" id="yclients-credential-active" checked /> <span data-i18n="admin.active">Активен</span></label>
         <label id="yclients-credential-drop-app-token-label" hidden><input type="checkbox" id="yclients-credential-drop-app-token" /> <span data-i18n="admin.dropAppToken">Убрать токен приложения (вернуться к логину и паролю)</span></label>
         <button type="button" class="btn btn--ghost" id="test-yclients-credential-draft" data-i18n="admin.test">Проверить</button>
-        <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" hidden data-i18n="common.cancel">Отмена</button>
+        <button type="button" class="btn btn--ghost" id="cancel-yclients-credential-edit" data-i18n="common.cancel">Отмена</button>
         <button type="submit" class="btn btn--primary" id="save-yclients-credential" data-i18n="admin.save">Сохранить</button>
       </form>
       <div class="view-loader" id="yclients-credentials-loader" hidden></div>

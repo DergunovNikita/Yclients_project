@@ -328,3 +328,75 @@ async def test_a_stored_token_that_cannot_be_read_says_so_when_a_branch_is_added
     checked = await client.post(f"{CREDENTIALS_URL}/{created.json()['data']['id']}/test", headers=owner)
 
     assert refused.json()['detail'] == checked.json()['detail']
+
+
+async def _branches_by_title(client, owner) -> dict[str, list[int]]:
+    listed = (await client.get(CREDENTIALS_URL, headers=owner)).json()['data']
+    return {item['title']: item['company_ids'] for item in listed}
+
+
+@pytest.mark.asyncio
+async def test_the_same_token_saved_as_a_second_credential_is_refused_and_the_first_keeps_its_branches(
+    owner, client, auth_db,
+):
+    """Saved, the second one took every branch: the first stayed active with none, and the login it stores (the way
+    back from the token) was tied to nothing."""
+    await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'app_token': APP_TOKEN})
+
+    refused = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Again', 'app_token': APP_TOKEN})
+
+    assert refused.status_code == 409
+    assert refused.json()['detail'].endswith('"Main"')
+    assert await _branches_by_title(client, owner) == {'Main': [1, 2]}
+    # Who tried and when is what an incident is read from afterwards.
+    reasons = (
+        await auth_db.execute(
+            select(PortalAuditEvent.metadata_json)
+            .where(PortalAuditEvent.action == 'yclients_credentials.create_failed')
+        )
+    ).scalars().all()
+    assert [(metadata or {}).get('reason') for metadata in reasons] == ['branches_held']
+
+
+@pytest.mark.asyncio
+async def test_a_credential_that_is_switched_off_gives_its_branches_to_a_new_one(owner, client):
+    """The way to replace secrets where there is no edit («Sources»): the old one stays stored until the new one
+    is accepted, and without this the only order left would be to delete it first."""
+    old = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Old', **LOGIN})
+    await client.patch(f"{CREDENTIALS_URL}/{old.json()['data']['id']}", headers=owner, json={'is_active': False})
+
+    created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'New', 'app_token': APP_TOKEN})
+
+    assert created.status_code == 200
+    assert await _branches_by_title(client, owner) == {'Old': [], 'New': [1, 2]}
+
+
+@pytest.mark.asyncio
+async def test_a_new_credential_is_refused_a_named_branch_that_another_one_holds(owner, client):
+    await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'company_ids': [1]})
+
+    refused = await client.post(
+        CREDENTIALS_URL, headers=owner, json={'title': 'Second', **LOGIN, 'company_ids': [1, 2]}
+    )
+
+    assert refused.status_code == 409
+    assert len(_FakeYClients.built) == 1, 'a refusal known beforehand does not send the secrets to YClients'
+    assert await _branches_by_title(client, owner) == {'Main': [1]}
+
+
+@pytest.mark.asyncio
+async def test_a_new_credential_gets_the_branches_nobody_holds_and_a_named_move_still_works(owner, client):
+    """A branch opened later comes with a credential of its own; a move between two is asked for by name."""
+    await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Main', **LOGIN, 'company_ids': [1]})
+
+    created = await client.post(CREDENTIALS_URL, headers=owner, json={'title': 'Second', 'app_token': APP_TOKEN})
+
+    assert created.status_code == 200
+    assert await _branches_by_title(client, owner) == {'Main': [1], 'Second': [2]}
+
+    moved = await client.patch(
+        f"{CREDENTIALS_URL}/{created.json()['data']['id']}", headers=owner, json={'company_ids': [1, 2]}
+    )
+
+    assert moved.status_code == 200
+    assert await _branches_by_title(client, owner) == {'Main': [], 'Second': [1, 2]}
