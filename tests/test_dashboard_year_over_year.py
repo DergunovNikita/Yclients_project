@@ -2115,3 +2115,116 @@ async def test_year_over_year_month_outside_the_history_has_no_figures_and_names
         assert (row['source_status'], row['missing_components']) == ('partial', []), outside
     first_month = months[(2025, 3)]
     assert (first_month['revenue'], first_month['appointments'], first_month['source_status']) == (1000.0, 1.0, 'ready')
+
+
+def _running_year_with_payments(async_session, payments_loaded_to: date) -> None:
+    """A branch with a paid visit in 2025 and in 2026, whose payments are loaded to the given day."""
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=1, name='Master', position='Барбер', company_id=1),
+        Appointment(id=1, company_id=1, staff_id=1, date=date(2025, 3, 10), attendance=1),
+        Appointment(id=2, company_id=1, staff_id=1, date=date(2026, 7, 20), attendance=1),
+        FinancialTransaction(
+            id=1, company_id=1, master_id=1, record_id=1, sold_item_id=10, sold_item_type='service',
+            date=datetime(2025, 3, 10, 12), amount=1000.0,
+        ),
+        FinancialTransaction(
+            id=2, company_id=1, master_id=1, record_id=2, sold_item_id=10, sold_item_type='service',
+            date=datetime(2026, 7, 20, 12), amount=3000.0,
+        ),
+        SyncSourceState(
+            company_id=1, source='appointments_detail',
+            period_start=date(2025, 1, 1), period_end=date(2026, 12, 31),
+        ),
+        SyncSourceState(
+            company_id=1, source='financial_transactions_detail',
+            period_start=date(2025, 1, 1), period_end=payments_loaded_to,
+        ),
+    ])
+
+
+async def _year_over_year(async_session) -> dict:
+    return await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), allowed_company_ids=[1]
+    )
+
+
+@pytest.mark.asyncio
+async def test_running_year_keeps_its_figures_while_today_is_not_loaded_yet(async_session, freeze_now):
+    """Every night until the first sync of the day the sources end yesterday; the year must not go blank."""
+    freeze_now(datetime(2026, 8, 2, 12, 0))
+    _running_year_with_payments(async_session, payments_loaded_to=date(2026, 8, 1))
+    await async_session.commit()
+
+    report = await _year_over_year(async_session)
+    years = {row['year']: row for row in table_rows(report, 'years')}
+    august = next(row for row in table_rows(report, 'months') if (row['year'], row['month']) == (2026, 8))
+    by_year = next(chart for chart in report['charts'] if chart['id'] == 'year_revenue')
+
+    assert years[2026]['revenue'] == 3000.0
+    assert years[2026]['avg_check'] == 3000.0
+    assert by_year['datasets'][0]['data'] == [1000.0, 3000.0]
+    # The row and the caption of every chart name the day the figures actually reach.
+    assert years[2026]['period_end'] == '2026-08-01'
+    assert all('01.08' in chart['note'] for chart in report['charts'])
+    assert august['revenue'] == 0.0
+    assert report['source_status'] == 'ready'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('payments_loaded_to', [date(2025, 12, 31), date(2026, 7, 20)])
+async def test_running_year_is_still_blank_when_its_payments_stopped(async_session, freeze_now, payments_loaded_to):
+    """Payments that never reached the year, or stopped weeks ago, are a hole: no sum of visits without money."""
+    freeze_now(datetime(2026, 8, 2, 12, 0))
+    _running_year_with_payments(async_session, payments_loaded_to=payments_loaded_to)
+    await async_session.commit()
+
+    report = await _year_over_year(async_session)
+    years = {row['year']: row for row in table_rows(report, 'years')}
+
+    assert years[2025]['revenue'] == 1000.0
+    assert years[2026]['revenue'] is None
+    assert years[2026]['missing_components'] == ['financial_transactions_detail']
+    assert report['source_status'] == 'partial'
+
+
+@pytest.mark.asyncio
+async def test_past_year_with_payments_cut_short_stays_blank(async_session, freeze_now):
+    """Only the running year may end early: a finished year whose payments stop in June is a hole."""
+    freeze_now(datetime(2027, 2, 1, 12, 0))
+    _running_year_with_payments(async_session, payments_loaded_to=date(2026, 6, 30))
+    await async_session.commit()
+
+    report = await _year_over_year(async_session)
+    years = {row['year']: row for row in table_rows(report, 'years')}
+
+    assert years[2026]['revenue'] is None
+    assert years[2026]['missing_components'] == ['financial_transactions_detail']
+
+
+@pytest.mark.asyncio
+async def test_branch_that_left_does_not_pull_back_the_day_the_running_year_reaches(async_session, freeze_now):
+    """A closed branch stops syncing for good; its last loaded day must not become the year's last day."""
+    freeze_now(datetime(2026, 8, 2, 12, 0))
+    _running_year_with_payments(async_session, payments_loaded_to=date(2026, 8, 2))
+    async_session.add_all([
+        Company(id=2, title='Left', group_id=1, reporting_end_date=date(2026, 3, 31)),
+        SyncSourceState(
+            company_id=2, source='appointments_detail',
+            period_start=date(2025, 1, 1), period_end=date(2026, 4, 10),
+        ),
+        SyncSourceState(
+            company_id=2, source='financial_transactions_detail',
+            period_start=date(2025, 1, 1), period_end=date(2026, 4, 10),
+        ),
+    ])
+    await async_session.commit()
+
+    report = await dashboard_reports.fetch_report_data(
+        async_session, 'year_over_year', date(2026, 1, 1), date(2026, 1, 31), allowed_company_ids=[1, 2]
+    )
+    years = {row['year']: row for row in table_rows(report, 'years')}
+
+    assert years[2026]['revenue'] == 3000.0
+    assert years[2026]['period_end'] == '2026-08-02'

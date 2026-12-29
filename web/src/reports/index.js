@@ -1,7 +1,8 @@
 import './reportTables.css';
+import '../tableSort.css';
 import { fetchJson, isSupersededRequest } from '../dashboardApi.js';
 import { ReportChartManager } from './charts.js';
-import { formatDate, formatNumber, periodSubtitle } from './format.js';
+import { formatNumber, periodRange, periodSubtitle } from './format.js';
 import { escapeHtml } from '../html.js';
 import { mountMonthPicker } from '../monthPicker.js';
 import {
@@ -15,6 +16,8 @@ import {
   shiftPeriod,
   shouldAdoptComparePeriod,
   stepUnit,
+  yearAgoComparePeriod,
+  YEAR_COMPARE_MODES,
 } from '../period.js';
 import { GROUP_LABELS } from './registry.js';
 import { publishFilterHeight } from './stickyFilters.js';
@@ -121,6 +124,7 @@ export function initReports({
     levelField: document.getElementById('report-level-field'),
     granularity: document.getElementById('report-granularity'),
     compareEnabled: document.getElementById('report-compare-enabled'),
+    compareMode: document.getElementById('report-compare-mode'),
     compareStart: document.getElementById('report-compare-start'),
     compareEnd: document.getElementById('report-compare-end'),
     compareRow: document.querySelector('.report-compare-row'),
@@ -302,13 +306,20 @@ export function initReports({
   }
   window.addEventListener('portal:session-transition', () => stepReload.cancel());
 
-  // What the compare inputs were last filled with automatically, and whether they are
-  // still ours to move. Once they hold something we did not put there, they are the
-  // user's and a new period leaves them alone.
+  // What the compare inputs were last filled with automatically. Whether they are still ours to move is the compare
+  // mode itself: `custom` is a window the user owns, and a new period leaves it alone.
   let autoComparePeriod = null;
-  let compareWindowIsOurs = true;
 
   function syncCompareDefaults() {
+    const mode = els.compareMode.value;
+    if (YEAR_COMPARE_MODES.includes(mode)) {
+      const yearWindow = yearAgoComparePeriod(els.start.value, els.end.value, mode);
+      els.compareStart.value = yearWindow?.start || '';
+      els.compareEnd.value = yearWindow?.end || '';
+      autoComparePeriod = null;
+      return;
+    }
+    const ours = mode !== 'custom';
     // A preset means the table's own delta is measured against the preset's baseline, not
     // against the day-stepped window this would pre-fill. Showing that window next to a
     // percentage it does not describe is worse than showing none: leave it empty, and let
@@ -320,17 +331,16 @@ export function initReports({
         compareStart: els.compareStart.value,
         compareEnd: els.compareEnd.value,
         autoPeriod: autoComparePeriod,
-        ours: compareWindowIsOurs,
+        ours,
       })) {
         els.compareStart.value = '';
         els.compareEnd.value = '';
       }
       autoComparePeriod = null;
-      compareWindowIsOurs = true;
       return;
     }
     const next = nextComparePeriod(
-      { autoPeriod: autoComparePeriod, ours: compareWindowIsOurs },
+      { autoPeriod: autoComparePeriod, ours },
       {
         start: els.start.value,
         end: els.end.value,
@@ -339,10 +349,25 @@ export function initReports({
       },
     );
     autoComparePeriod = next.autoPeriod;
-    compareWindowIsOurs = next.ours;
+    if (!next.ours) els.compareMode.value = 'custom';
     if (!next.window) return;
     els.compareStart.value = next.window.start;
     els.compareEnd.value = next.window.end;
+  }
+
+  // A link's year mode holds unless the link also names another window: that one is the sender's own.
+  function restoreCompareMode({ compare_mode: mode, compare_start_date: compareStart, compare_end_date: compareEnd }) {
+    const period = { start: els.start.value, end: els.end.value };
+    if (mode) {
+      const yearWindow = yearAgoComparePeriod(period.start, period.end, mode);
+      const own = compareStart && (compareStart !== yearWindow?.start || compareEnd !== yearWindow?.end);
+      els.compareMode.value = own ? 'custom' : mode;
+      autoComparePeriod = null;
+      return;
+    }
+    const loaded = comparePeriodOnLoad({ ...period, compareStart, compareEnd });
+    autoComparePeriod = loaded.autoPeriod;
+    els.compareMode.value = loaded.ours ? 'previous' : 'custom';
   }
 
   /** Resolves false when a newer catalog request took over: the caller must leave the page to it. */
@@ -602,6 +627,7 @@ export function initReports({
       compare_start_date: els.compareStart.value,
       compare_end_date: els.compareEnd.value,
       compare_enabled: els.compareEnabled.checked,
+      compare_mode: els.compareMode.value,
       // Kept out of FILTER_INPUTS on purpose: it has no field, it rides along from the
       // Overview link so the report keeps measuring against the same baseline.
       period_preset: state.periodPreset,
@@ -727,7 +753,7 @@ export function initReports({
       loader.stop();
       showMessage(
         `<div class="empty compact">${t('reports.periodInvertedMessage')}</div>`,
-        `${formatDate(els.start.value)} .. ${formatDate(els.end.value)}`,
+        periodRange({ start: els.start.value, end: els.end.value }),
       );
       els.refresh.disabled = false;
       clearError();
@@ -809,14 +835,7 @@ export function initReports({
       ? requested.period_preset || ''
       : '';
     setDefaultDates();
-    const loaded = comparePeriodOnLoad({
-      start: els.start.value,
-      end: els.end.value,
-      compareStart: requested.compare_start_date,
-      compareEnd: requested.compare_end_date,
-    });
-    autoComparePeriod = loaded.autoPeriod;
-    compareWindowIsOurs = loaded.ours;
+    restoreCompareMode(requested);
     syncCompareDefaults();
     syncMonthPicker();
     const requestedCompanyIds = parseIdList(requested.company_ids);
@@ -919,11 +938,15 @@ export function initReports({
     const scroll = button?.closest('[data-report-table]')?.querySelector('.reports-table-scroll');
     if (!scroll || scroll.hidden) return;
     const reportTitle = els.viewerTitle.textContent.trim();
-    const tableTitle = button.closest('.reports-panel__head').querySelector('h3').textContent.trim();
+    const head = button.closest('.reports-panel__head');
+    const tableTitle = head.querySelector('h3').textContent.trim();
+    // A filtered table is not the whole one: the picture says so.
+    const query = head.querySelector('[data-report-search]')?.value.trim();
     const meta = [
       tableTitle === reportTitle ? '' : tableTitle,
       state.renderedScope,
       els.viewerSubtitle.textContent.trim(),
+      query ? t('reports.snapshotSearch', { query }) : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -977,8 +1000,23 @@ export function initReports({
   [els.granularity, els.compareEnabled].forEach((input) => {
     input.addEventListener('change', reloadActiveReport);
   });
+  els.compareMode.addEventListener('change', () => {
+    const mode = els.compareMode.value;
+    if (mode === 'previous') {
+      // Back to the automatic window: what the fields hold belongs to the mode left behind.
+      autoComparePeriod = null;
+      els.compareStart.value = '';
+      els.compareEnd.value = '';
+    } else {
+      // Picking a baseline is asking for the comparison.
+      els.compareEnabled.checked = true;
+    }
+    syncCompareDefaults();
+    reloadActiveReport();
+  });
   [els.compareStart, els.compareEnd].forEach((input) => {
     input.addEventListener('change', () => {
+      els.compareMode.value = 'custom';
       if (!isHalfTypedDay(els.compareStart.value) && !isHalfTypedDay(els.compareEnd.value)) reloadActiveReport();
     });
   });

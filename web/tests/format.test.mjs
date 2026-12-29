@@ -75,3 +75,30 @@ test('a change without a base is a dash or a "no baseline" label, never a number
     assert.notEqual(sentence, '');
   }
 });
+
+test('a week or a month bucket is not named as its first day, and a label that is not a bucket key stays as sent', () => {
+  const key = '2026-08-03';
+  const asDay = format.bucketLabel(key, 'day');
+  assert.equal(asDay, format.formatDate(key));
+  assert.equal(format.bucketLabel(key), asDay, 'a page without a bucket size reads keys as days');
+  const asWeek = format.bucketLabel(key, 'week');
+  assert.notEqual(asWeek, asDay);
+  assert.equal(asWeek.includes(asDay), true, 'a week is named by the day it starts on');
+  for (const style of ['long', 'short']) {
+    const asMonth = format.bucketLabel('2026-08-01', 'month', style);
+    assert.doesNotMatch(asMonth, /\b0?1\b/, `${style}: no day of the month in a month's name`);
+    assert.match(asMonth, /2026/);
+  }
+  for (const label of ['июл 2026', 'Пн', '2026', '']) assert.equal(format.bucketLabel(label, 'month'), label);
+});
+
+test('the subtitle names the period a report is compared with, spelled as its own period is', () => {
+  const period = { start: '2026-12-01', end: '2026-12-25' };
+  const compared = { start: '2026-11-01', end: '2026-11-25' };
+  const alone = format.periodSubtitle({ period }, {});
+  assert.equal(alone, format.periodRange(period));
+  const both = format.periodSubtitle({ period, comparison: { period: compared } }, {});
+  assert.equal(both.startsWith(alone), true);
+  assert.equal(both.includes(format.periodRange(compared)), true);
+  assert.equal(format.periodSubtitle({ comparison: { period: compared } }, {}), '', 'no period, no subtitle');
+});

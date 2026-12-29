@@ -61,7 +61,11 @@ async def build_financial_overview(req: ReportRequest) -> dict[str, Any]:
         row['average_check'] = row['revenue'] / row['appointments'] if row['appointments'] else None
 
     base['missing_sources'] = sorted(avg['missing_components'] or [])
-    base['notes'].append({'kind': 'formula', 'title': 'Средний чек общий', 'text': 'income / completed_appointments'})
+    base['notes'].append({
+        'kind': 'formula',
+        'title': 'Как считается средний чек',
+        'text': 'Выручка (услуги, товары и пополнения), делённая на число завершённых визитов.',
+    })
     base['cards'] = [
         card('Выручка', avg['numerator'], MONEY_FORMAT),
         card('Услуги', avg['service_revenue'], MONEY_FORMAT),

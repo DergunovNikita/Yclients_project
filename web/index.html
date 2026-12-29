@@ -9,57 +9,35 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/src/theme.css" />
   <link rel="stylesheet" href="/src/themeSwitcher.css" />
-  <title>Панель аналитики — Salon Analytics</title>
+  <link rel="stylesheet" href="/src/sideNav.css" />
+  <title>Панель аналитики — SOAP Platform</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/src/dashboard.css" />
   <link rel="stylesheet" href="/src/editorDock.css" />
 </head>
-<body>
+<body class="has-side-nav">
+  <!-- Filled by src/sideNav.js: one menu for the dashboard, Team and Settings. -->
+  <aside class="side-nav" id="side-nav"></aside>
   <main class="shell">
     <div id="demo-banner" class="demo-banner" hidden data-i18n="demo.banner">Демо-режим · данные вымышленные</div>
     <section class="topbar">
-      <div>
-        <h1 data-i18n="dash.title">Панель аналитики</h1>
+      <button type="button" class="side-nav-burger" id="side-nav-open" aria-controls="side-nav" data-i18n-attr="aria-label:nav.openMenu" aria-label="Открыть меню"></button>
+      <div class="topbar__title">
+        <!-- The name of the open section, set by setActiveView; the space keeps the line's height until then. -->
+        <h1 id="page-title">&nbsp;</h1>
         <p class="subhead" id="period-label" data-i18n="dash.subhead">Метрики по филиалам и услугам</p>
       </div>
       <div class="status">
-        <div class="status-head">
-          <div class="theme-switcher" id="theme-switcher"></div>
-        </div>
         <span id="sync-state" data-i18n="dash.syncNoData">данные актуальны: нет данных</span>
-        <div class="auth-lang" id="lang-switcher"></div>
         <div class="tenant-switcher" id="tenant-switcher" hidden>
           <label for="tenant-select" data-i18n="dash.businessNetwork">Бизнес-сеть</label>
           <select id="tenant-select"></select>
           <span class="tenant-switcher__meta" id="tenant-meta"></span>
         </div>
-        <div class="user-profile" id="user-profile-link" hidden>
-          <a href="/settings.html" class="user-icon-btn" data-i18n-attr="aria-label:dash.settings" aria-label="Настройки">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <circle cx="12" cy="8" r="4"></circle>
-              <path d="M5 20c0-3.3 3.1-5 7-5s7 1.7 7 5"></path>
-            </svg>
-          </a>
-          <div class="user-profile__meta">
-            <span class="user-profile__name" id="user-profile-name"></span>
-            <span class="user-profile__role" id="user-profile-role"></span>
-          </div>
-        </div>
       </div>
     </section>
-
-    <nav class="tabs" data-i18n-attr="aria-label:dash.ariaSections" aria-label="Разделы дашборда">
-      <a class="tab active" href="#overview" data-view-link="overview" data-i18n="dash.tabOverview">Обзор</a>
-      <a class="tab" href="#plan-fact" data-view-link="plan" data-i18n="dash.tabPlanFact">План / факт</a>
-      <a class="tab" href="#plan-settings" data-view-link="planSettings" data-i18n="dash.tabPlanSettings">Установка планов</a>
-      <a class="tab" href="#services" data-view-link="serviceManagement" data-i18n="dash.tabServices">Услуги</a>
-      <a class="tab" href="#review-facts" data-view-link="reviewFacts" data-i18n="dash.tabReviewFacts">Отзывы факт</a>
-      <a class="tab" href="#opz-facts" data-view-link="opzFacts" data-i18n="dash.tabOpzFacts" hidden>ОПЗ доп.</a>
-      <a class="tab" href="#yandex-pay" data-view-link="yandexPay" data-i18n="dash.tabYandexPay" hidden>Яндекс Пэй</a>
-      <a class="tab" href="/reports" data-view-link="reports" data-i18n="dash.tabReports">Отчеты</a>
-    </nav>
 
     <div class="alert" id="error"></div>
 
@@ -543,10 +521,10 @@
     </section>
 
     <section class="view" id="reports-view">
-      <section class="toolbar reports-toolbar" id="reports-catalog-toolbar" data-i18n-attr="aria-label:dash.ariaCatalogFilters" aria-label="Фильтры каталога отчетов">
+      <section class="toolbar reports-toolbar" id="reports-catalog-toolbar" data-i18n-attr="aria-label:dash.ariaCatalogFilters" aria-label="Фильтры каталога отчётов">
         <label>
           <span data-i18n="dash.search">Поиск</span>
-          <input type="search" id="reports-search" placeholder="Название или ID отчета" data-i18n-attr="placeholder:dash.searchReport" autocomplete="off" />
+          <input type="search" id="reports-search" placeholder="Название или ID отчёта" data-i18n-attr="placeholder:dash.searchReport" autocomplete="off" />
         </label>
         <label>
           <span data-i18n="dash.group">Группа</span>
@@ -575,7 +553,7 @@
 
       <div class="panel wide" id="reports-catalog-panel">
         <div class="panel-title">
-          <h2 data-i18n="dash.reportsCatalog">Каталог отчетов</h2>
+          <h2 data-i18n="dash.reportsCatalog">Каталог отчётов</h2>
           <span class="meta" id="reports-count"></span>
         </div>
         <div id="reports-catalog"></div>
@@ -584,13 +562,13 @@
       <section class="reports-viewer" id="reports-viewer" aria-live="polite">
         <div class="reports-viewer__head">
           <div>
-            <h2 id="reports-viewer-title" data-i18n="dash.report">Отчет</h2>
+            <h2 id="reports-viewer-title" data-i18n="dash.report">Отчёт</h2>
             <p class="subhead" id="reports-viewer-subtitle"></p>
           </div>
           <button type="button" class="secondary" id="reports-viewer-back" data-i18n="dash.toCatalog">К каталогу</button>
         </div>
 
-        <section class="report-filter-row" data-i18n-attr="aria-label:dash.ariaReportFilters" aria-label="Фильтры отчета">
+        <section class="report-filter-row" data-i18n-attr="aria-label:dash.ariaReportFilters" aria-label="Фильтры отчёта">
           <label>
             <span data-i18n="dash.month">Месяц</span>
             <input
@@ -621,7 +599,7 @@
             <select id="report-level" multiple></select>
           </label>
           <label>
-            <span data-i18n="dash.granularity">Гранулярность</span>
+            <span data-i18n="dash.granularity">Детализация</span>
             <select id="report-granularity">
               <option value="day" data-i18n="dash.day">День</option>
               <option value="week" data-i18n="dash.week">Неделя</option>
@@ -631,10 +609,18 @@
           <button type="button" id="report-refresh" data-i18n="dash.refresh">Обновить</button>
           <button type="button" class="secondary" id="report-data-labels" aria-pressed="false" data-i18n="dash.values">Значения</button>
           <div class="report-compare-row">
-            <label class="checkline">
-              <input type="checkbox" id="report-compare-enabled" />
-              <span data-i18n="dash.comparePeriod">Сравнить период</span>
-            </label>
+            <div class="report-compare-base">
+              <label class="checkline">
+                <input type="checkbox" id="report-compare-enabled" />
+                <span data-i18n="dash.comparePeriod">Сравнить период</span>
+              </label>
+              <select id="report-compare-mode" data-i18n-attr="aria-label:dash.compareBase" aria-label="База сравнения">
+                <option value="previous" data-i18n="dash.compareModePrevious">Предыдущий период</option>
+                <option value="year" data-i18n="dash.compareModeYear">Год назад</option>
+                <option value="year_weekday" data-i18n="dash.compareModeYearWeekday">Год назад, те же дни недели</option>
+                <option value="custom" data-i18n="dash.compareModeCustom">Свои даты</option>
+              </select>
+            </div>
             <label>
               <span data-i18n="dash.compareWith">Сравнить с</span>
               <input type="date" id="report-compare-start" />
@@ -677,7 +663,7 @@
   >
     <div class="unsaved-changes-dialog__content">
       <h2 id="unsaved-changes-title" data-i18n="dash.unsavedChangesTitle">Несохранённые изменения</h2>
-      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохраненные изменения будут потеряны</p>
+      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохранённые изменения будут потеряны</p>
       <form method="dialog" class="unsaved-changes-dialog__actions">
         <button type="submit" class="secondary" value="leave" data-i18n="dash.unsavedChangesLeave">Перейти</button>
         <button type="submit" value="stay" data-i18n="dash.unsavedChangesStay" autofocus>Остаться</button>

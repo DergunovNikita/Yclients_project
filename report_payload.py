@@ -83,11 +83,13 @@ def chart(
     stacked: bool = False,
     wide: bool = False,
     x_kind: str = 'category',
+    note: str | None = None,
 ) -> dict[str, Any]:
     """Build a chart spec.
 
     `x_kind` is 'time' when labels are consecutive periods (comparison aligns such charts by index) and
-    'category' when they name entities (comparison aligns them by label).
+    'category' when they name entities (comparison aligns them by label). `note` is a caption the page prints
+    under the chart's title.
     """
     payload = {
         'id': chart_id,
@@ -101,6 +103,8 @@ def chart(
         payload['stacked'] = True
     if wide:
         payload['wide'] = True
+    if note:
+        payload['note'] = note
     return payload
 
 

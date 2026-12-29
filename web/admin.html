@@ -9,26 +9,19 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/src/theme.css" />
   <link rel="stylesheet" href="/src/themeSwitcher.css" />
-  <title>Пользователи — Salon Analytics</title>
+  <link rel="stylesheet" href="/src/sideNav.css" />
+  <title>Пользователи — SOAP Platform</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 </head>
-<body class="admin-page">
-  <header class="admin-topbar">
-    <div class="admin-topbar__brand">
-      <span class="admin-topbar__brand-mark" data-i18n="brand.mark">S</span>
-      <span><span data-i18n="brand.name">Salon Analytics</span> · <span data-i18n="admin.brandSuffix">Пользователи</span></span>
-    </div>
-    <div class="admin-topbar__nav">
-      <div class="auth-lang" id="lang-switcher"></div>
-      <div class="theme-switcher" id="theme-switcher"></div>
-      <button type="button" class="btn btn--ghost" id="back-settings" data-i18n="admin.backSettings">К личному кабинету</button>
-    </div>
-  </header>
+<body class="admin-page has-side-nav">
+  <!-- Filled by src/sideNav.js: one menu for the dashboard, Team and Settings. -->
+  <aside class="side-nav" id="side-nav"></aside>
 
   <main class="admin-shell">
     <header class="admin-header">
+      <button type="button" class="side-nav-burger" id="side-nav-open" aria-controls="side-nav" data-i18n-attr="aria-label:nav.openMenu" aria-label="Открыть меню"></button>
       <div>
         <span class="auth-card__eyebrow" id="admin-role-label">Admin</span>
         <h1 data-i18n="admin.usersTitle">Пользователи платформы</h1>
@@ -341,7 +334,7 @@
   >
     <div class="unsaved-changes-dialog__content">
       <h2 id="unsaved-changes-title" data-i18n="dash.unsavedChangesTitle">Несохранённые изменения</h2>
-      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохраненные изменения будут потеряны</p>
+      <p id="unsaved-changes-message" data-i18n="dash.unsavedChangesMessage">Вы точно хотите уйти с этой страницы? Все несохранённые изменения будут потеряны</p>
       <form method="dialog" class="unsaved-changes-dialog__actions">
         <button type="submit" class="btn btn--ghost" value="leave" data-i18n="dash.unsavedChangesLeave">Перейти</button>
         <button type="submit" class="btn btn--primary" value="stay" data-i18n="dash.unsavedChangesStay" autofocus>Остаться</button>

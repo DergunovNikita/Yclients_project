@@ -1,5 +1,5 @@
     :root {
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--font-sans);
       line-height: 1.4;
       color: var(--text);
       background: var(--bg);
@@ -41,12 +41,17 @@
       width: min(1680px, calc(100% - 64px));
     }
 
+    /* The header of a view: the drawer button (sideNav.css shows it on narrow windows), the section name, the data status. */
     .topbar {
       display: flex;
-      justify-content: space-between;
       align-items: flex-start;
       gap: 16px;
       margin-bottom: 20px;
+    }
+
+    .topbar__title {
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     h1 {
@@ -62,13 +67,6 @@
       font-size: 14px;
     }
 
-    .status-head {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 8px;
-    }
-
     .status {
       display: flex;
       flex-direction: column;
@@ -77,39 +75,6 @@
       min-width: 190px;
       color: var(--muted);
       font-size: 13px;
-    }
-
-    .user-profile {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      margin-top: 2px;
-    }
-
-    .user-profile__name {
-      color: var(--text-2);
-      font-size: 12px;
-      font-weight: 600;
-      line-height: 1.3;
-      text-align: center;
-      max-width: 160px;
-    }
-
-    .user-profile__meta {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 2px;
-      max-width: 160px;
-    }
-
-    .user-profile__role {
-      color: var(--muted);
-      font-size: 11px;
-      font-weight: 500;
-      line-height: 1.25;
-      text-align: center;
     }
 
     .tenant-switcher {
@@ -145,32 +110,6 @@
       line-height: 1.25;
     }
 
-    .user-icon-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 40px;
-      height: 40px;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: var(--surface);
-      color: var(--text-3);
-      text-decoration: none;
-      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    .user-icon-btn:hover {
-      background: var(--surface-muted);
-      border-color: var(--border-hover);
-      color: var(--brand-text);
-      box-shadow: var(--shadow-sm);
-    }
-
-    .user-icon-btn svg {
-      width: 20px;
-      height: 20px;
-    }
-
     #sync-state.sync-state--warning { color: var(--warn-strong); font-weight: 600; }
 
     .toolbar {
@@ -203,32 +142,6 @@
       .overview-toolbar.toolbar--level {
         grid-template-columns: minmax(220px, 1.1fr) repeat(2, minmax(120px, 1fr)) repeat(3, minmax(160px, 1.2fr)) auto;
       }
-    }
-
-    .tabs {
-      display: flex;
-      gap: 8px;
-      margin-bottom: 16px;
-      /* Horizontal scroll strip: seven tabs don't fit at phone widths, and this keeps
-         desktop identical since nothing overflows there. Vertical padding keeps focus
-         outlines from being clipped by the overflow box. */
-      overflow-x: auto;
-      padding: 3px 0;
-      scrollbar-width: thin;
-    }
-
-    .tabs::-webkit-scrollbar {
-      height: 6px;
-    }
-
-    .tabs::-webkit-scrollbar-thumb {
-      background: var(--input-border);
-      border-radius: 999px;
-    }
-
-    .tabs .tab {
-      flex: 0 0 auto;
-      white-space: nowrap;
     }
 
     .segmented {
@@ -288,6 +201,16 @@
       font-size: 12px;
       font-weight: 600;
       text-transform: uppercase;
+    }
+
+    /* A field inside a label is not part of its caption: without this it inherits the caption's small bold type
+       and a date reads smaller and heavier than the branch picker beside it. `:where` keeps the weight of a bare
+       `input`, so the 16px touch rule at the end of the file still wins. */
+    :where(label) input,
+    :where(label) select,
+    :where(label) textarea {
+      font-size: 13px;
+      font-weight: 400;
     }
 
     input,
@@ -588,6 +511,7 @@
     .appointments-warning.visible { display: block; }
 
     .demo-banner {
+      margin-bottom: 12px;
       padding: 10px 16px;
       background: var(--warn-bg);
       border-bottom: 1px solid var(--warn-border);
@@ -1425,18 +1349,14 @@
       grid-template-columns: minmax(180px, 1.4fr) repeat(3, minmax(130px, 1fr)) auto auto;
     }
 
+    /* As tall as a field's caption: it stands in a caption's place, over the comparison base. */
     .report-filter-row .checkline {
-      min-height: 40px;
-      flex-direction: row;
-      align-items: center;
-      text-transform: none;
-      font-size: 13px;
-      color: var(--text-2);
+      min-height: 0;
+      line-height: 17px;
     }
 
     .report-filter-row .checkline input {
-      width: auto;
-      min-height: auto;
+      margin-block: 0;
     }
 
     .reports-section {
@@ -1606,12 +1526,26 @@
       }
     }
 
+    /* Its three cells stand on the columns of the filter grid, at any width: the comparison dates under the
+       period's own, nothing between the columns. */
     .report-compare-row {
       display: grid;
-      grid-template-columns: minmax(140px, 180px) minmax(140px, 180px) 1fr;
-      gap: 10px;
+      grid-template-columns: subgrid;
       grid-column: 1 / -1;
       align-items: end;
+    }
+
+    .report-compare-base {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    /* A plain select beside the branch and staff pickers reads as one of them, not as a bolder field. */
+    .report-filter-row select {
+      font-size: 13px;
+      font-weight: 400;
     }
 
     .reports-metrics {
@@ -1673,15 +1607,21 @@
       grid-column: 1 / -1;
     }
 
+    /* Baseline, not centre: the title, the label, the row count and the button text share one line, and a title
+       that wraps keeps the tools beside its first line. */
     .reports-panel__head {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: baseline;
-      gap: 12px;
+      gap: 8px 12px;
       margin-bottom: 12px;
     }
 
+    /* The title takes what the tools leave and wraps its own text; under 200px the tools go to a line of their own. */
     .reports-panel__head h3 {
+      flex: 1 1 200px;
+      min-width: 0;
       margin: 0;
       font-size: 16px;
       letter-spacing: 0;
@@ -1692,25 +1632,37 @@
       font-size: 13px;
     }
 
+    /* Sits between the title and the chart: the head's own bottom margin is the gap above it. */
+    .reports-chart-note {
+      margin: -6px 0 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
     .reports-panel__actions {
       display: flex;
       align-items: center;
       justify-content: flex-end;
-      gap: 12px;
+      gap: 8px 12px;
       flex-wrap: wrap;
+      margin-left: auto;
     }
 
+    /* Beside its field, in the row of the other tools: the page's `label` rule would stack and upper-case it. */
     .reports-ranking-control {
       display: flex;
+      flex-direction: row;
       align-items: center;
       gap: 8px;
-      color: var(--text-3);
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 400;
+      text-transform: none;
+      white-space: nowrap;
     }
 
+    /* One width in every table: a select's own width follows its longest option. */
     .reports-ranking-control select {
-      min-width: 150px;
+      width: 180px;
       min-height: 34px;
       border: 1px solid var(--input-border);
       border-radius: 6px;
@@ -1832,10 +1784,11 @@
 
     @media (max-width: 900px) {
       .topbar {
-        flex-direction: column;
+        flex-wrap: wrap;
       }
 
       .status {
+        flex-basis: 100%;
         align-items: flex-start;
       }
 
@@ -1915,8 +1868,7 @@
       }
 
       .reports-toolbar,
-      .report-filter-row,
-      .report-compare-row {
+      .report-filter-row {
         grid-template-columns: 1fr;
       }
 
@@ -1936,21 +1888,6 @@
         flex-wrap: wrap;
         align-items: center;
         min-width: 0;
-      }
-
-      .user-profile {
-        flex-direction: row;
-        align-items: center;
-      }
-
-      .user-profile__meta {
-        align-items: flex-start;
-      }
-
-      .user-profile__name,
-      .user-profile__role {
-        text-align: left;
-        overflow-wrap: anywhere;
       }
 
       .tenant-switcher {
@@ -2093,8 +2030,15 @@
       .tenant-switcher select,
       .toolbar .custom-select__trigger,
       .toolbar .custom-select__search,
+      .report-filter-row select,
       .reports-ranking-control select {
         font-size: 16px;
+      }
+
+      /* A 17px line is a thin thing to hit with a finger: it grows into the gaps around it, the row keeps its height. */
+      .report-filter-row .checkline {
+        padding-block: 8px;
+        margin-block: -8px;
       }
     }
     td.number,

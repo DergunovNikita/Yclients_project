@@ -18,6 +18,8 @@ export function seriesColor(index) {
 }
 
 function applyChartDefaults() {
+  // A canvas does not inherit the page's typeface; without a stylesheet (tests) Chart.js keeps its own.
+  Chart.defaults.font.family = cssColor('font-sans') || Chart.defaults.font.family;
   Chart.defaults.color = chartColor('chart-text');
   Chart.defaults.borderColor = chartColor('chart-grid');
 }

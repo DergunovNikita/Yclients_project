@@ -155,3 +155,26 @@ test('a line of shares keeps its gap and scales to its own values', () => {
   assert.equal(manager.optionsFor(spec, 'line').scales.y.max, undefined);
   manager.clear();
 });
+
+test('a comparison series is named by the dates it stands for, and a theme redraw keeps the name', () => {
+  const manager = new ReportChartManager();
+  const { canvas } = stubCanvas();
+  canvas.isConnected = true;
+  const spec = { ...SPECS[0], x_kind: 'time' };
+  const previous = { id: spec.id, labels: ['2026-05', '2026-06'], datasets: [{ label: 'Выручка', data: [1000, 3000] }] };
+  const dates = '01.05.2026 – 30.06.2026';
+  const names = () => manager.instances.get(spec.id).data.datasets.map((set) => set.label);
+
+  manager.render(canvas, spec, previous, dates);
+  assert.equal(names().length, 2);
+  assert.equal(names()[0], 'Выручка');
+  assert.equal(names()[1].includes(dates), true);
+  const before = names()[1];
+  manager.redraw();
+  assert.equal(names()[1], before);
+
+  // Without the dates the series still says it is the comparison one.
+  manager.render(canvas, spec, previous);
+  assert.notEqual(names()[1], 'Выручка');
+  manager.clear();
+});

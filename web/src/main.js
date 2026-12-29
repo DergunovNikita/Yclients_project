@@ -36,6 +36,7 @@ import {
 } from './dashboardApi.js';
 import { createLatestRequestScope, scopeParams, staffRefreshAllowsDataLoad } from './dashboardRequestState.js';
 import { runViewLoad } from './viewLoad.js';
+import { mountSideNav, sideNavLabelKey } from './sideNav.js';
 
 import { escapeHtml } from './html.js';
 import { createDashboardHistory, dashboardPath } from './dashboardHistory.js';
@@ -98,7 +99,7 @@ import {
 import { bindMutualExclusion, idListParam, keepListed, selectedValues, setSelectedValues } from './multiSelect.js';
 import { isMultiBranchAdministrator, personalBranchSelection } from './personalScope.js';
 import { initReports } from './reports/index.js';
-import { applyTranslations, getLocale, mountLanguageSwitcher, roleLabel, t } from './i18n.js';
+import { applyTranslations, getLocale, mountLanguageSwitcher, t } from './i18n.js';
 import {
   anyEditorUnsaved,
   askUnsavedLeave,
@@ -127,6 +128,12 @@ Chart.register(
 );
 
 document.documentElement.lang = getLocale();
+// The menu holds the view links, the theme switcher and the language switcher: it is drawn before anything collects them.
+const sideNav = mountSideNav({
+  onLeave: (href) => runDashboardNavigation(async () => {
+    window.location.assign(href);
+  }),
+});
 applyTranslations();
 
 let currentUser = null;
@@ -151,6 +158,7 @@ const els = {
   servicesDetails: document.getElementById('services-details'),
   error: document.getElementById('error'),
   syncState: document.getElementById('sync-state'),
+  pageTitle: document.getElementById('page-title'),
   periodLabel: document.getElementById('period-label'),
   revenueMeta: document.getElementById('revenue-meta'),
   appointmentsMeta: document.getElementById('appointments-meta'),
@@ -250,7 +258,6 @@ const els = {
   tenantMeta: document.getElementById('tenant-meta'),
   overviewPresetButtons: [...document.querySelectorAll('[data-overview-preset]')],
   compareNote: document.getElementById('overview-compare-note'),
-  profileSettingsLink: document.querySelector('#user-profile-link a[href]'),
   unsavedChangesDialog: document.getElementById('unsaved-changes-dialog'),
 };
 
@@ -476,6 +483,11 @@ window.addEventListener('portal:session-transition', () => {
 
 // Read on every call: the branch day moves under an open tab, and `today` picks the Yandex Pay editor.
 const accessCtx = () => ({ user: currentUser, hasApiKey: Boolean(apiKey), today: inputDateValue(branchToday()) });
+// Until the session starts the heading names the section the address asks for (read as someone who may open anything);
+// setActiveView puts the real one there. A platform admin who has not picked a network yet stays on this heading.
+els.pageTitle.textContent = t(sideNavLabelKey(
+  viewFromLocation(window.location, { user: null, hasApiKey: true, today: inputDateValue(branchToday()) }),
+));
 const tenantSelector = createTenantSelector({
   els: { tenantSwitcher: els.tenantSwitcher, tenantSelect: els.tenantSelect, tenantMeta: els.tenantMeta },
   host: { currentUser: () => currentUser, runNavigation: runDashboardNavigation, showError },
@@ -503,6 +515,7 @@ function setViewLinksHidden(view, hidden) {
 
 function applyDashboardPermissions() {
   const ctx = accessCtx();
+  sideNav.setUser(ctx.user, ctx);
   SETTINGS_VIEWS.forEach((view) => setViewLinksHidden(view, !canAccessView(view, ctx)));
   els.planSettingsView.hidden = !canAccessView('planSettings', ctx);
   els.serviceManagementView.hidden = !canAccessView('serviceManagement', ctx);
@@ -960,20 +973,6 @@ async function loadSyncStatus() {
   }
 }
 
-// .tabs scrolls horizontally on narrow screens; scrollIntoView would also move the
-// page vertically, so nudge scrollLeft directly instead.
-function scrollActiveTabIntoView(link) {
-  const nav = link.closest('.tabs');
-  if (!nav) return;
-  const navRect = nav.getBoundingClientRect();
-  const linkRect = link.getBoundingClientRect();
-  if (linkRect.left < navRect.left) {
-    nav.scrollLeft -= navRect.left - linkRect.left;
-  } else if (linkRect.right > navRect.right) {
-    nav.scrollLeft += linkRect.right - navRect.right;
-  }
-}
-
 // Views with 14-column tables get a wider work area so they fit without a sideways scroll.
 const WIDE_VIEWS = new Set(['plan', 'planSettings', 'reports']);
 
@@ -1006,8 +1005,10 @@ function setActiveView(view) {
   els.viewLinks.forEach((link) => {
     const isActive = link.dataset.viewLink === view || (link.dataset.viewLink === YANDEX_PAY_TAB && isYandexPayView(view));
     link.classList.toggle('active', isActive);
-    if (isActive) scrollActiveTabIntoView(link);
+    if (isActive) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
   });
+  els.pageTitle.textContent = t(sideNavLabelKey(view));
   updateFloatingEditorSave();
   jumpNav.refresh();
   const labels = {
@@ -1058,12 +1059,6 @@ async function loadCurrentView() {
   }
 }
 
-function accountDisplayName(user) {
-  const fullName = user?.full_name?.trim();
-  if (fullName) return fullName;
-  return user?.email?.split('@')[0] || '';
-}
-
 async function startSession() {
   clearError();
   if (!apiKey) {
@@ -1089,18 +1084,6 @@ async function startSession() {
     const demoBanner = document.getElementById('demo-banner');
     if (demoBanner) {
       demoBanner.hidden = !isDemo;
-    }
-    const profileLink = document.getElementById('user-profile-link');
-    const profileName = document.getElementById('user-profile-name');
-    const profileRole = document.getElementById('user-profile-role');
-    if (profileLink) {
-      profileLink.hidden = false;
-    }
-    if (profileName) {
-      profileName.textContent = accountDisplayName(me.data);
-    }
-    if (profileRole) {
-      profileRole.textContent = roleLabel(me.data.role);
     }
     applyDashboardPermissions();
 
@@ -1321,7 +1304,10 @@ document.addEventListener('keydown', (event) => {
     inEditable: event.target instanceof Element
       && Boolean(event.target.closest('input, textarea, select, [contenteditable], .custom-select')),
     inMonthPicker: insideMonthPicker(event.target),
-    modalOpen: Boolean(document.querySelector('dialog[open], .idle-modal:not([hidden]), .reauth-modal:not([hidden])')),
+    // The open menu drawer covers the page like a modal: the arrows must not step the period behind it.
+    modalOpen: Boolean(document.querySelector(
+      'dialog[open], .idle-modal:not([hidden]), .reauth-modal:not([hidden]), :root[data-side-drawer="open"]',
+    )),
     columnMenuOpen: !els.planColumnMenu.hidden,
     inScroller: insideHorizontalScroller(event.target) || insideHorizontalScroller(lastPointerTarget),
   });
@@ -1373,19 +1359,11 @@ els.viewLinks.forEach((link) => {
     await runDashboardNavigation(async () => {
       dashboardHistory.pushDashboardHistory({ view }, dashboardPath(view));
       setActiveView(view);
+      // The menu is on screen at any scroll offset: a section opens from its top, not from where the previous one was left.
+      window.scrollTo(0, 0);
       await ensureStaffForView(view);
       await loadCurrentView();
     });
-  });
-});
-
-els.profileSettingsLink?.addEventListener('click', async (event) => {
-  if (!shouldHandleSameTabNavigation(event)) return;
-  const href = els.profileSettingsLink.getAttribute('href');
-  if (!href) return;
-  event.preventDefault();
-  await runDashboardNavigation(async () => {
-    window.location.assign(href);
   });
 });
 

@@ -43,10 +43,14 @@ function compareTie(left, right, tie, collator) {
   return compareCells(a, b, collator) || left.index - right.index;
 }
 
-/** The click on a header: the sorted column flips direction, another column starts ascending. */
-export function nextSort(current, key) {
-  if (current?.key === key) return { key, dir: current.dir === 'asc' ? 'desc' : 'asc' };
-  return { key, dir: 'asc' };
+/**
+ * The click on a header: another column starts in `firstDir`, the sorted one flips. A `resettable` table has a third
+ * step: after the flip the sort is taken off (null).
+ */
+export function nextSort(current, key, { firstDir = 'asc', resettable = false } = {}) {
+  if (current?.key !== key) return { key, dir: firstDir };
+  if (resettable && current.dir !== firstDir) return null;
+  return { key, dir: current.dir === 'asc' ? 'desc' : 'asc' };
 }
 
 export function ariaSortValue(current, key) {
@@ -65,9 +69,11 @@ export function readSort(storage, storageKey, columns) {
   return null;
 }
 
+/** Stores the choice; a sort that was taken off (null) removes the key. */
 export function writeSort(storage, storageKey, sort) {
   try {
-    storage?.setItem(storageKey, JSON.stringify(sort));
+    if (sort) storage?.setItem(storageKey, JSON.stringify(sort));
+    else storage?.removeItem(storageKey);
   } catch {
     // The choice then lives until the page is closed.
   }
@@ -75,10 +81,13 @@ export function writeSort(storage, storageKey, sort) {
 
 /**
  * Turns every `th[data-sort]` of `table` into a button with `aria-sort` and an arrow (tableSort.css), keeps the choice
- * in localStorage under `storageKey` and calls `onChange` after a click.
+ * in localStorage under `storageKey` and calls `onChange` after a click. A column may name its `firstDir`;
+ * `resettable` adds the third click that takes the sort off.
  * @returns {{apply: (rows: object[]) => object[], current: () => ({key: string, dir: string} | null)}}
  */
-export function mountSortHeaders(table, { storageKey, columns, collator, onChange, tie, storage = safeLocalStorage() }) {
+export function mountSortHeaders(table, {
+  storageKey, columns, collator, onChange, tie, resettable = false, storage = safeLocalStorage(),
+}) {
   let sort = readSort(storage, storageKey, columns);
   const headers = [...table.querySelectorAll('th[data-sort]')];
 
@@ -93,7 +102,7 @@ export function mountSortHeaders(table, { storageKey, columns, collator, onChang
     button.append(...th.childNodes);
     th.append(button);
     button.addEventListener('click', () => {
-      sort = nextSort(sort, th.dataset.sort);
+      sort = nextSort(sort, th.dataset.sort, { firstDir: columns[th.dataset.sort]?.firstDir, resettable });
       writeSort(storage, storageKey, sort);
       paint();
       onChange();

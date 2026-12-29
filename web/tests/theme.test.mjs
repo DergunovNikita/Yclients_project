@@ -56,6 +56,20 @@ test('theme-init.js survives blocked storage and a missing matchMedia', () => {
   assert.equal(bare.document.documentElement.dataset.theme, 'light');
 });
 
+test('theme-init.js opens the side menu in the shape the person chose, else by the window width', () => {
+  const shapeFor = ({ stored, wide }) => {
+    const env = fakeBrowser({ osDark: wide });
+    if (stored) env.store.set('app_side_nav', stored);
+    vm.runInNewContext(initSource, { document: env.document, window: env.window, localStorage: env.localStorage });
+    return env.document.documentElement.dataset.sideNav;
+  };
+  // fakeBrowser answers every media query with one flag: here it stands for «the window is wide enough for the full menu».
+  assert.equal(shapeFor({ stored: 'collapsed', wide: true }), 'collapsed');
+  assert.equal(shapeFor({ stored: 'expanded', wide: false }), 'expanded');
+  assert.equal(shapeFor({ stored: 'garbage', wide: false }), 'collapsed');
+  assert.equal(shapeFor({ wide: true }), 'expanded');
+});
+
 async function loadTheme(env) {
   Object.assign(globalThis, { document: env.document, window: env.window, localStorage: env.localStorage });
   globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init?.detail; } };

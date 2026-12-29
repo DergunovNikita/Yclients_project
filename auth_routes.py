@@ -1,4 +1,4 @@
-"""Portal authentication routes: registration, sessions, password and e-mail tokens."""
+"""Portal authentication routes: registration, sessions, password and e-mail tokens, the public connection request."""
 
 from __future__ import annotations
 
@@ -7,18 +7,23 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from clock import utcnow
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
-from pydantic import AfterValidator, BaseModel, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api_types import Int32Id
 from auth_deps import forbid_demo, get_current_user, get_dashboard_access
-from auth_hierarchy import TENANT_OWNER_ROLE
-from auth_rate_limit import AUTH_RATE_LIMIT_ROUTES, demo_login_allowed, enforce_auth_rate_limit
+from auth_hierarchy import PLATFORM_ADMIN_ROLE, TENANT_OWNER_ROLE
+from auth_rate_limit import (
+    AUTH_RATE_LIMIT_ROUTES,
+    connect_request_allowed,
+    demo_login_allowed,
+    enforce_auth_rate_limit,
+)
 from auth_scope import (
     AccessContext,
     can_view_branch_payments,
@@ -35,10 +40,13 @@ from auth_service import (
     consume_email_token,
     create_access_token,
     email_cooldown_active,
+    email_is_deliverable,
     hash_password,
+    is_deliverable_portal_email,
     is_dismissed_in_yclients,
     load_user_access_branch_ids,
     normalize_email,
+    send_connect_request_email,
     send_password_reset_email,
     send_verification_email,
     verify_password,
@@ -63,7 +71,12 @@ from database import get_async_db, get_async_session_factory
 from models import PortalUser
 from payment_methods import DAILY_ENTRY_FROM
 from yandex_pay_daily import has_yandex_pay_entry
-from config import AUTH_EMAIL_VERIFY_REQUIRED, AUTH_PUBLIC_REGISTRATION_ENABLED
+from config import (
+    AUTH_EMAIL_VERIFY_REQUIRED,
+    AUTH_PUBLIC_REGISTRATION_ENABLED,
+    CONNECT_REQUESTS_ENABLED,
+    IS_PRODUCTION,
+)
 
 logger = logging.getLogger('yclients.auth')
 
@@ -101,6 +114,28 @@ class ResetPasswordRequest(BaseModel):
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
+
+
+def _on_one_line(value: str) -> str:
+    return ' '.join(value.split())
+
+
+# A short text of the connection request is trimmed, length-checked, then folded onto one line of the letter:
+# a line break typed into a field must not start a line of its own there.
+_OneLine = AfterValidator(_on_one_line)
+
+
+class ConnectRequest(BaseModel):
+    """What a visitor of the selling page leaves to have a network connected."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100), _OneLine]
+    contact: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=200), _OneLine]
+    network: Annotated[str, StringConstraints(strip_whitespace=True, max_length=150), _OneLine] = ''
+    branches: Literal['1', '2-5', '6-10', '11+'] | None = None
+    # Personal data is taken only with the visitor's consent; the page links the policy next to the checkbox.
+    consent: Literal[True]
+    # The page hides this field from people, so only a script that fills every input sends it.
+    trap: str = Field(default='', max_length=200)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -285,6 +320,53 @@ async def demo_login(
     user.last_login_at = utcnow()
     session = await issue_session(db, user, request, access_token_fn=_access_token_for)
     return await _finalize_session_response(db, response, user, session)
+
+
+@router.post('/connect-request')
+async def connect_request(body: ConnectRequest, request: Request, db: AsyncSession = Depends(get_async_db)):
+    """Mail a visitor's request to the platform admins, the people who create a network.
+
+    The answer is the truth about the letter: a request that reached nobody is an error the visitor sees.
+    The one exception is a filled trap field, which is told "sent" and mails nobody. Nothing is stored.
+    """
+    # Console mode prints the letter where a developer reads it; in production it prints no body, so nobody would.
+    if not CONNECT_REQUESTS_ENABLED or (IS_PRODUCTION and not email_is_deliverable()):
+        raise HTTPException(status_code=503, detail='Requests are not accepted right now')
+    if body.trap:
+        return {'success': True}
+    if not connect_request_allowed(client_ip(request)):
+        raise HTTPException(status_code=429, detail='Too many requests, try again later')
+    emails = (
+        await db.execute(
+            select(PortalUser.email)
+            .where(
+                PortalUser.role == PLATFORM_ADMIN_ROLE,
+                PortalUser.is_active.is_(True),
+                PortalUser.is_demo.is_(False),
+            )
+            .order_by(PortalUser.id.asc())
+        )
+    ).scalars().all()
+    # The letter can take seconds: the pool connection goes back before it is sent, not after.
+    await db.rollback()
+    # The bootstrap admin may sit on a synthetic address: not an inbox, and a refused recipient the mail service counts.
+    recipients = [email for email in emails if is_deliverable_portal_email(email)]
+    if not recipients:
+        raise HTTPException(status_code=503, detail='Requests are not accepted right now')
+    try:
+        await asyncio.to_thread(
+            send_connect_request_email,
+            recipients,
+            name=body.name,
+            contact=body.contact,
+            network=body.network,
+            branches=body.branches or '',
+        )
+    except Exception as exc:
+        logger.warning('connect request mail failed error=%s', type(exc).__name__)
+        raise HTTPException(status_code=502, detail='The request could not be sent') from None
+    logger.info('connect request mailed recipients=%s', len(recipients))
+    return {'success': True}
 
 
 @router.post('/refresh')

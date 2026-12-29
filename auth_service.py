@@ -354,6 +354,16 @@ async def send_account_invite_email(db: AsyncSession, user: PortalUser) -> None:
     )
 
 
+def send_connect_request_email(recipients: list[str], *, name: str, contact: str, network: str, branches: str) -> None:
+    """One letter to all recipients: a visitor of the selling page asks to connect a network."""
+    lines = ['Новая заявка на подключение с продающей страницы.', '', f'Имя: {name}', f'Контакт: {contact}']
+    if network:
+        lines.append(f'Сеть: {network}')
+    if branches:
+        lines.append(f'Филиалов: {branches}')
+    send_auth_email(', '.join(recipients), 'Заявка на подключение — SOAP Platform', '\n'.join(lines))
+
+
 def is_deliverable_portal_email(email: str) -> bool:
     """Synthetic staff logins are not real inboxes."""
     local, _, domain = email.partition('@')

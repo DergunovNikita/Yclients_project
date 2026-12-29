@@ -545,6 +545,39 @@ async def _year_over_year_source_states(
     return {(int(state.company_id), state.source): state for state in states}
 
 
+def _branch_periods(
+    scope_company_ids: list[int],
+    period_start: date,
+    period_end: date,
+    reporting_windows: dict[int, ReportingWindow] | None,
+) -> list[tuple[int, date, date]]:
+    """Each branch with the part of the period inside its reporting window; a branch wholly outside is left out."""
+    periods = []
+    for company_id in scope_company_ids:
+        # A branch contributes no facts outside its reporting window, so demanding sync
+        # coverage there would blank a year the branch simply predates or has left — and a
+        # branch that did not exist yet has no coverage to demand at all.
+        # Unlike _source_coverage_status, which answers for a user-chosen range and calls
+        # a fully unreportable period uncertifiable, the years here are derived from already
+        # trimmed facts — a year outside every branch's window never reaches this function.
+        window = (reporting_windows or {}).get(company_id)
+        reportable = window.intersect(period_start, period_end) if window is not None else (period_start, period_end)
+        if reportable is not None:
+            periods.append((company_id, *reportable))
+    return periods
+
+
+# The sync marks a source covered to its run day in UTC and the report ends on the branch's own day, so a healthy
+# source trails today by a day every night; two more days cover a failed run. A longer gap is a source that
+# stopped: its year would be a sum of visits without money, not a late tail.
+LOADING_TAIL_DAYS = 3
+
+
+def _loading_tail_floor(branch_period_start: date, report_end: date) -> date:
+    """The earliest day a source of the running period may end on and still count as being loaded."""
+    return max(branch_period_start, report_end - timedelta(days=LOADING_TAIL_DAYS))
+
+
 def _year_over_year_missing_sources(
     state_by_key: dict[tuple[int, str], SyncSourceState],
     scope_company_ids: list[int],
@@ -553,24 +586,20 @@ def _year_over_year_missing_sources(
     required_sources: tuple[str, ...] = YOY_SOURCES,
     appointment_dependencies: dict[int, tuple[date, date]] | None = None,
     reporting_windows: dict[int, ReportingWindow] | None = None,
+    report_end: date | None = None,
 ) -> list[str]:
+    """Sources whose sync coverage leaves a hole in the period.
+
+    `report_end` is the report's last day (today). A period that runs to it is still being loaded: until the
+    first sync of a new day every source ends yesterday. Such a tail of a few days (`LOADING_TAIL_DAYS`) is not
+    a hole — the row is shown to the day the source reaches (`_loaded_through`) — as long as the source has
+    reached the period at all.
+    """
     missing = set()
-    for item_company_id in scope_company_ids:
-        # A branch contributes no facts outside its reporting window, so demanding sync
-        # coverage there would blank a year the branch simply predates or has left — and a
-        # branch that did not exist yet has no coverage to demand at all.
-        # Unlike _source_coverage_status, which answers for a user-chosen range and calls
-        # a fully unreportable period uncertifiable, the years here are derived from already
-        # trimmed facts — a year outside every branch's window never reaches this function.
-        window = (reporting_windows or {}).get(item_company_id)
-        reportable = (
-            window.intersect(period_start, period_end)
-            if window is not None
-            else (period_start, period_end)
-        )
-        if reportable is None:
-            continue
-        branch_period_start, branch_period_end = reportable
+    for item_company_id, branch_period_start, branch_period_end in _branch_periods(
+        scope_company_ids, period_start, period_end, reporting_windows
+    ):
+        still_loading = report_end is not None and branch_period_end >= report_end
         for source in required_sources:
             state = state_by_key.get((item_company_id, source))
             required_start = branch_period_start
@@ -580,13 +609,38 @@ def _year_over_year_missing_sources(
                 if dependency is not None:
                     required_start = min(required_start, dependency[0])
                     required_end = max(required_end, dependency[1])
-            if (
-                state is None
-                or state.period_start > required_start
-                or state.period_end < required_end
+            if state is None or state.period_start > required_start:
+                missing.add(source)
+            elif state.period_end < required_end and not (
+                still_loading and state.period_end >= _loading_tail_floor(branch_period_start, report_end)
             ):
                 missing.add(source)
     return sorted(missing)
+
+
+def _loaded_through(
+    state_by_key: dict[tuple[int, str], SyncSourceState],
+    scope_company_ids: list[int],
+    period_start: date,
+    report_end: date,
+    reporting_windows: dict[int, ReportingWindow] | None = None,
+) -> date:
+    """The last day every source of the period that runs to the report's end is loaded to.
+
+    A branch whose reporting window closed earlier ends on its own day and does not pull the date back; a source
+    that stopped earlier than the loading tail is a hole (`_year_over_year_missing_sources`), not a late tail.
+    """
+    loaded = report_end
+    for company_id, branch_period_start, branch_period_end in _branch_periods(
+        scope_company_ids, period_start, report_end, reporting_windows
+    ):
+        if branch_period_end < report_end:
+            continue
+        for source in YOY_SOURCES:
+            state = state_by_key.get((company_id, source))
+            if state is not None and _loading_tail_floor(branch_period_start, report_end) <= state.period_end < loaded:
+                loaded = state.period_end
+    return loaded
 
 
 # The keys `_opz_split_fields` fills, so the mask below cannot miss one it gains.
@@ -685,6 +739,7 @@ def _monthly_yoy_rows(
     opz_counts: dict[int, float] | None = None,
     opz_dependencies: dict[int, dict[int, tuple[date, date]]] | None = None,
     opz_split_counts: tuple[dict[int, float], dict[int, float]] = ({}, {}),
+    report_end: date | None = None,
 ) -> list[dict[str, Any]]:
     metrics = ('revenue', 'service_revenue', 'goods_revenue', 'topup_revenue', 'appointments', 'first_visits')
     monthly = {
@@ -711,6 +766,7 @@ def _monthly_yoy_rows(
             YOY_SOURCES,
             (appointment_dependencies or {}).get(month),
             reporting_windows,
+            report_end,
         )
         opz_missing = _year_over_year_missing_sources(
             state_by_key,
@@ -720,6 +776,7 @@ def _monthly_yoy_rows(
             required_sources=('appointments_detail',),
             appointment_dependencies=(opz_dependencies or {}).get(month),
             reporting_windows=reporting_windows,
+            report_end=report_end,
         )
         opz_qty = float((opz_counts or {}).get(month, 0.0))
         visits = values['appointments']
@@ -817,6 +874,7 @@ def _year_and_month_charts(
     fmt: str,
     ids: tuple[str, str, str, str],
     skip_empty_years: bool = False,
+    note: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """A metric by year (bars) next to its month-by-month year-over-year lines.
 
@@ -840,9 +898,31 @@ def _year_and_month_charts(
             'bar',
             [str(row['year']) for row in year_rows],
             [{'label': label, 'data': [row[metric] for row in year_rows], 'format': fmt}],
+            note=note,
         ),
-        chart(month_id, month_title, 'line', [f'{month:02d}' for month in range(1, 13)], series),
+        chart(month_id, month_title, 'line', [f'{month:02d}' for month in range(1, 13)], series, note=note),
     )
+
+
+def _partial_years_note(year_rows: list[dict[str, Any]]) -> str | None:
+    """Caption of the charts: which years are not whole and where they are cut, e.g. «2026 — по 24.12»."""
+    parts = []
+    for row in year_rows:
+        if not row['is_partial_year']:
+            continue
+        year = int(row['year'])
+        start = date.fromisoformat(row['period_start'])
+        end = date.fromisoformat(row['period_end'])
+        bounds = []
+        if start != date(year, 1, 1):
+            bounds.append(f'с {start:%d.%m}')
+        # The running year (the last row) is not whole even on 31 December: the day is not over.
+        if end != date(year, 12, 31) or row is year_rows[-1]:
+            bounds.append(f'по {end:%d.%m}')
+        parts.append(f'{year} — {" ".join(bounds)}')
+    if not parts:
+        return None
+    return f'{"Неполный год" if len(parts) == 1 else "Неполные годы"}: {", ".join(parts)}'
 
 
 async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
@@ -902,6 +982,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
             period_end,
             appointment_dependencies=fact_rows['appointment_dependencies']['annual'].get(year),
             reporting_windows=reporting_windows,
+            report_end=report_end,
         )
         opz_missing = _year_over_year_missing_sources(
             state_by_key,
@@ -911,7 +992,13 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
             required_sources=('appointments_detail',),
             appointment_dependencies=opz_dependencies_by_year.get(year),
             reporting_windows=reporting_windows,
+            report_end=report_end,
         )
+        if period_end == report_end:
+            # The running year is shown to the day its sources reach, and says so, instead of going blank.
+            year_row['period_end'] = _loaded_through(
+                state_by_key, scope_company_ids, period_start, report_end, reporting_windows
+            ).isoformat()
         year_row['missing_components'] = sorted({
             *year_row['missing_components'],
             *technical_missing,
@@ -934,6 +1021,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
             opz_facts['monthly_counts'].get(year),
             opz_facts['monthly_appointment_dependencies'].get(year),
             tuple(counts.get(year, {}) for counts in opz_split_by_year),
+            report_end=report_end,
         )
 
     year_rows = _with_year_changes(year_rows)
@@ -947,7 +1035,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         'kind': 'formula',
         'title': 'Единая формула с Обзором и План/факт',
         'text': (
-            'Выручка, завершенные визиты и средний чек рассчитаны по тем же '
+            'Выручка, завершённые визиты и средний чек рассчитаны по тем же '
             'оплаченным компонентам и бизнес-фильтрам. Первый и последний годы '
             'показываются за их фактический период. ОПЗ считается по формуле Обзора: '
             'одно событие на визит, после которого клиент записался, поэтому месяцы '
@@ -968,7 +1056,7 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
         base['notes'].append({
             'kind': 'warning',
             'title': 'Есть технически неполные компоненты',
-            'text': 'Годы сохранены в отчете; доступные факты показаны вместе со статусом покрытия.',
+            'text': 'Годы сохранены в отчёте; доступные факты показаны вместе со статусом покрытия.',
         })
     base['period'] = {
         'start': activity_start.isoformat(),
@@ -979,10 +1067,13 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
     # its values are already the last bar of every by-year chart. The report has no period to pick.
     # The grid is two columns wide, so each metric is a row: by year on the left, its
     # month-by-month year-over-year comparison on the right.
+    partial_years = _partial_years_note(year_rows)
     base['charts'] = [
         year_chart
         for metric, label, fmt, ids in YEAR_OVER_YEAR_CHART_METRICS
-        for year_chart in _year_and_month_charts(year_rows, monthly_by_year, metric, label, fmt, ids)
+        for year_chart in _year_and_month_charts(
+            year_rows, monthly_by_year, metric, label, fmt, ids, note=partial_years
+        )
     ]
     # A part with no visits in any year (a history of first visits only) has no rate to plot, and an
     # all-empty chart reads as a broken one, so its pair of charts and empty years are left out.
@@ -1002,11 +1093,12 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
                     f'Помесячный ОПЗ % {title} год к году',
                 ),
                 skip_empty_years=True,
+                note=partial_years,
             ))
     base['tables'] = [
         table(
             'years',
-            'Годовые агрегаты',
+            'Итоги по годам',
             without_empty_columns([
                 ('year', 'Год', NUMBER_FORMAT),
                 ('period_start', 'С', DATE_FORMAT),
@@ -1014,34 +1106,36 @@ async def build_year_over_year(req: ReportRequest) -> dict[str, Any]:
                 ('period_status', 'Период', TEXT_FORMAT),
                 ('coverage', 'Покрытие', TEXT_FORMAT),
                 ('revenue', 'Выручка', MONEY_FORMAT),
-                ('revenue_change_pct', 'Выручка YoY', PERCENT_FORMAT),
+                ('revenue_change_pct', 'Выручка к прошлому году', PERCENT_FORMAT),
                 ('appointments', 'Визиты', NUMBER_FORMAT),
-                ('appointments_change_pct', 'Визиты YoY', PERCENT_FORMAT),
+                ('appointments_change_pct', 'Визиты к прошлому году', PERCENT_FORMAT),
                 ('avg_check', 'Средний чек', MONEY_FORMAT),
-                ('avg_check_change_pct', 'Средний чек YoY', PERCENT_FORMAT),
+                ('avg_check_change_pct', 'Средний чек к прошлому году', PERCENT_FORMAT),
                 ('unique_clients', 'Клиенты', NUMBER_FORMAT),
-                ('unique_clients_change_pct', 'Клиенты YoY', PERCENT_FORMAT),
+                ('unique_clients_change_pct', 'Клиенты к прошлому году', PERCENT_FORMAT),
                 ('service_revenue', 'Услуги', MONEY_FORMAT),
                 ('goods_revenue', 'Товары', MONEY_FORMAT),
                 ('topup_revenue', 'Пополнения', MONEY_FORMAT),
                 ('extra_service_count', 'Доп. услуги', NUMBER_FORMAT),
                 ('opz_qty', 'ОПЗ', NUMBER_FORMAT),
-                ('opz_qty_change_pct', 'ОПЗ YoY', PERCENT_FORMAT),
+                ('opz_qty_change_pct', 'ОПЗ к прошлому году', PERCENT_FORMAT),
                 ('opz_pct', 'ОПЗ %', PERCENT_FORMAT),
-                ('opz_pct_change_pct', 'ОПЗ % YoY', PERCENT_FORMAT),
+                ('opz_pct_change_pct', 'ОПЗ % к прошлому году', PERCENT_FORMAT),
                 ('opz_first_visit_qty', 'ОПЗ после первого визита', NUMBER_FORMAT),
                 ('opz_first_visit_pct', 'ОПЗ % после первого визита', PERCENT_FORMAT),
-                ('opz_first_visit_pct_change_pct', 'ОПЗ % после первого визита YoY', PERCENT_FORMAT),
+                ('opz_first_visit_pct_change_pct', 'ОПЗ % после первого визита к прошлому году', PERCENT_FORMAT),
                 ('opz_repeat_visit_qty', 'ОПЗ после повторного визита', NUMBER_FORMAT),
                 ('opz_repeat_visit_pct', 'ОПЗ % после повторного визита', PERCENT_FORMAT),
-                ('opz_repeat_visit_pct_change_pct', 'ОПЗ % после повторного визита YoY', PERCENT_FORMAT),
+                ('opz_repeat_visit_pct_change_pct', 'ОПЗ % после повторного визита к прошлому году', PERCENT_FORMAT),
             ], year_rows, {'topup_revenue'}),
             year_rows,
             row_key='year',
+            # «… к прошлому году» makes a header longer than its numbers; unwrapped it would stretch the table.
+            wrap_headers=True,
         ),
         table(
             'months',
-            'Помесячные агрегаты',
+            'Итоги по месяцам',
             without_empty_columns([
                 ('year', 'Год', NUMBER_FORMAT),
                 ('month_label', 'Месяц', TEXT_FORMAT),

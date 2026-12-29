@@ -148,7 +148,7 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
     ):
         base['notes'].append({
             'kind': 'info',
-            'title': 'Область расчета показателей администраторов',
+            'title': 'Область расчёта показателей администраторов',
             'text': (
                 'Косметика относится к самому продавцу; '
                 'ОПЗ и допуслуги — к записям под ответственностью администратора.'
@@ -228,7 +228,7 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
         ),
         ranking_table(
             'cosmo_admin',
-            'Топ по косметике — админы',
+            'Топ по косметике — администраторы',
             [
                 staff_col,
                 branch_col,
@@ -262,7 +262,7 @@ async def build_staff_leaderboard(req: ReportRequest) -> dict[str, Any]:
         # other leaderboards are empty for the period.
         table(
             'reviews_admin',
-            'Топ по отзывам — админы',
+            'Топ по отзывам — администраторы',
             [staff_col, branch_col, ('value', 'Отзывы', NUMBER_FORMAT)],
             boards.get('reviews_admin', []),
         ),
