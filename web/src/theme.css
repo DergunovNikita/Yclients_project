@@ -1,11 +1,19 @@
 /*
- * Colour tokens: every colour on the site comes from here.
+ * Colour tokens and the typeface: every colour on the site comes from here.
  *
  * `public/theme-init.js` sets `data-theme` on <html> before the first paint (the stored choice, or the OS
  * preference for "system"). The dark block is `:root[data-theme="dark"]` so it outranks `:root`; the light block
  * also matches any `[data-theme="light"]` element, which lets a subtree (the table snapshot) stay light inside a
  * dark page. Both blocks must define the same tokens (web/tests/theme.test.mjs).
  */
+/*
+ * One typeface for every page and chart, the system one. A downloaded face is not a drop-in: the table snapshot
+ * skips web fonts (tableSnapshot.js) and the plan table is measured in this one (docs/web-ui.md).
+ */
+:root {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
 :root,
 [data-theme="light"] {
   color-scheme: light;

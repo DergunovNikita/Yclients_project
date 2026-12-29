@@ -42,6 +42,7 @@ import { renderAlert } from './errorDetails.js';
 import { looksLikeEmail, passwordProblem, withBusyButton } from './formHelpers.js';
 import { escapeHtml } from './html.js';
 import { getLocale, initAppPage, roleLabel, t } from './i18n.js';
+import { mountSideNav } from './sideNav.js';
 import { mountJumpNav } from './jumpNav.js';
 import { mountLoader } from './loader.js';
 import { branchToday, inputDateValue } from './period.js';
@@ -51,6 +52,14 @@ import { formatBranchDateTime, parseServerInstant } from './timestamps.js';
 import { askUnsavedLeave, createUnsavedChangesGuard } from './unsavedChanges.js';
 import { createYclientsCredentialsEditor } from './yclientsCredentialsEditor.js';
 
+// Before initAppPage: the menu holds the theme and language switchers it mounts. A click on another section asks about
+// unsaved edits first, like every other way out of the page.
+const sideNav = mountSideNav({
+  current: 'team',
+  onLeave: (href) => leaveGuard.run(() => {
+    window.location.href = href;
+  }),
+});
 initAppPage();
 
 const errorEl = document.getElementById('error');
@@ -102,6 +111,9 @@ const yclientsCredentialsBody = document.getElementById('yclients-credentials-bo
 const yclientsCredentialsError = document.getElementById('yclients-credentials-error');
 const yclientsCredentialsForm = document.getElementById('yclients-credentials-form');
 const yclientsCredentialTitle = document.getElementById('yclients-credential-title');
+const yclientsCredentialAppToken = document.getElementById('yclients-credential-app-token');
+const yclientsCredentialDropAppToken = document.getElementById('yclients-credential-drop-app-token');
+const yclientsCredentialDropAppTokenLabel = document.getElementById('yclients-credential-drop-app-token-label');
 const yclientsCredentialPartnerToken = document.getElementById('yclients-credential-partner-token');
 const yclientsCredentialLogin = document.getElementById('yclients-credential-login');
 const yclientsCredentialPassword = document.getElementById('yclients-credential-password');
@@ -1139,6 +1151,9 @@ const yclientsCredentialsEditor = createYclientsCredentialsEditor({
     error: yclientsCredentialsError,
     form: yclientsCredentialsForm,
     title: yclientsCredentialTitle,
+    appToken: yclientsCredentialAppToken,
+    dropAppToken: yclientsCredentialDropAppToken,
+    dropAppTokenLabel: yclientsCredentialDropAppTokenLabel,
     partnerToken: yclientsCredentialPartnerToken,
     login: yclientsCredentialLogin,
     password: yclientsCredentialPassword,
@@ -1499,12 +1514,6 @@ const leaveGuard = createUnsavedChangesGuard({
 
 guardUnsavedPage(hasUnsavedEdits);
 
-document.getElementById('back-settings').addEventListener('click', () => {
-  leaveGuard.run(() => {
-    window.location.href = '/settings.html';
-  });
-});
-
 async function init() {
   if (!requireAuthRedirect()) return;
   try {
@@ -1512,6 +1521,7 @@ async function init() {
     currentUserId = me.data.id;
     currentUserRole = me.data.role;
     currentUserIsDemo = me.data.is_demo === true;
+    sideNav.setUser(me.data);
     if (!ADMIN_ROLES.has(me.data.role)) {
       window.location.href = '/settings.html';
       return;

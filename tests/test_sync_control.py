@@ -532,6 +532,24 @@ def test_run_sync_job_releases_the_lock_before_it_notifies(monkeypatch, tmp_path
     assert message['log_path'] == result['log_path']
 
 
+def test_run_sync_job_passes_what_the_sync_asks_the_owner_to_do_into_the_notification(monkeypatch, tmp_path):
+    """A token about to expire fails no step: the notification is the only place the owner hears of it in time."""
+    import sync_notifier
+    import sync_orchestrator
+
+    def execute_sync(**_kwargs):
+        return {'success': True, 'step_results': [], 'window_start': None, 'window_end': None, 'companies_count': 0,
+                'notices': ['token expires']}
+
+    _database, _events, built = _stub_locked_run(monkeypatch, tmp_path, execute_sync=execute_sync)
+
+    sync_orchestrator.run_sync_job(mode='incremental', trigger_type='manual', initiator='pytest')
+
+    (message,) = built
+    assert message['notices'] == ['token expires']
+    assert 'token expires' in sync_notifier.build_sync_message(**message)
+
+
 def test_run_sync_job_with_broken_bookkeeping_still_releases_closes_and_alerts(monkeypatch, tmp_path):
     """The sync fails and then finish_run fails too (control_db poisoned): the lock is still released, both
     connections still go back, the exception reaches the caller, and the owner is still told the run failed."""

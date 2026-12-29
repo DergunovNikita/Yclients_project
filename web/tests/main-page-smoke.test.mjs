@@ -163,6 +163,15 @@ test('typing in a plan cell is seen by the page: the dock offers Save and a tab 
   assert.equal(count('GET /dashboard/services'), servicesLoads);
 });
 
+test('a dirty editor also guards the way out of the dashboard through the side menu', async () => {
+  click(doc.querySelector('#side-nav [data-page-link="settings"]'));
+  await until(() => dialog().open, 'the unsaved-changes dialog');
+  dialog().close('stay');
+  await until(() => !dialog().open, 'the dialog to close');
+  assert.deepEqual(activeViews(), ['plan-settings']);
+  assert.equal(floatingSaveShown(), true);
+});
+
 test('leaving a dirty plan editor on request opens the services view, loads it and drops the edits', async () => {
   click(link('serviceManagement'));
   await until(() => dialog().open, 'the unsaved-changes dialog');

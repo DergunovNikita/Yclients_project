@@ -867,9 +867,14 @@ class YClientsCredential(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     portal_account_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id'), nullable=False, index=True)
     title = Column(String(255), nullable=False)
-    partner_token_encrypted = Column(Text, nullable=False)
-    login_encrypted = Column(Text, nullable=False)
-    password_encrypted = Column(Text, nullable=False)
+    # The three secrets of the old scheme (partner token + a user's login); NULL on a credential made for the JWT one.
+    partner_token_encrypted = Column(Text)
+    login_encrypted = Column(Text)
+    password_encrypted = Column(Text)
+    # Application token (JWT) of the scheme YClients moves partners to on 2027-01-25. When set it is the only secret
+    # read; the three above stay stored as the way back until YClients switches them off.
+    app_token_encrypted = Column(Text)
+    app_token_expires_at = Column(DateTime)
     is_active = Column(Boolean, nullable=False, default=True)
     last_used_at = Column(DateTime)
     last_error_at = Column(DateTime)

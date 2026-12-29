@@ -9,33 +9,27 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/src/theme.css" />
   <link rel="stylesheet" href="/src/themeSwitcher.css" />
-  <title>Настройки — Salon Analytics</title>
+  <link rel="stylesheet" href="/src/sideNav.css" />
+  <title>Настройки — SOAP Platform</title>
   <link rel="icon" href="/favicon.ico" sizes="32x32" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/src/settings.css" />
 </head>
-<body class="admin-page settings-page">
-  <header class="admin-topbar">
-    <div class="admin-topbar__brand">
-      <span class="admin-topbar__brand-mark" data-i18n="brand.mark">S</span>
-      <span><span data-i18n="brand.name">Salon Analytics</span> · <span data-i18n="settings.brandSuffix">Настройки</span></span>
-    </div>
-    <div class="admin-topbar__nav">
-      <div class="auth-lang" id="lang-switcher"></div>
-      <div class="theme-switcher" id="theme-switcher"></div>
-      <a href="/" class="btn btn--ghost" data-i18n="common.toDashboard">К дашборду</a>
-      <button type="button" class="btn btn--danger btn--sm" id="logout" data-i18n="common.logout">Выйти</button>
-    </div>
-  </header>
+<body class="admin-page settings-page has-side-nav">
+  <!-- Filled by src/sideNav.js: one menu for the dashboard, Team and Settings. -->
+  <aside class="side-nav" id="side-nav"></aside>
 
   <main class="admin-shell settings-shell">
+    <header class="settings-head">
+      <button type="button" class="side-nav-burger" id="side-nav-open" aria-controls="side-nav" data-i18n-attr="aria-label:nav.openMenu" aria-label="Открыть меню"></button>
+      <button type="button" class="btn btn--danger btn--sm" id="logout" data-i18n="common.logout">Выйти</button>
+    </header>
     <nav class="settings-tabs" role="tablist">
       <button type="button" class="settings-tab is-active" data-tab="profile" role="tab" data-i18n="settings.tabProfile">Профиль</button>
       <button type="button" class="settings-tab" data-tab="security" role="tab" data-i18n="settings.tabSecurity">Безопасность и сессии</button>
       <button type="button" class="settings-tab" data-tab="sources" role="tab" hidden data-i18n="settings.tabSources">Источники YClients</button>
       <button type="button" class="settings-tab" data-tab="branches" role="tab" hidden data-i18n="settings.tabBranches">Филиалы</button>
-      <a href="/admin.html" class="settings-tab settings-tab--link" data-tab="team" hidden data-i18n="settings.tabTeam">Команда</a>
     </nav>
 
     <section class="settings-panel" data-panel="profile">
@@ -81,7 +75,7 @@
 
     <section class="settings-panel" data-panel="sources" hidden>
       <h1 data-i18n="settings.sourcesTitle">Источники YClients</h1>
-      <p class="settings-hint" data-i18n="settings.sourcesHint">Каждая запись — отдельный набор partner_token / login / password. Один филиал может принадлежать только одной записи.</p>
+      <p class="settings-hint" data-i18n="settings.sourcesHint">Каждая запись — отдельное подключение YClients: токен приложения или, до 25.01.2027, partner_token / login / password. Один филиал может принадлежать только одной записи.</p>
 
       <article class="settings-card">
         <div class="settings-card__head">
@@ -98,9 +92,11 @@
         <div class="alert success" id="add-cred-success" hidden></div>
         <form class="settings-form" id="add-cred-form">
           <label><span data-i18n="settings.credTitleLabel">Название</span><input type="text" id="cred-title" required maxlength="255" value="YClients integration" /></label>
-          <label>Partner token<input type="password" id="cred-token" required autocomplete="off" /></label>
-          <label><span data-i18n="onboarding.login">Логин</span><input type="text" id="cred-login" required autocomplete="off" /></label>
-          <label><span data-i18n="common.password">Пароль</span><input type="password" id="cred-password" required autocomplete="new-password" /></label>
+          <label><span data-i18n="admin.credAppToken">Токен приложения</span><input type="password" id="cred-app-token" autocomplete="off" /></label>
+          <p class="settings-hint" data-i18n="onboarding.legacyHint">Partner token, логин и пароль — прежний способ, YClients отключает его 25.01.2027. Заполняйте их, только если токена приложения ещё нет.</p>
+          <label>Partner token<input type="password" id="cred-token" autocomplete="off" /></label>
+          <label><span data-i18n="onboarding.login">Логин</span><input type="text" id="cred-login" autocomplete="off" /></label>
+          <label><span data-i18n="common.password">Пароль</span><input type="password" id="cred-password" autocomplete="new-password" /></label>
           <button type="submit" class="btn btn--primary" data-i18n="settings.credSubmit">Сохранить и подключить</button>
         </form>
       </article>

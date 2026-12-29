@@ -63,6 +63,7 @@ ACCESS_CONTRACT: list[tuple[str, tuple[str, ...]]] = [
         'POST /auth/verify-email',
         'POST /auth/forgot-password',
         'POST /auth/reset-password',
+        'POST /auth/connect-request',
     )),
     (ANY_USER, (
         'GET /auth/me',

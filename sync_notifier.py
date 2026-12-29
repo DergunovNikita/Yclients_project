@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Optional
 
@@ -45,6 +46,7 @@ def build_sync_message(
     log_path: str,
     warning_count: int = 0,
     error_message: Optional[str] = None,
+    notices: Sequence[str] = (),
 ) -> str:
     def _fmt(value: str | datetime | None) -> str:
         if value is None:
@@ -65,4 +67,5 @@ def build_sync_message(
     ]
     if error_message:
         lines.append(f'Ошибка: {error_message[:400]}')
+    lines.extend(f'Внимание: {notice}' for notice in notices)
     return '\n'.join(lines)

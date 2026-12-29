@@ -215,6 +215,9 @@ AUTH_PUBLIC_REGISTRATION_ENABLED = _get_bool(
     'AUTH_PUBLIC_REGISTRATION_ENABLED',
     APP_ENV in {'local', 'test'},
 )
+# The connection request of the selling page takes personal data under a consent to the privacy policy, so in
+# production it is switched on by hand, once the policy the checkbox links to is published.
+CONNECT_REQUESTS_ENABLED = _get_bool('CONNECT_REQUESTS_ENABLED', APP_ENV in {'local', 'test'})
 AUTH_EMAIL_VERIFY_REQUIRED = _get_bool('AUTH_EMAIL_VERIFY_REQUIRED', True)
 AUTH_EMAIL_RESEND_COOLDOWN_SECONDS = _get_int('AUTH_EMAIL_RESEND_COOLDOWN_SECONDS', 60)
 AUTH_COOKIE_SECURE = _get_bool('AUTH_COOKIE_SECURE', False)

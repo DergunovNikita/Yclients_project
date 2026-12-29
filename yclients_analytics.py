@@ -116,6 +116,19 @@ async def _authenticate(client: httpx.AsyncClient, credentials: YClientsCredenti
     return str(user_token)
 
 
+async def _auth_headers(
+    client: httpx.AsyncClient, credentials: YClientsCredentialValue, *, refresh: bool = False
+) -> dict[str, str]:
+    """Headers of a data call: the application token alone, or the partner token with a (cached) user token."""
+    if credentials.app_token:
+        return partner_headers(credentials.app_token)
+    return user_headers(credentials.partner_token, await _user_token(client, credentials, refresh=refresh))
+
+
+def _base_url(credentials: YClientsCredentialValue) -> str:
+    return YClientsAPI.APP_BASE_URL if credentials.app_token else YClientsAPI.BASE_URL
+
+
 def _group_company_credentials(
     credential_by_company: dict[int, YClientsCredentialValue],
     company_ids: list[int],
@@ -189,7 +202,7 @@ async def fetch_record_stats(
             async def load_company(
                 company_id: int,
                 credentials: YClientsCredentialValue,
-                user_token: str,
+                headers: dict[str, str],
             ) -> dict[str, int]:
                 params: dict[str, Any] = {
                     'date_from': start.isoformat(),
@@ -197,25 +210,24 @@ async def fetch_record_stats(
                 }
                 if api_staff_id is not None:
                     params['staff_id'] = int(api_staff_id)
-                headers = user_headers(credentials.partner_token, user_token)
                 external_id = external_company_by_internal.get(company_id, company_id)
-                url = f'{YClientsAPI.BASE_URL}/company/{external_id}/analytics/overall/'
+                url = f'{_base_url(credentials)}/company/{external_id}/analytics/overall/'
                 async with semaphore:
                     response = await _send(client, 'get', url, headers=headers, params=params)
-                    if response.status_code in (401, 403):
-                        # The cached token may have been revoked; one fresh login settles it.
-                        user_token = await _user_token(client, credentials, refresh=True)
-                        headers = user_headers(credentials.partner_token, user_token)
+                    if response.status_code in (401, 403) and not credentials.app_token:
+                        # The cached user token may have been revoked; one fresh login settles it. An application
+                        # token has no login to repeat: its refusal stands.
+                        headers = await _auth_headers(client, credentials, refresh=True)
                         response = await _send(client, 'get', url, headers=headers, params=params)
                 response.raise_for_status()
                 return _parse_record_stats(response.json())
 
             rows = []
             for credentials, grouped_company_ids in credential_groups.values():
-                user_token = await _user_token(client, credentials)
+                headers = await _auth_headers(client, credentials)
                 rows.extend(
                     await _gather_or_cancel(
-                        [load_company(company_id, credentials, user_token) for company_id in grouped_company_ids]
+                        [load_company(company_id, credentials, headers) for company_id in grouped_company_ids]
                     )
                 )
     except (httpx.HTTPError, ValueError, TypeError) as exc:

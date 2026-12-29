@@ -4,6 +4,19 @@
   padding: 0 16px 48px;
 }
 
+/* The drawer button (narrow windows only, sideNav.css) on the left, «Выйти» on the right. */
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.settings-head .btn {
+  width: auto;
+  margin: 0 0 0 auto;
+}
+
 .settings-tabs {
   display: flex;
   gap: 4px;
@@ -46,17 +59,10 @@
 }
 
 /* The tab sits flush against the strip's own bottom border (the active underline touches
-   it), so there is no vertical room to give the strip like .tabs got in dashboard.css — an
+   it), so there is no vertical room to give the strip — an
    outside focus ring would be clipped by overflow-y: hidden above. Pull it inside instead. */
 .settings-tab:focus-visible {
   outline-offset: -2px;
-}
-
-.settings-tab--link::after {
-  content: ' ↗';
-  font-size: 12px;
-  margin-left: 4px;
-  opacity: 0.6;
 }
 
 .settings-panel h1 {

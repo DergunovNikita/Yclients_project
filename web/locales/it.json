@@ -1,7 +1,23 @@
 {
   "brand": {
-    "name": "Salon Analytics",
+    "name": "SOAP Platform",
+    "full": "Salon Optimization & Analytics Platform",
     "mark": "S"
+  },
+  "landing": {
+    "title": "Analisi della rete su YClients"
+  },
+  "nav": {
+    "label": "Menu del portale",
+    "groupAnalytics": "Analisi",
+    "groupInput": "Inserimento dati",
+    "groupManage": "Gestione",
+    "reviewFacts": "Recensioni",
+    "team": "Team",
+    "settings": "Impostazioni",
+    "collapse": "Comprimi menu",
+    "toggle": "Comprimi o espandi il menu",
+    "openMenu": "Apri menu"
   },
   "language": {
     "label": "Lingua",
@@ -87,7 +103,6 @@
   "common": {
     "email": "Email",
     "password": "Password",
-    "toDashboard": "Alla dashboard",
     "logout": "Esci",
     "refresh": "Aggiorna",
     "cancel": "Annulla",
@@ -133,7 +148,7 @@
     "loadingState": "Caricamento dello stato…",
     "step1Eyebrow": "Passaggio 1 di 2",
     "step1Title": "Token di accesso a YClients",
-    "step1Subhead": "Crea una partner key e login/password nel pannello di amministrazione YClients. Li cifriamo e li usiamo solo per la sincronizzazione.",
+    "step1Subhead": "Emetti un token dell'applicazione nell'area sviluppatori di YClients («Le mie applicazioni» → «Token API») e collega l'applicazione alle tue filiali. Cifriamo il token e lo usiamo solo per la sincronizzazione.",
     "integrationTitle": "Nome dell'integrazione",
     "partnerToken": "Partner token",
     "login": "Login",
@@ -150,14 +165,14 @@
     "doneCta": "Apri l'area di lavoro",
     "noBranches": "YClients non ha restituito filiali.",
     "branchFallback": "Filiale",
-    "selectOne": "Seleziona almeno una filiale"
+    "selectOne": "Seleziona almeno una filiale",
+    "legacyHint": "Partner token, login e password sono lo schema precedente; YClients lo disattiva il 25.01.2027. Compilali solo se non hai ancora un token dell'applicazione.",
+    "secretsRequired": "Inserisci un token dell'applicazione — oppure partner token, login e password"
   },
   "settings": {
-    "brandSuffix": "Impostazioni",
     "tabProfile": "Profilo",
     "tabSecurity": "Sicurezza e sessioni",
     "tabSources": "Fonti YClients",
-    "tabTeam": "Team",
     "branchOrderTitle": "Ordine delle sedi",
     "branchOrderHint": "Le sedi seguono questo ordine nel selettore, in Piano/consuntivo, nelle impostazioni e nei report. Per impostazione predefinita: per data di apertura. Le sedi uscite dalla rete non sono mostrate.",
     "branchOrderReset": "Ripristina l'ordine di apertura",
@@ -185,7 +200,7 @@
     "sessionsTitle": "Sessioni attive",
     "logoutAll": "Esci da tutti i dispositivi",
     "sourcesTitle": "Fonti YClients",
-    "sourcesHint": "Ogni voce è un set separato di partner_token / login / password. Una filiale può appartenere a una sola voce.",
+    "sourcesHint": "Ogni voce è una connessione YClients separata: un token dell'applicazione oppure, fino al 25.01.2027, partner_token / login / password. Una filiale può appartenere a una sola voce.",
     "existingTitle": "Integrazioni esistenti",
     "addTitle": "Aggiungi integrazione",
     "credTitleLabel": "Nome",
@@ -217,9 +232,7 @@
     "credCreated2": "Integrazione creata. Le filiali verranno recuperate da YClients automaticamente."
   },
   "dash": {
-    "title": "Dashboard di analisi",
     "subhead": "Metriche per filiale e servizio",
-    "settings": "Impostazioni",
     "businessNetwork": "Rete aziendale",
     "syncNoData": "aggiornamento dati: nessun dato",
     "noBase": "nessuna base",
@@ -431,7 +444,6 @@
     "currentServices": "Servizi attuali",
     "reviewFacts": "Consuntivo recensioni",
     "reportsCatalog": "Catalogo dei report",
-    "ariaSections": "Sezioni della dashboard",
     "ariaOverviewFilters": "Filtri panoramica",
     "ariaQuickPeriods": "Periodi rapidi panoramica",
     "ariaVisits": "Visite e servizi extra",
@@ -719,8 +731,6 @@
     "newNetworkInvited": "Rete «{name}» creata, invito inviato a {email}.",
     "newNetworkInviteFailed": "Rete «{name}» creata, ma l’email a {email} non è stata inviata. Ripeti l’invio dall’elenco «Inviti in attesa».",
     "newNetworkNoMail": "Rete «{name}» creata. Consegna di persona al titolare il login {email} e la password.",
-    "brandSuffix": "Utenti",
-    "backSettings": "Torna all'area personale",
     "jumpTenant": "Rete",
     "jumpUsers": "Utenti",
     "jumpInitialPasswords": "Password iniziali",
@@ -844,7 +854,7 @@
     "realStaffEmailRequired": "Indica una email reale del dipendente",
     "credentialsValid": "Credenziali YClients valide",
     "selectTenantForCredentials": "Seleziona un business tenant per le credenziali YClients",
-    "newCredentialsRequired": "Per nuove credenziali servono partner token, login e password",
+    "newCredentialsRequired": "Una nuova connessione richiede un token dell'applicazione — oppure partner token, login e password",
     "credentialsUpdated": "Credenziali YClients aggiornate",
     "credentialsSaved": "Credenziali YClients salvate",
     "credentialsDeleted": "Credenziali YClients eliminate",
@@ -863,7 +873,10 @@
     "invitesUnavailable": "Da questo server non partono email di invito: consegna login e password di persona.",
     "invitesUnavailableShort": "Posta non configurata",
     "capClientsLists": "Stati dei clienti ed elenchi con nomi e telefoni",
-    "sectionClients": "Clienti"
+    "sectionClients": "Clienti",
+    "dropAppToken": "Rimuovi il token dell'applicazione (torna a login e password)",
+    "credAppToken": "Token dell'applicazione",
+    "dropAppTokenConfirm": "Rimuovere il token dell'applicazione salvato? La chiave torna a login e password, e YClients mostra un token una sola volta — per ripristinarlo dovrai emetterne uno nuovo."
   },
   "authErrors": {
     "invalidCredentials": "Email o password non validi.",
@@ -982,5 +995,10 @@
     "moduleFailed": "Impossibile caricare il modulo delle istantanee — ricarica la pagina",
     "pdfFailed": "Impossibile preparare il PDF",
     "shareFailed": "Impossibile inviare. Scarica il file e invialo manualmente"
+  },
+  "sources": {
+    "appToken": "token dell'applicazione",
+    "appTokenUntil": "token dell'applicazione fino al {date}",
+    "appTokenExpiring": "il token dell'applicazione scade il {date} — emettine uno nuovo nell'area sviluppatori di YClients"
   }
 }
