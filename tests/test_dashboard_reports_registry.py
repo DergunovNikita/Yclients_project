@@ -27,6 +27,8 @@ async def test_dashboard_reports_registry_contract(client):
         assert item['description']
         assert set(item['filters']) == {'date_range', 'staff', 'staff_level', 'granularity', 'compare'}
     assert [item['id'] for item in data if item['filters']['staff_level']] == ['staff_leaderboard']
+    # Who called is an account of the portal: the call report cannot be narrowed by a row of the staff filter.
+    assert [item['id'] for item in data if not item['filters']['staff']] == ['payment_methods', 'client_calls']
     # Groups come in the explicit catalog order, not in whatever order the table lists them.
     groups = [item['group'] for item in data]
     assert groups == sorted(groups, key=dashboard_reports.REPORT_GROUP_ORDER.index)

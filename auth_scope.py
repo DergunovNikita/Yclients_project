@@ -268,10 +268,21 @@ def can_view_report_usage(ctx: AccessContext) -> bool:
     return not ctx.full_access and ctx.role == PLATFORM_ADMIN_ROLE
 
 
+def can_view_call_report(ctx: AccessContext) -> bool:
+    """Whether the principal may read the report on the calls made from the «Клиенты» lists.
+
+    Branch-level roles only. The report says how much each colleague called and how their calls ended, and the
+    people who make the calls — the front desk, which the owner may give the lists to — do not read that about
+    one another, whatever the capability of the report group says.
+    """
+    return ctx.full_access or ctx.role in BRANCH_SCOPE_ROLES
+
+
 FINANCIALS_DENIED_DETAIL = 'Financial metrics are not allowed for this role'
 PAYMENT_TOTALS_DENIED_DETAIL = 'Payment totals are not allowed for this role'
 YANDEX_PAY_DENIED_DETAIL = 'Yandex Pay is not allowed for this role'
 REPORT_USAGE_DENIED_DETAIL = 'Report usage is not available for this role'
+CALL_REPORT_DENIED_DETAIL = 'The call report is not allowed for this role'
 
 
 def require_financial_access(ctx: AccessContext) -> None:

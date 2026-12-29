@@ -425,13 +425,14 @@ def _same_person_as_card(card_id: int | None) -> list[Any]:
     return [_person_of_card() == select(_person_of_card(card)).where(card.id == card_id).scalar_subquery()]
 
 
-def _branch_still_ours(today: date) -> Any:
+def branch_still_ours(today: date, company_column: Any = Appointment.company_id) -> Any:
     """Drop a branch that has left the network whole, not only its days after the handover.
 
     Its last visits would otherwise read as clients who stopped coming: a wave of «lost» a few months after
-    every departure, made of people the network can no longer serve.
+    every departure, made of people the network can no longer serve. `company_column` is the branch of whatever
+    is read: a visit by default, a call mark for the report on calls.
     """
-    return Appointment.company_id.not_in(select(Company.id).where(Company.reporting_end_date < today))
+    return company_column.not_in(select(Company.id).where(Company.reporting_end_date < today))
 
 
 async def network_company_ids(db: AsyncSession, visible_company_ids: list[int] | None) -> list[int] | None:
@@ -457,7 +458,7 @@ async def _booked_days(
         Appointment.attendance.in_(BOOKED_ATTENDANCE),
         business_appointment_condition(),
         reporting_window_clause(Appointment.company_id, Appointment.date),
-        _branch_still_ours(today),
+        branch_still_ours(today),
         *_same_person_as_card(card_id),
     ]
     scope = company_scope_clause(Appointment.company_id, None, company_ids)
@@ -523,7 +524,7 @@ async def load_client_people(
         .where(
             *client_visit_filters(None, company_ids, factual_at),
             Appointment.date.is_not(None),
-            _branch_still_ours(today),
+            branch_still_ours(today),
             *_same_person_as_card(card_id),
         )
         .cte('ranked_visits')
@@ -572,6 +573,59 @@ async def load_client_people(
             )
         )
     return people
+
+
+async def load_visit_history(
+    db: AsyncSession,
+    visible_company_ids: list[int] | None,
+    *,
+    factual_at: Optional[datetime] = None,
+    since: date | None = None,
+) -> dict[PersonKey, list[tuple[date, int]]]:
+    """Every day each person has a completed visit on, oldest first, with the branch of that day's latest visit.
+
+    The people are those of every network the visible branches belong to, by the same visits `load_client_people`
+    reads (reporting window, no branch that has left), so a past pause can be rebuilt the way the lists saw it:
+    a day opens a pause, the days before it give the visit count and the rhythm of that moment. Nobody is left
+    out by their branch here: the caller decides whose pauses it may show.
+
+    Args:
+        since: read only the days from this one on. For whoever asks what came after a day, not for a pause:
+            the count of visit days and the rhythm need the whole history.
+    """
+    factual_at = factual_at if factual_at is not None else factual_now()
+    company_ids = await network_company_ids(db, visible_company_ids)
+    if company_ids is not None and not company_ids:
+        return {}
+    network, solo_branch, person = _person_columns()
+    filters = [
+        *client_visit_filters(None, company_ids, factual_at),
+        Appointment.date.is_not(None),
+        branch_still_ours(factual_branch_date(factual_at)),
+    ]
+    if since is not None:
+        filters.append(Appointment.date >= since)
+    rows = (
+        await db.execute(
+            # Plain rows, the day's latest visit picked below: half the time of grouping 130 thousand visits in SQL.
+            select(
+                network, solo_branch, person, Appointment.date, Appointment.company_id, Appointment.datetime,
+                Appointment.id,
+            )
+            .select_from(Appointment)
+            .join(Client, Client.id == Appointment.client_id)
+            .outerjoin(PortalBranch, PortalBranch.company_id == Appointment.company_id)
+            .where(*filters)
+        )
+    ).all()
+    # The latest visit of a day by the order `load_client_people` ranks visits in: time (none last), then id.
+    latest: dict[PersonKey, dict[date, tuple[tuple[bool, Any, int], int]]] = {}
+    for row_network, row_solo_branch, row_person, day, company_id, moment, visit_id in rows:
+        days = latest.setdefault((row_network, int(row_solo_branch), row_person), {})
+        rank = (moment is not None, moment, int(visit_id))
+        if day not in days or rank > days[day][0]:
+            days[day] = (rank, int(company_id))
+    return {key: [(day, days[day][1]) for day in sorted(days)] for key, days in latest.items()}
 
 
 async def load_call_marks(db: AsyncSession, people: Sequence[ClientPerson]) -> dict[PersonKey, list[ClientCallMark]]:
@@ -768,6 +822,7 @@ __all__ = [
     'RULES',
     'STATUS_ORDER',
     'ClientPerson',
+    'branch_still_ours',
     'call_return_day',
     'call_state',
     'classify',
@@ -780,6 +835,7 @@ __all__ = [
     'load_call_marks',
     'load_client_people',
     'load_holdout_days',
+    'load_visit_history',
     'may_cancel_call',
     'network_company_ids',
     'no_answer_streak',

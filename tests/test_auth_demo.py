@@ -56,7 +56,7 @@ async def test_demo_tenant_hides_reports_its_data_cannot_populate(auth_db):
         demo_ids = {item['id'] for item in catalog.json()['data']}
         assert 'year_over_year' in owner_ids
         # Hiding one report must not thin out the rest of the catalog.
-        assert demo_ids == owner_ids - {'year_over_year', 'yandex_pay_shifts'}
+        assert demo_ids == owner_ids - {'year_over_year', 'yandex_pay_shifts', 'client_calls'}
 
         # A bookmarked URL must not bypass the catalog.
         blocked = await client.get('/dashboard/reports/data', params={
