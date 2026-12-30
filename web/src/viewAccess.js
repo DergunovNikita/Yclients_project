@@ -9,6 +9,9 @@ import { canEnterYandexPay, defaultYandexPayMode } from './yandexPayAccess.js';
 // Each settings view needs its own server-sent permission (the owner configures them per role on the Team page).
 const SETTINGS_VIEW_PERMISSIONS = { planSettings: 'plan.settings', serviceManagement: 'services.manage' };
 export const SETTINGS_VIEWS = new Set(Object.keys(SETTINGS_VIEW_PERMISSIONS));
+// The view that hands out client names and phones has a permission of its own, like a settings view, without
+// being one: it is a list to work through, not a setting.
+const VIEW_PERMISSIONS = { ...SETTINGS_VIEW_PERMISSIONS, clients: 'clients.lists' };
 // Manual facts are not settings: a staff member enters their own value and the branch
 // manager corrects it, so these two tabs follow the server-side scope instead of the role.
 export const MANUAL_FACT_VIEWS = new Set(['reviewFacts', 'opzFacts']);
@@ -30,7 +33,7 @@ export function canAccessView(view, ctx) {
   if (MANUAL_FACT_VIEWS.has(view)) return canEnterManualFacts(ctx.user, ctx);
   if (YANDEX_PAY_VIEWS.has(view)) return canEnterYandexPay(ctx.user, ctx);
   if (BRANCH_PAYMENT_VIEWS.has(view)) return canViewBranchPayments(ctx.user, ctx);
-  const permission = SETTINGS_VIEW_PERMISSIONS[view];
+  const permission = VIEW_PERMISSIONS[view];
   return !permission || holdsPermission(ctx.user, ctx.hasApiKey, permission);
 }
 
@@ -56,6 +59,7 @@ export function accessibleView(view, ctx) {
 
 const HASH_VIEWS = {
   '#plan-fact': 'plan',
+  '#clients': 'clients',
   '#plan-settings': 'planSettings',
   '#services': 'serviceManagement',
   '#review-facts': 'reviewFacts',

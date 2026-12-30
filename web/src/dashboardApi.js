@@ -170,3 +170,11 @@ export function postJson(path, body, options = {}) {
 export function patchJson(path, body, options = {}) {
   return requestJson(path, { ...options, method: 'PATCH', body });
 }
+
+export function putJson(path, body, options = {}) {
+  return requestJson(path, { ...options, method: 'PUT', body });
+}
+
+export function deleteJson(path, options = {}) {
+  return requestJson(path, { ...options, method: 'DELETE' });
+}

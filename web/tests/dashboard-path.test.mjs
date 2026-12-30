@@ -7,7 +7,7 @@ import { viewFromLocation } from '../src/viewAccess.js';
 const OWNER = {
   user: {
     role: 'owner',
-    permissions: ['plan.settings', 'services.manage'],
+    permissions: ['plan.settings', 'services.manage', 'clients.lists'],
     manual_fact_scope: 'branch',
     yandex_pay_scope: 'branch',
     branch_payments_access: true,
@@ -20,7 +20,7 @@ const OWNER = {
 // A fragment that viewFromLocation does not know would reopen the Overview on reload or on Back to that entry.
 // opzFacts is left out: its tab is hidden, so its address deliberately opens the Overview.
 test('the address pushed for each view opens that same view again', () => {
-  for (const view of ['overview', 'plan', 'planSettings', 'serviceManagement', 'reviewFacts', 'yandexPayFacts', 'yandexPayMonthly', 'reports']) {
+  for (const view of ['overview', 'plan', 'clients', 'planSettings', 'serviceManagement', 'reviewFacts', 'yandexPayFacts', 'yandexPayMonthly', 'reports']) {
     const { pathname, hash } = new URL(dashboardPath(view), 'http://localhost');
     assert.equal(viewFromLocation({ pathname, hash }, OWNER), view, view);
   }

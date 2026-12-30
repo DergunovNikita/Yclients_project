@@ -136,6 +136,43 @@ test('a role without the capability gets no checkbox', async () => {
   assert.ok(p.box('branch_admin', 'kpi_groups.manage'), 'the capable role keeps its box');
 });
 
+// The one switch that opens clients' names and phones, as the server sends it: administrators may be given it (off
+// until the owner ticks it), barbers never.
+function clientListsPayload() {
+  return {
+    data: {
+      money_metrics: [{ code: 'cosmo_sum', label: 'Cosmo' }],
+      roles: { manager: [], admin: ['cosmo_sum'], barber: [] },
+      capability_sections: [{ code: 'reports', label: 'Reports' }, { code: 'clients', label: 'Clients' }],
+      capabilities: [
+        { code: 'reports.team', label: 'Team', section: 'reports', roles: ['manager', 'admin', 'barber'], requires: [], requires_money: [] },
+        { code: 'clients.lists', label: 'Lists', section: 'clients', roles: ['manager', 'admin'], requires: [], requires_money: [] },
+      ],
+      role_capabilities: {
+        manager: { 'reports.team': true, 'clients.lists': true },
+        admin: { 'reports.team': true, 'clients.lists': false },
+        barber: { 'reports.team': true },
+      },
+    },
+  };
+}
+
+test('the client lists have a box for administrators and none for barbers; ticking it saves the administrators alone', async () => {
+  const p = setup();
+  await p.load(clientListsPayload());
+  assert.equal(p.box('barber', 'clients.lists') === null, true, 'a barber must have no box to tick');
+  const box = p.box('admin', 'clients.lists');
+  assert.deepEqual([box.checked, box.disabled], [false, false]);
+  p.tick(box, true);
+  p.script(OK, { ok: clientListsPayload() });
+  p.click(p.els.metricVisibilitySaveBtn);
+  await tick();
+  await tick();
+  assert.deepEqual(p.sent().map((entry) => entry[2]), [
+    { role: 'admin', visible_codes: ['cosmo_sum'], capabilities: { 'reports.team': true, 'clients.lists': true } },
+  ]);
+});
+
 test('save sends one PUT per changed role in order with the right bodies, then re-reads the table', async () => {
   const p = setup();
   await p.load();

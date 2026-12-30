@@ -11,6 +11,7 @@ export function dashboardPath(view) {
   const paths = {
     overview: '/#overview',
     plan: '/#plan-fact',
+    clients: '/#clients',
     planSettings: '/#plan-settings',
     serviceManagement: '/#services',
     reviewFacts: '/#review-facts',

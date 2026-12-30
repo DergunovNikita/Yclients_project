@@ -14,7 +14,7 @@ const OWNER = {
   role: 'owner',
   portal_account_id: 1,
   company_ids: [7],
-  permissions: ['plan.settings', 'services.manage', 'kpi_groups.manage'],
+  permissions: ['plan.settings', 'services.manage', 'kpi_groups.manage', 'clients.lists'],
 };
 
 const group = (id, title) => ({
@@ -57,6 +57,18 @@ const routes = {
     },
   }),
   'GET /dashboard/kpi-groups': () => ({ data: { groups: [group(1, 'Cosmo'), group(2, 'Hair')] } }),
+  'GET /dashboard/clients/statuses': () => ({
+    data: {
+      today: '2026-12-15', active_clients: 1, rules: {}, statuses: [{ code: 'regular', clients: 1, booked: 0, listed: true }],
+      holdout: { enabled: false, started_on: null },
+    },
+  }),
+  'PUT /dashboard/clients/holdout': () => ({ data: { holdout: { enabled: true, started_on: '2026-12-15' } } }),
+  'GET /dashboard/clients/list': () => ({
+    data: {
+      status: 'regular', total: 1, rows: [{ client_id: 1, name: 'Anton Client', phone: '+79160000001', visits: 4 }],
+    },
+  }),
 };
 
 const failures = [];
@@ -186,6 +198,31 @@ test('a changed service group is seen by the page: the registry guards the servi
   assert.equal(count('GET /dashboard/plan/settings'), planLoads);
   dialog().close('stay');
   await until(() => !dialog().open, 'the dialog to close');
+});
+
+// The owner's switch «каждый пятый без звонка» writes through a request main.js hands to the view.
+test('the owner turns the client switch from the page, and only «on» or «off» leaves it', async () => {
+  click(link('clients'));
+  await until(() => dialog().open, 'the unsaved-changes dialog');
+  dialog().close('leave');
+  await until(() => !byId('clients-holdout').hidden, 'the switch of the clients view');
+
+  click(byId('clients-holdout-switch'));
+  await until(() => count('PUT /dashboard/clients/holdout') === 1, 'the switch to be sent');
+
+  assert.deepEqual(page.requestsTo('PUT /dashboard/clients/holdout').map((request) => request.body), [{ enabled: true }]);
+});
+
+// Names and phones of an open list must not outlive the session that was allowed to read them.
+test('the end of a session takes the open client list out of the page', async () => {
+  const status = () => doc.querySelector('#clients-statuses button[data-status="regular"]');
+  await until(() => status(), 'the client counters');
+  click(status());
+  await until(() => byId('clients-view').textContent.includes('Anton Client'), 'the list to be drawn');
+
+  page.window.dispatchEvent(new page.window.Event('portal:session-transition'));
+
+  assert.equal(byId('clients-view').textContent.includes('Anton Client'), false);
 });
 
 test('every request the page made was one the test knew', () => {

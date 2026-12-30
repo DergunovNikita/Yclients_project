@@ -38,6 +38,25 @@ test('Team is for the roles that manage users, not for whoever holds every other
   }
 });
 
+test('the clients section, which shows names and phones, is in the menu only with its own right', () => {
+  // The right decides, not the role: an administrator the owner gave the lists to gets the item, an owner without it does not.
+  assert.deepEqual(
+    visibleSideNavKeys(ctx({ ...NOTHING, role: 'admin', permissions: ['clients.lists'] })),
+    ['overview', 'plan', 'reports', 'clients', 'settings'],
+  );
+  const otherRights = { ...NOTHING, role: 'owner', permissions: ['plan.settings', 'services.manage'] };
+  assert.equal(visibleSideNavKeys(ctx(otherRights)).includes('clients'), false);
+  // A view without a menu item of its own would be headed by the Overview's words.
+  assert.notEqual(sideNavLabelKey('clients'), sideNavLabelKey('overview'));
+
+  const { nav, link } = open({ current: 'settings' });
+  assert.equal(link('clients').hidden, true, 'no flash of the section before /auth/me answers');
+  nav.setUser({ ...NOTHING, role: 'manager', full_name: 'Manager', permissions: ['clients.lists'] });
+  assert.equal(link('clients').hidden, false);
+  nav.setUser({ ...NOTHING, role: 'manager', full_name: 'Manager' });
+  assert.equal(link('clients').hidden, true, 'a right the owner took away takes the item away');
+});
+
 test('both Yandex Pay editors are headed by the one menu item they sit under', () => {
   assert.equal(sideNavLabelKey('yandexPayMonthly'), sideNavLabelKey('yandexPayFacts'));
   assert.notEqual(sideNavLabelKey('yandexPayFacts'), sideNavLabelKey('overview'));

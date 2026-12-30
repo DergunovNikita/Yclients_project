@@ -12,6 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import dashboard_filters
+import reports_client_calls
 import reports_clients
 import reports_feedback
 import reports_finance
@@ -22,12 +23,14 @@ import reports_services
 import reports_team
 import reports_year_over_year
 from auth_scope import (
+    CALL_REPORT_DENIED_DETAIL,
     FINANCIALS_DENIED_DETAIL,
     PAYMENT_TOTALS_DENIED_DETAIL,
     REPORT_USAGE_DENIED_DETAIL,
     YANDEX_PAY_DENIED_DETAIL,
     AccessContext,
     can_view_branch_payments,
+    can_view_call_report,
     can_view_financials,
     can_view_report_usage,
     can_view_yandex_pay,
@@ -338,6 +341,23 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         aliases=('lost_clients_list', 'return_priorities', 'losses_by_staff', 'churn_dynamics'),
     ),
     ReportDefinition(
+        id='client_calls',
+        title='Звонки клиентам',
+        description=(
+            'Сколько клиентов обзвонили по спискам раздела «Клиенты», до скольких дозвонились и сколько из них '
+            f'пришли за {reports_client_calls.CAME_WITHIN_DAYS} дней — рядом с такими же клиентами, которых '
+            'оставили без звонка.'
+        ),
+        group='clients',
+        themes=('клиенты', 'звонки'),
+        roles=_OWNER_ROLES,
+        builder=reports_client_calls.build_client_calls,
+        # Counts and shares only: calls, people, visits.
+        requires_financials=False,
+        # Who called is an account of the portal, not a row of the staff filter.
+        staff_filter=False,
+    ),
+    ReportDefinition(
         id='goods_dynamics',
         title='Товары',
         description=(
@@ -424,7 +444,9 @@ def report_requires_financials(report_id: str) -> bool:
 # The demo tenant is generated, not synced: it holds a rolling half-year (`demo_activity`).
 # year_over_year certifies whole years against sync coverage, so for demo it can only
 # ever render every metric as unknown.
-DEMO_UNAVAILABLE_REPORTS = frozenset({'year_over_year', 'yandex_pay_shifts', REPORT_USAGE_ID})
+# client_calls counts call marks and the «каждый пятый без звонка» switch: the demo tenant is read-only and can have
+# neither, so its report would be an empty page for good.
+DEMO_UNAVAILABLE_REPORTS = frozenset({'year_over_year', 'yandex_pay_shifts', 'client_calls', REPORT_USAGE_ID})
 
 
 # Reports that disclose branch-level payment totals; the caller's right to them is
@@ -434,6 +456,10 @@ BRANCH_PAYMENT_REPORTS = frozenset({'payment_methods'})
 # Reports gated by the `yandex_pay` money code (`can_view_yandex_pay`): the administrators' own figures, which
 # the revenue gate neither grants (an administrator has no revenue) nor needs.
 YANDEX_PAY_REPORTS = frozenset({'yandex_pay_shifts'})
+
+# Reports that say how much each colleague called (`can_view_call_report`): branch-level roles only, on top of the
+# capability of the report group, which the front desk and the chair may hold.
+CALL_REPORTS = frozenset({'client_calls'})
 
 
 _DEMO_REPORT_DETAIL = 'Report is not available in the demo tenant'
@@ -458,6 +484,8 @@ def report_access_denied(ctx: AccessContext, canonical_id: str) -> tuple[int, st
         return 403, PAYMENT_TOTALS_DENIED_DETAIL
     if canonical_id in YANDEX_PAY_REPORTS and not can_view_yandex_pay(ctx):
         return 403, YANDEX_PAY_DENIED_DETAIL
+    if canonical_id in CALL_REPORTS and not can_view_call_report(ctx):
+        return 403, CALL_REPORT_DENIED_DETAIL
     if canonical_id == REPORT_USAGE_ID and not can_view_report_usage(ctx):
         return 403, REPORT_USAGE_DENIED_DETAIL
     return None

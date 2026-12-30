@@ -111,6 +111,27 @@ test('with a permissions list each settings tab needs its own permission, whatev
   for (const view of SETTINGS_VIEWS) assert.equal(canAccessView(view, stripped), false, view);
 });
 
+test('the clients tab, which shows names and phones, opens only with its own permission', () => {
+  // An administrator the owner gave the lists to opens the tab like a manager: the permission decides, not the role.
+  for (const role of ['manager', 'admin']) {
+    const holder = ctxFor({ role, permissions: ['clients.lists'] });
+    assert.equal(canAccessView('clients', holder), true, role);
+    assert.equal(viewFromLocation({ pathname: '/', hash: '#clients' }, holder), 'clients', role);
+  }
+
+  for (const user of [
+    { role: 'owner' },
+    { role: 'owner', permissions: [] },
+    { role: 'admin', permissions: ['reports.clients', 'services.manage'] },
+    null,
+  ]) {
+    assert.equal(canAccessView('clients', ctxFor(user)), false, JSON.stringify(user));
+    assert.equal(viewFromLocation({ pathname: '/', hash: '#clients' }, ctxFor(user)), 'overview');
+  }
+  // The dev build with an API key and no user sees everything, as the key does on the server.
+  assert.equal(canAccessView('clients', ctxFor(null, { hasApiKey: true })), true);
+});
+
 test('the Yandex Pay tab opens the editor that is entered today', () => {
   const owner = { role: 'owner', ...ALL_SERVER_FLAGS };
   assert.equal(defaultYandexPayView(ctxFor(owner, { today: '2026-10-31' })), 'yandexPayMonthly');

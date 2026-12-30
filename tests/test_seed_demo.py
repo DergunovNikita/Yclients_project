@@ -72,6 +72,16 @@ def demo_args(**overrides):
     return Namespace(**values)
 
 
+def busy_fortnight():
+    """A demo with enough visits that some of them are paid, whichever days it covers.
+
+    A visit is a no-show about one time in eleven (`demo_activity._generate_day`), so the smallest demo, one visit on
+    one day, leaves nothing paid behind on such a day: the tests that read paid rows from it were red on 30 and
+    31 December 2026.
+    """
+    return demo_args(days=14, appointments_per_day_min=4, appointments_per_day_max=4)
+
+
 class _BoundDatabase:
     def __init__(self, db):
         self._db = db
@@ -133,11 +143,13 @@ def seed_real_tenant_with_overlapping_external_ids(db):
     db.commit()
 
 
-def test_seed_demo_creates_embedded_tenant_without_touching_real_data():
+def test_seed_demo_creates_embedded_tenant_without_touching_real_data(freeze_now):
+    # The clock stands still, so the day of the run plays no part in what the demo draws.
+    freeze_now(datetime(2026, 12, 23, 18))
     with sqlite_session_with_system() as db:
         seed_real_tenant_with_overlapping_external_ids(db)
 
-        account, user, company_ids = provision_demo(db)
+        account, user, company_ids = provision_demo(db, busy_fortnight())
 
         assert account.is_demo is True
         assert user.email == seed_demo.DEMO_EMAIL
@@ -211,8 +223,7 @@ def test_seed_demo_creates_embedded_tenant_without_touching_real_data():
 def test_seed_demo_goods_transactions_carry_a_date():
     """Goods reports filter on date; undated sales render every goods report empty."""
     with sqlite_session_with_system() as db:
-        _, _, company_ids = provision_demo(db, demo_args(days=14, appointments_per_day_min=4,
-                                                         appointments_per_day_max=4))
+        _, _, company_ids = provision_demo(db, busy_fortnight())
 
         rows = db.execute(
             select(GoodTransaction).where(GoodTransaction.company_id.in_(company_ids))
@@ -224,8 +235,7 @@ def test_seed_demo_goods_transactions_carry_a_date():
 def test_seed_demo_goods_sales_count_as_sold_cosmetics():
     """Readers sum the negated stock movement, so a positive seeded amount shows the demo selling a negative count."""
     with sqlite_session_with_system() as db:
-        _, _, company_ids = provision_demo(db, demo_args(days=14, appointments_per_day_min=4,
-                                                         appointments_per_day_max=4))
+        _, _, company_ids = provision_demo(db, busy_fortnight())
 
         sold = db.scalar(
             select(func.sum(-GoodTransaction.amount)).where(GoodTransaction.company_id.in_(company_ids))
@@ -262,7 +272,9 @@ def test_seed_demo_is_idempotent_for_account_user_branches_and_data():
         assert counts_after == counts_before
 
 
-def test_seed_demo_child_primary_keys_do_not_scale_from_large_company_ids():
+def test_seed_demo_child_primary_keys_do_not_scale_from_large_company_ids(freeze_now):
+    # The clock stands still, so the day of the run plays no part in what the demo draws.
+    freeze_now(datetime(2026, 12, 23, 18))
     with sqlite_session_with_system() as db:
         db.add(PortalAccount(id=1, label='Real tenant', is_demo=False, created_at=utcnow()))
         db.add(Group(id=1, portal_account_id=1, external_id=1, title='Real group'))
@@ -278,7 +290,7 @@ def test_seed_demo_child_primary_keys_do_not_scale_from_large_company_ids():
         )
         db.commit()
 
-        _account, _user, company_ids = provision_demo(db)
+        _account, _user, company_ids = provision_demo(db, busy_fortnight())
 
         demo_company_id = company_ids[0]
         assert demo_company_id < 0

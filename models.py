@@ -1047,3 +1047,70 @@ class PortalAuditEvent(Base):
     target_id = Column(String, index=True)
     metadata_json = Column(JSON)
     created_at = Column(DateTime, nullable=False, index=True)
+
+
+class ClientCallMark(Base):
+    """How one call to a client went, marked on the «Клиенты» lists (`client_calls.py`).
+
+    The person is stored the way `client_statuses` names one (`portal_account_id`, `solo_branch_id`, `person_key`:
+    the three parts of its `PersonKey`), so a list finds its marks by plain equality. Everything else but the outcome
+    is what the server itself knew at that moment. Rows are never updated: a correction is a later mark, and a
+    cancelled mark is deleted (`client_call.cancelled` in the audit events keeps the trace).
+    """
+
+    __tablename__ = 'client_call_marks'
+    __table_args__ = (
+        Index('ix_client_call_marks_account_last_visit', 'portal_account_id', 'last_visit'),
+        Index('ix_client_call_marks_company_day', 'company_id', 'mark_day'),
+        {'schema': SYSTEM_SCHEMA},
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # NULL for a branch outside any network: such a branch is a network of its own, named by `solo_branch_id`.
+    portal_account_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id', ondelete='CASCADE'))
+    solo_branch_id = Column(Integer, nullable=False, default=0)
+    # The phone without its leading plus, or `card:<id>` for a card that has no usable phone.
+    person_key = Column(String, nullable=False)
+    # The card and branch of the person's latest visit then. No FK on the card: the sync drops cards YClients deleted.
+    client_id = Column(Integer, nullable=False)
+    company_id = Column(Integer, ForeignKey('companies.id', ondelete='CASCADE'), nullable=False)
+    outcome = Column(String(16), nullable=False)
+    # The first branch day the mark no longer hides the person; NULL — only a new visit brings them back. Stored, not
+    # derived: a changed constant of the rule must not move the marks already made.
+    return_on = Column(Date)
+    # The person as the status rule read them on `mark_day`. `last_visit` is also the pause the mark belongs to:
+    # a later visit ends it.
+    status = Column(String(16), nullable=False)
+    visit_days = Column(Integer, nullable=False)
+    days_since = Column(Integer, nullable=False)
+    rhythm_days = Column(Integer)
+    last_visit = Column(Date, nullable=False)
+    marked_at = Column(DateTime, nullable=False)
+    mark_day = Column(Date, nullable=False)
+    # The mark outlives the account of its author; the name is kept as it was, so history still says who called.
+    author_user_id = Column(Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_users.id', ondelete='SET NULL'), index=True)
+    author_name = Column(String(255))
+
+
+class ClientCallHoldout(Base):
+    """One stretch of days a network's «каждый пятый без звонка» switch was on (`client_calls.switch_call_holdout`).
+
+    While a row is open (`ended_on` is NULL) the network leaves every `CALL_HOLDOUT_SHARE`-th pause that reaches
+    «остывает» without a call (`client_statuses.is_held`). Who is left is not stored anywhere: it follows from the
+    person, their latest visit and `started_on`. Closed rows stay, so the report on calls can still tell which
+    pauses were watched and from which day.
+    """
+
+    __tablename__ = 'client_call_holdouts'
+    __table_args__ = {'schema': SYSTEM_SCHEMA}
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    portal_account_id = Column(
+        Integer, ForeignKey(f'{SYSTEM_SCHEMA}.portal_accounts.id', ondelete='CASCADE'), nullable=False, index=True
+    )
+    # Branch days: the switch was turned on, and off (everybody is back in the lists on that day). Who turned it is
+    # in the audit events.
+    started_on = Column(Date, nullable=False)
+    ended_on = Column(Date)
+    started_at = Column(DateTime, nullable=False)
+    ended_at = Column(DateTime)

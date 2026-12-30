@@ -1,0 +1,288 @@
+/* The «Клиенты» view (clientsView.js): status counters that open a list, the rule behind them and the list table. */
+
+.clients-toolbar {
+  grid-template-columns: minmax(220px, 360px) auto;
+  justify-content: start;
+}
+
+.clients-hint {
+  margin: 0 0 14px;
+  text-align: left;
+}
+
+.client-statuses {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px;
+}
+
+/* A counter is a button for a status that has a list and a plain block for the archive, which has none. */
+.client-status {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  min-height: 96px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 400;
+  text-align: left;
+}
+
+button.client-status {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+button.client-status:hover {
+  border-color: var(--brand-text);
+}
+
+button.client-status[aria-pressed="true"] {
+  border-color: var(--brand-text);
+  background: var(--brand-soft);
+}
+
+.client-status--static {
+  background: var(--surface-muted);
+}
+
+.client-status__label {
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.client-status__value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.client-status__note {
+  min-height: 1.35em;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.clients-rules {
+  margin-top: 14px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.clients-rules summary {
+  width: fit-content;
+  color: var(--brand-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clients-rules dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 10px 0 0;
+}
+
+.clients-rules dt {
+  font-weight: 600;
+}
+
+.clients-rules dd {
+  margin: 0;
+}
+
+/* The owner's switch «каждый пятый без звонка»: a quiet line under the rule, not a block of its own. */
+.clients-holdout {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.clients-holdout__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 8px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.clients-holdout .clients-hint {
+  margin-bottom: 0;
+}
+
+.clients-list-panel {
+  margin-top: 16px;
+}
+
+.clients-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.clients-list-search {
+  width: 260px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.clients-list-panel .table-box-scroll {
+  max-height: min(70dvh, 640px);
+}
+
+/* The dashboard's `button` rule gives every button a 40px floor: a header is not one of those. */
+.clients-list-panel .sort-button {
+  min-height: 0;
+}
+
+.clients-list-panel th.number .sort-button {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+/* Nine columns: a header of two or three words wraps between them, or the last column leaves the panel. */
+.clients-list-panel th.number {
+  white-space: normal;
+}
+
+.client-phone {
+  white-space: nowrap;
+}
+
+.client-phone a {
+  color: inherit;
+}
+
+/* The switch sits in the row of the search, as a plain line of text: the dashboard's `label` is an upper-case
+   caption above a field. */
+.clients-show-marked {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+  cursor: pointer;
+}
+
+.clients-show-marked input {
+  width: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--brand);
+}
+
+/* A person is two rows, the data and the call log under it: no line between them. Where no call log is drawn
+   (the read-only demo) the row keeps its line. */
+.client-row:has(+ .client-call-row) td {
+  border-bottom: 0;
+}
+
+.client-call-row td {
+  padding-top: 0;
+}
+
+/* Somebody a mark keeps out of the list, shown again by the switch or kept in view right after the mark. */
+.client-row.is-marked td,
+.client-row.is-marked a {
+  color: var(--muted);
+}
+
+/* The box is the query container of the call log: its buttons wrap within the visible width of the box, however
+   wide the table inside it is, and stay at its left edge when the table is scrolled sideways (a phone). */
+#clients-list-box {
+  container-type: inline-size;
+}
+
+.client-call {
+  position: sticky;
+  left: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  width: fit-content;
+  max-width: calc(100cqw - 16px);
+}
+
+.client-call__note {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.client-call__buttons,
+.client-call__day {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Small buttons: four of them under every person of a long list. The 36px keep a finger's target. */
+.client-call button {
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.client-call__day label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 400;
+  text-transform: none;
+}
+
+.client-call__day input {
+  width: auto;
+  min-height: 36px;
+  padding: 4px 8px;
+}
+
+.client-call__day input[aria-invalid="true"] {
+  border-color: var(--danger-border-strong);
+}
+
+@media (max-width: 560px) {
+  .clients-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .client-statuses {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .clients-rules dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .clients-rules dd {
+    margin-bottom: 8px;
+  }
+
+  .clients-list-search {
+    width: 100%;
+  }
+}

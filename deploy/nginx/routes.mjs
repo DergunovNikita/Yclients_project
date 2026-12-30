@@ -21,9 +21,11 @@ const AUTH_ROUTE_RULES = [
 ];
 
 const DASHBOARD_ROUTE_RULES = [
-  { methods: ['GET'], pattern: /^(branches|staff|services|reports|reports\/data|widget\/sync_status|widget\/plan_fact|plan\/settings|plan\/reviews_fact|plan\/opz_fact|payments\/yandex_pay|payments\/yandex_pay_daily|bundle)$/ },
+  { methods: ['GET'], pattern: /^(branches|staff|services|reports|reports\/data|widget\/sync_status|widget\/plan_fact|plan\/settings|plan\/reviews_fact|plan\/opz_fact|payments\/yandex_pay|payments\/yandex_pay_daily|bundle|clients\/statuses|clients\/list)$/ },
   { methods: ['GET', 'PUT'], pattern: /^(metric-visibility|branch-order)$/ },
-  { methods: ['POST'], pattern: /^(plan\/settings|plan\/reviews_fact|plan\/opz_fact|payments\/yandex_pay|payments\/yandex_pay_daily)$/ },
+  { methods: ['PUT'], pattern: /^clients\/holdout$/ },
+  { methods: ['POST'], pattern: /^(plan\/settings|plan\/reviews_fact|plan\/opz_fact|payments\/yandex_pay|payments\/yandex_pay_daily|clients\/calls)$/ },
+  { methods: ['DELETE'], pattern: /^clients\/calls\/[^/]+$/ },
   { methods: ['PATCH'], pattern: /^services$/ },
   { methods: ['GET', 'POST', 'PATCH'], pattern: /^kpi-groups$/ },
 ];

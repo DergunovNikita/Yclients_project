@@ -130,6 +130,12 @@ async def test_the_gates_that_matter_most_hold_in_both_places(seeded):
     assert 'payment_methods' in owner_catalog and owner_statuses['payment_methods'] == 200
     assert 'yandex_pay_shifts' in pay_catalog and pay_statuses['yandex_pay_shifts'] == 200
     assert 'yandex_pay_shifts' not in blind_catalog and blind_statuses['yandex_pay_shifts'] == 403
+    # The call report counts every colleague's calls: not for the stand and the chair, whose group capability
+    # is on by default, and not in the demo network, which can have no call.
+    assert 'client_calls' not in admin_catalog and admin_statuses['client_calls'] == 403
+    assert 'client_calls' in blind_catalog and blind_statuses['client_calls'] == 200
+    assert 'client_calls' in owner_catalog and owner_statuses['client_calls'] == 200
+    assert 'client_calls' not in demo_catalog and demo_statuses['client_calls'] == 404
     # The usage report is the platform admin's alone.
     assert 'report_usage' in platform_catalog and platform_statuses['report_usage'] == 200
     assert 'report_usage' not in owner_catalog and owner_statuses['report_usage'] == 403
