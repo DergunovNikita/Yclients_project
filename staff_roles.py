@@ -46,6 +46,11 @@ if TYPE_CHECKING:
 # query for a window of the whole allowed calendar (2000-2099) would exceed the driver's limit on parameters.
 FIRED_STAFF_MONTHS_PER_QUERY = 100
 
+# From this month on a plan alone does not keep a fired employee in a month: plans are set ahead, and whoever left
+# before the month began is no part of it. Earlier months keep the old rule: records no shift covers were shared out
+# among everyone it lists, and a new one would move their reported numbers from one administrator to another.
+PLAN_IS_NO_TRACE_FROM = date(2027, 1, 1)
+
 
 def staff_role_segments(
     start: date,
@@ -541,19 +546,11 @@ def counts_as_staff():
     return or_(Staff.position.is_(None), Staff.position.notin_(sorted(PORTAL_MIRROR_POSITIONS)))
 
 
-def period_relevant_staff_clause(
-    start: date,
-    end: date,
-    plan_start: date,
-    plan_end: date,
-):
-    """Staff the plan, the roles and the editors enumerate for a period: mirror rows never qualify.
+def worked_in_period_clause(start: date, end: date):
+    """SQL for a `Staff` row with a trace of work in the period: a completed visit, a shift or a non-zero manual fact.
 
-    The one definition of «belongs to the period». `staff.fired` is the current flag, not history, so a fired
-    employee belongs to every period he still left traces in (shift, plan, plan input, a completed visit or a non-zero
-    manual fact)
-    and to none after. A booking that never took place does not count:
-    leftover future records of a fired employee must not keep him listed.
+    A booking that never took place does not count: leftover future records of a fired employee must not keep him
+    listed.
     """
     has_visit_in_period = exists(
         select(1).where(
@@ -578,22 +575,6 @@ def period_relevant_staff_clause(
             ),
         )
     )
-    has_plan_in_period = exists(
-        select(1).where(
-            PlanMetric.staff_id == Staff.id,
-            PlanMetric.company_id == Staff.company_id,
-            PlanMetric.period_start <= plan_end,
-            PlanMetric.period_end >= plan_start,
-        )
-    )
-    has_plan_input_in_period = exists(
-        select(1).where(
-            PlanStaffInput.staff_id == Staff.id,
-            PlanStaffInput.company_id == Staff.company_id,
-            PlanStaffInput.period_start <= plan_end,
-            PlanStaffInput.period_end >= plan_start,
-        )
-    )
     # An entered value is the employee's result and a trace of work in itself; whether it is counted is still
     # decided by the reporting window and the manual-fact counting rule, not here.
     has_manual_fact_in_period = exists(
@@ -612,13 +593,44 @@ def period_relevant_staff_clause(
             reporting_window_clause(ManualFactMetric.company_id, ManualFactMetric.period_end),
         )
     )
+    return or_(has_visit_in_period, has_manual_fact_in_period, has_schedule_in_period)
+
+
+def period_relevant_staff_clause(
+    start: date,
+    end: date,
+    plan_start: date,
+    plan_end: date,
+):
+    """Staff the plan, the roles and the editors enumerate for a period: mirror rows never qualify.
+
+    The one definition of «belongs to the period». `staff.fired` is the current flag, not history, so a fired
+    employee belongs to every period he still left traces in (`worked_in_period_clause`; before
+    `PLAN_IS_NO_TRACE_FROM` a plan or a plan input too) and to none after.
+    """
+    has_plan_in_period = exists(
+        select(1).where(
+            PlanMetric.staff_id == Staff.id,
+            PlanMetric.company_id == Staff.company_id,
+            PlanMetric.period_start <= plan_end,
+            PlanMetric.period_end >= plan_start,
+            PlanMetric.period_start < PLAN_IS_NO_TRACE_FROM,
+        )
+    )
+    has_plan_input_in_period = exists(
+        select(1).where(
+            PlanStaffInput.staff_id == Staff.id,
+            PlanStaffInput.company_id == Staff.company_id,
+            PlanStaffInput.period_start <= plan_end,
+            PlanStaffInput.period_end >= plan_start,
+            PlanStaffInput.period_start < PLAN_IS_NO_TRACE_FROM,
+        )
+    )
     return and_(
         counts_as_staff(),
         or_(
             Staff.fired == 0,
-            has_visit_in_period,
-            has_manual_fact_in_period,
-            has_schedule_in_period,
+            worked_in_period_clause(start, end),
             has_plan_in_period,
             has_plan_input_in_period,
         ),
