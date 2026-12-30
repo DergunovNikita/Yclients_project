@@ -1,6 +1,6 @@
 """Dashboard JSON API: saving and reading plan settings, derived extra-service plans, the administrator OPZ plan."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 import pytest
 from sqlalchemy import select
@@ -9,7 +9,16 @@ import dashboard_service
 import plan_settings
 from dashboard_service import fetch_plan_fact
 from kpi_helpers import four_groups, group_plan_pct
-from models import Company, Group, PlanBranchGroupSetting, PlanBranchSetting, PlanMetric, PlanStaffInput, Staff
+from models import (
+    Company,
+    Group,
+    PlanBranchGroupSetting,
+    PlanBranchSetting,
+    PlanMetric,
+    PlanStaffInput,
+    Staff,
+    StaffSchedule,
+)
 
 
 @pytest.mark.asyncio
@@ -605,6 +614,146 @@ async def test_plan_settings_preserve_category_only_role_snapshots(async_session
         for row in rows
     } == {20: 'administrator', 30: 'administrator'}
     assert all(row.clients is None for row in rows)
+
+
+async def _planned_before_two_people_left(async_session, start, end):
+    """A month planned for a working administrator and two people who then left: one with an empty row, one planned."""
+    month = {'period_start': start, 'period_end': end, 'company_id': 1}
+    async_session.add_all([
+        Group(id=1, title='G1'),
+        Company(id=1, title='Salon', group_id=1),
+        Staff(id=10, name='Working', position='Администратор', company_id=1, fired=0),
+        Staff(id=30, name='Left, nothing planned', position='Барбер', company_id=1, fired=1),
+        Staff(id=40, name='Left, planned', position='Администратор', company_id=1, fired=1),
+        *[
+            PlanStaffInput(
+                **month, staff_id=staff_id, staff_category=category, reviews_qty=reviews,
+                updated_at=datetime(2026, 11, 20),
+            )
+            for staff_id, category, reviews in (
+                (10, 'administrator', 20), (30, 'barber', None), (40, 'administrator', 30),
+            )
+        ],
+        *[
+            PlanMetric(
+                **month, staff_id=staff_id, staff_category=category, metric_code='reviews_qty', value=reviews,
+                source=dashboard_service.PLAN_SETTINGS_SOURCE, updated_at=datetime(2026, 11, 20),
+            )
+            for staff_id, category, reviews in ((None, None, 50), (10, 'administrator', 20), (40, 'administrator', 30))
+        ],
+    ])
+    await async_session.commit()
+
+
+async def _stored_plan(async_session, start):
+    """`(typed reviews by person, planned reviews by person)`, the branch being None in the second."""
+    inputs = await async_session.execute(
+        select(PlanStaffInput.staff_id, PlanStaffInput.reviews_qty).where(PlanStaffInput.period_start == start)
+    )
+    metrics = await async_session.execute(
+        select(PlanMetric.staff_id, PlanMetric.value).where(
+            PlanMetric.period_start == start, PlanMetric.metric_code == 'reviews_qty'
+        )
+    )
+    return dict(inputs.tuples().all()), dict(metrics.tuples().all())
+
+
+def _plan_payload(month, *staff):
+    return {
+        'month': month,
+        'branches': [{'company_id': 1}],
+        'staff': [
+            {'company_id': 1, 'staff_id': staff_id, 'staff_category': category, 'reviews_qty': reviews}
+            for staff_id, category, reviews in staff
+        ],
+    }
+
+
+JANUARY = (date(2027, 1, 1), date(2027, 1, 31))
+JANUARY_WINDOW = {'start_date': '2027-01-01', 'end_date': '2027-01-31'}
+
+
+@pytest.mark.asyncio
+async def test_whoever_left_before_the_month_is_not_in_its_plan_and_loses_nothing(async_session, client):
+    """Catches a dismissed person offered a plan for the months ahead, counted in the branch, or erased by the save."""
+    await _planned_before_two_people_left(async_session, *JANUARY)
+
+    loaded = (await client.get('/dashboard/plan/settings', params={'month': '2027-01'})).json()['data']
+    assert [row['staff_id'] for row in loaded['staff']] == [10]
+    saved = await client.post('/dashboard/plan/settings', json=_plan_payload('2027-01', (10, 'administrator', 20)))
+    assert saved.status_code == 200
+
+    inputs, metrics = await _stored_plan(async_session, JANUARY[0])
+    assert inputs == {10: 20.0, 30: None, 40: 30.0}
+    assert metrics == {None: 20.0, 10: 20.0, 40: 30.0}
+    offered = (await client.get('/dashboard/staff', params=JANUARY_WINDOW)).json()['data']
+    assert [row['id'] for row in offered] == [10]
+    plan_fact = (await client.get('/dashboard/widget/plan_fact', params={**JANUARY_WINDOW, 'company_id': 1})).json()
+    assert {group['staff_id'] for group in plan_fact['data']['groups'] if group.get('staff_id')} == {10}
+
+
+@pytest.mark.asyncio
+async def test_a_person_dismissed_by_mistake_comes_back_with_the_plan(async_session, client):
+    """Catches the stored plan of a dismissed person being lost to a save made while the card was marked dismissed."""
+    await _planned_before_two_people_left(async_session, *JANUARY)
+    await client.post('/dashboard/plan/settings', json=_plan_payload('2027-01', (10, 'administrator', 20)))
+    (await async_session.get(Staff, 40)).fired = 0
+    await async_session.commit()
+
+    loaded = (await client.get('/dashboard/plan/settings', params={'month': '2027-01'})).json()['data']
+
+    assert {row['staff_id']: row['reviews_qty'] for row in loaded['staff']} == {10: 20, 40: 30}
+
+
+@pytest.mark.asyncio
+async def test_a_page_opened_before_someone_left_does_not_plan_for_him(async_session, client):
+    """Catches a page open since before the dismissal overwriting the stored row, or refusing the whole month."""
+    await _planned_before_two_people_left(async_session, *JANUARY)
+
+    saved = await client.post(
+        '/dashboard/plan/settings',
+        json=_plan_payload('2027-01', (10, 'administrator', 25), (30, 'barber', None), (40, 'administrator', 35)),
+    )
+
+    assert saved.status_code == 200
+    inputs, metrics = await _stored_plan(async_session, JANUARY[0])
+    assert inputs == {10: 25.0, 30: None, 40: 30.0}
+    assert metrics[None] == 25.0
+
+
+@pytest.mark.asyncio
+async def test_a_dismissed_person_who_worked_in_the_month_stays_in_its_plan(async_session, client):
+    """Catches a plan disappearing from the month the person left in: he worked there and his result belongs to it."""
+    await _planned_before_two_people_left(async_session, *JANUARY)
+    async_session.add(
+        StaffSchedule(staff_id=40, company_id=1, date=date(2027, 1, 4), slot_from=time(9), slot_to=time(18))
+    )
+    await async_session.commit()
+
+    saved = await client.post(
+        '/dashboard/plan/settings', json=_plan_payload('2027-01', (10, 'administrator', 20), (40, 'administrator', 30))
+    )
+
+    assert saved.status_code == 200
+    assert {row['staff_id'] for row in saved.json()['data']['staff']} == {10, 40}
+    assert (await _stored_plan(async_session, JANUARY[0]))[1] == {None: 50.0, 10: 20.0, 40: 30.0}
+
+
+@pytest.mark.asyncio
+async def test_months_before_the_rule_keep_the_plans_of_dismissed_people(async_session, client):
+    """Catches the history changing: a plan set in 2026 still counts; only an empty row is left out of the editor."""
+    december = date(2026, 12, 1)
+    await _planned_before_two_people_left(async_session, december, date(2026, 12, 31))
+
+    saved = await client.post(
+        '/dashboard/plan/settings', json=_plan_payload('2026-12', (10, 'administrator', 20), (40, 'administrator', 30))
+    )
+
+    assert saved.status_code == 200
+    assert {row['staff_id'] for row in saved.json()['data']['staff']} == {10, 40}
+    inputs, metrics = await _stored_plan(async_session, december)
+    assert inputs == {10: 20.0, 30: None, 40: 30.0}
+    assert metrics == {None: 50.0, 10: 20.0, 40: 30.0}
 
 
 @pytest.mark.asyncio

@@ -7,10 +7,11 @@ from it, so every caller imports these names from here. The advisory lock that q
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date, datetime
 from typing import Any, Optional
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,7 +48,14 @@ from plan_values import (
     setting_has_values,
 )
 from portal_audit import log_portal_audit
-from staff_roles import drop_role_period_caches, period_relevant_staff_clause, plan_row_recency
+from staff_roles import (
+    PLAN_IS_NO_TRACE_FROM,
+    counts_as_staff,
+    drop_role_period_caches,
+    period_relevant_staff_clause,
+    plan_row_recency,
+    worked_in_period_clause,
+)
 
 
 def _payload_branch_setting(
@@ -181,6 +189,26 @@ async def _plan_settings_snapshot(
     )
 
 
+async def _fired_without_work(
+    db: AsyncSession,
+    staff_ids: Collection[int],
+    period_start: date,
+    period_end: date,
+) -> set[int]:
+    """The fired staff among `staff_ids` with no trace of work in the month."""
+    if not staff_ids:
+        return set()
+    rows = await db.execute(
+        select(Staff.id).where(
+            Staff.id.in_(sorted(staff_ids)),
+            Staff.fired != 0,
+            counts_as_staff(),
+            not_(worked_in_period_clause(period_start, period_end)),
+        )
+    )
+    return {int(staff_id) for staff_id in rows.scalars()}
+
+
 async def fetch_plan_settings(
     db: AsyncSession,
     month: str,
@@ -213,13 +241,26 @@ async def fetch_plan_settings(
         company_id: [group for group in groups if group.portal_account_id == tenant_id]
         for company_id, tenant_id in tenant_by_company.items()
     }
+    # Whoever left before the month is not offered a plan for it. In the months before the rule his plan was counted, so
+    # there only an empty row, filed for everyone the editor lists, is left out.
+    gone_staff_ids = await _fired_without_work(
+        db,
+        [
+            staff_id
+            for staff_id, item in staff_inputs.items()
+            if source_start >= PLAN_IS_NO_TRACE_FROM
+            or all(getattr(item, field) is None for field in STAFF_INPUT_FIELDS)
+        ],
+        source_start,
+        source_end,
+    )
     # No period here: the payload below already keeps only staff of the branches that
     # survived the cut above, and a period would disagree with it on months before opening.
     staff_rows = await fetch_staff(
         db,
         allowed_company_ids=allowed_company_ids,
         force_allowed=force_allowed,
-        include_staff_ids=list(staff_inputs),
+        include_staff_ids=[staff_id for staff_id in staff_inputs if staff_id not in gone_staff_ids],
     )
 
     payload_branches = [
@@ -695,6 +736,17 @@ async def save_plan_settings(
         period_end,
         branch_ids,
     )
+    # Whoever left before the month takes no part in its plan, but what is stored for him stays as it is: the save
+    # neither counts nor rewrites it, nor takes a row for him from a page opened before he left.
+    gone_staff_ids: set[int] = set()
+    if period_start >= PLAN_IS_NO_TRACE_FROM:
+        gone_staff_ids = await _fired_without_work(
+            db, {*saved_staff_inputs, *(int(row['staff_id']) for row in normalized_staff)}, period_start, period_end
+        )
+        saved_staff_inputs = {
+            staff_id: item for staff_id, item in saved_staff_inputs.items() if staff_id not in gone_staff_ids
+        }
+        normalized_staff = [row for row in normalized_staff if int(row['staff_id']) not in gone_staff_ids]
     saved_staff_rows = (
         await db.execute(
             select(Staff.id, Staff.fired, Staff.position).where(Staff.id.in_(list(saved_staff_inputs)))
@@ -721,7 +773,11 @@ async def save_plan_settings(
 
     await _validate_plan_staff(db, normalized_staff, saved_staff_inputs, period_start, period_end)
     # Before the deletes below: afterwards there is nothing left to read.
-    legacy_plan_values = await _foreign_plan_metrics(db, period_start, period_end, branch_ids)
+    legacy_plan_values = [
+        row
+        for row in await _foreign_plan_metrics(db, period_start, period_end, branch_ids)
+        if row['staff_id'] not in gone_staff_ids
+    ]
     _adopt_foreign_category(normalized_staff, saved_staff_inputs, legacy_plan_values, edited_staff_keys)
     # factual_now(), not datetime.now(): updated_at feeds the newest-wins tie-break that
     # decides a staff member's category (admin vs barber), and must use the same clock
@@ -752,6 +808,7 @@ async def save_plan_settings(
             PlanStaffInput.period_start == period_start,
             PlanStaffInput.period_end == period_end,
             PlanStaffInput.company_id.in_(branch_ids),
+            PlanStaffInput.staff_id.not_in(gone_staff_ids),
         )
     )
     await db.execute(
@@ -759,6 +816,7 @@ async def save_plan_settings(
             PlanMetric.period_start == period_start,
             PlanMetric.period_end == period_end,
             PlanMetric.company_id.in_(branch_ids),
+            or_(PlanMetric.staff_id.is_(None), PlanMetric.staff_id.not_in(gone_staff_ids)),
         )
     )
 
