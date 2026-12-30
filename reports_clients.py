@@ -50,7 +50,7 @@ def _month_key(day: date) -> str:
     return f'{day.year:04d}-{day.month:02d}'
 
 
-async def _branch_horizons(req: ReportRequest) -> dict[int, date]:
+async def branch_horizons(req: ReportRequest) -> dict[int, date]:
     """Branches whose visits are known only up to an earlier day than today, with that day.
 
     A branch that left the tenant keeps no visits after its reporting window ends, so a client's
@@ -388,7 +388,7 @@ async def build_retention_3_6_12(req: ReportRequest) -> dict[str, Any]:
     today = factual_branch_date(req.factual_at)
     # Built first: an axis over the length limit is a 400, and it should not cost the query below.
     cohort_months = month_starts(req.start, min(req.end, today))
-    horizons = await _branch_horizons(req)
+    horizons = await branch_horizons(req)
     rows = await _cohort_rows(req, cohort_months[0], month_end(cohort_months[-1])) if cohort_months else []
     by_month: dict[date, list[Any]] = {}
     for row in rows:
@@ -513,7 +513,7 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     # Built first: an axis over the length limit is a 400, and it should not cost the queries below.
     cutoff_day = today - timedelta(days=CHURN_DAYS)
     month_axis = month_starts(req.start, min(req.end, cutoff_day))
-    horizons = await _branch_horizons(req)
+    horizons = await branch_horizons(req)
     filters = client_visit_filters(req.company_id, req.allowed_company_ids, req.factual_at)
     ranked = (
         select(

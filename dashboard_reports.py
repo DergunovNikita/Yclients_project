@@ -17,6 +17,7 @@ import reports_clients
 import reports_feedback
 import reports_finance
 import reports_goods
+import reports_new_clients
 import reports_operations
 import reports_payments
 import reports_services
@@ -300,6 +301,20 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         # Counts only, and the Overview links here, so a role without revenue must reach it.
         requires_financials=False,
         compare=True,
+    ),
+    ReportDefinition(
+        id='new_clients_by_master',
+        title='Новые клиенты по мастерам',
+        description=(
+            'Кому из мастеров достались новые клиенты и какой у них возврат: сколько пришли ещё раз — в сеть и '
+            'к тому же мастеру; лестница визитов с первого по пятый.'
+        ),
+        group='clients',
+        themes=('клиенты', 'мастера'),
+        roles=_MANAGER_ROLES,
+        builder=reports_new_clients.build_new_clients_by_master,
+        # Head counts and shares only; the payload carries no money.
+        requires_financials=False,
     ),
     ReportDefinition(
         id='top_clients_pareto',
