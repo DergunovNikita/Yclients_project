@@ -120,7 +120,7 @@ async def test_a_report_declared_money_free_carries_no_money_anywhere(async_sess
         assert _money_leaks(data) == [], report_id
         assert ('comparison' in data) == definition.compare, report_id
         checked.append(report_id)
-    assert {'peak_load', 'bookings_dynamics', 'retention_3_6_12', 'nps_dashboard'} <= set(checked)
+    assert {'peak_load', 'bookings_dynamics', 'new_clients_by_master', 'nps_dashboard'} <= set(checked)
 
 
 def test_report_requires_financials_reads_the_resolved_definition():

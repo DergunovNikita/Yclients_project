@@ -1,12 +1,12 @@
 """Report «Новые клиенты по мастерам»: who is new, whose they are, who came back, and who is shown what."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 import pytest_asyncio
 
 import auth_deps
-from client_statuses import NewcomerVisit
+from client_statuses import PersonVisit
 from models import Appointment, Staff
 from report_helpers import cards, note_titles, notes_titled, table, table_rows
 from report_payload import NO_MASTER, ReportRequest
@@ -55,7 +55,7 @@ LONG_AFTER = TODAY
 
 
 def seen(days_after, staff=ANNA, company=ALPHA):
-    return NewcomerVisit(FIRST + timedelta(days=days_after), company, staff)
+    return PersonVisit(FIRST + timedelta(days=days_after), company, staff)
 
 
 def test_a_visit_on_the_last_day_to_come_back_is_a_return_and_one_a_day_later_is_not():
@@ -594,6 +594,89 @@ async def test_a_master_gets_a_share_only_when_enough_of_their_newcomers_can_be_
     assert empty == [False] * 4 + [True] * 4
 
 
+# --- the months of the first visit -------------------------------------------------------------------------------
+
+
+def months(payload):
+    """The months' table as `{month: (new, judged, back)}`."""
+    return {
+        row['month_key']: (row['new'], row['judged'], row['back'])
+        for row in table_rows(payload, 'new_clients_by_month')
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_months_add_up_to_the_total_and_a_month_nobody_came_in_keeps_its_row(async_session):
+    await _network(async_session)
+    seed = Seed()
+    seed.card(100, ALPHA, phone(1))
+    seed.visits(100, [date(2026, 1, 16), date(2026, 2, 10)], ALPHA, staff=ANNA)
+    seed.card(101, ALPHA, phone(2))
+    seed.visit(101, date(2026, 1, 31), ALPHA, staff=ANNA)
+    seed.card(102, BETA, phone(3))
+    seed.visit(102, date(2026, 5, 6), BETA, staff=BORIS)
+    await _save(async_session, seed)
+
+    payload = await build(async_session, start=date(2026, 1, 1), end=date(2026, 12, 31))
+
+    # The axis has no hole in it and stops at today: a month that has not begun has no newcomers to show.
+    assert months(payload) == {
+        '2026-01': (2, 2, 1), '2026-02': (0, 0, 0), '2026-03': (0, 0, 0), '2026-04': (0, 0, 0),
+        '2026-05': (1, 0, 0), '2026-06': (0, 0, 0),
+    }
+    assert sum(new for new, _, _ in months(payload).values()) == cards(payload)['Новых клиентов']
+
+
+@pytest.mark.asyncio
+async def test_a_period_that_cuts_a_month_counts_only_its_own_days_of_that_month(async_session):
+    await _network(async_session)
+    seed = Seed()
+    for number, first_day in enumerate((date(2026, 1, 16), date(2026, 1, 31), date(2026, 2, 1))):
+        seed.card(100 + number, ALPHA, phone(number))
+        seed.visit(100 + number, first_day, ALPHA, staff=ANNA)
+    await _save(async_session, seed)
+
+    payload = await build(async_session, start=date(2026, 1, 20), end=date(2026, 2, 28))
+
+    # Taken as whole months, January would show a newcomer the cards and the masters of the period do not have.
+    assert months(payload) == {'2026-01': (1, 1, 0), '2026-02': (1, 1, 0)}
+    assert cards(payload)['Новых клиентов'] == 2
+
+
+async def _seed_months(session, newcomers_by_first_day):
+    await _network(session)
+    seed = Seed()
+    card = 1000
+    for first_day, newcomers in newcomers_by_first_day.items():
+        for number in range(newcomers):
+            card += 1
+            seed.card(card, ALPHA, phone(card))
+            seed.visits(card, [first_day, first_day + timedelta(days=20)][: 2 if number % 2 else 1], ALPHA, staff=ANNA)
+    await _save(session, seed)
+
+
+@pytest.mark.asyncio
+async def test_the_line_of_months_repeats_the_table_and_is_drawn_only_when_two_months_have_a_share(async_session):
+    january, february, march = date(2026, 1, 16), date(2026, 2, 10), date(2026, 3, 5)
+    await _seed_months(
+        async_session, {january: MIN_SHARE_CLIENTS, february: MIN_SHARE_CLIENTS - 1, march: MIN_SHARE_CLIENTS}
+    )
+
+    payload = await build(async_session, start=date(2026, 1, 1), end=date(2026, 3, 31))
+    one_month_with_a_share = await build(async_session, start=date(2026, 1, 1), end=date(2026, 2, 28))
+
+    (chart,) = payload['charts']
+    rows = table_rows(payload, 'new_clients_by_month')
+    assert [series['data'] for series in chart['datasets']] == [
+        [row['back_pct'] for row in rows], [row['back_to_master_pct'] for row in rows]
+    ]
+    # February has too few newcomers for a share: a gap in the line, not a point.
+    assert [value is None for value in chart['datasets'][0]['data']] == [False, True, False]
+    assert len(chart['labels']) == len(rows)
+    # One point is not a line.
+    assert one_month_with_a_share['charts'] == []
+
+
 # --- who is shown what -------------------------------------------------------------------------------------------
 
 CHAIR = 105  # the staff row `seed_portal` gives the barber's login
@@ -654,3 +737,18 @@ async def test_a_manager_reads_every_master_of_the_branch_and_no_client_is_named
     assert _says_where_the_branch_is(payload)
     assert 'Newcomer' not in response.text
     assert phone(1).lstrip('+') not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('old_id', ['retention_3_6_12', 'client_cohorts', 'month_return'])
+async def test_a_link_to_the_retired_report_on_the_return_of_new_clients_opens_this_one(portal, old_id):
+    response = await portal.get(
+        REPORT,
+        params={'report_id': old_id, 'start_date': days_ago(160).isoformat(), 'end_date': days_ago(140).isoformat()},
+        headers=_auth('manager'),
+    )
+
+    assert response.status_code == 200, response.text
+    data = response.json()['data']
+    assert (data['report_id'], data['requested_report_id']) == ('new_clients_by_master', old_id)
+    assert masters(data) == {ANNA: (1, 1, 1, 1), CHAIR: (1, 1, 0, 0)}

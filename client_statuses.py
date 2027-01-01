@@ -28,7 +28,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from statistics import median
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -629,12 +629,72 @@ async def load_visit_history(
 
 
 @dataclass(frozen=True)
-class NewcomerVisit:
-    """One completed visit of somebody new: the day, the branch and the master (none for a visit without one)."""
+class PersonVisit:
+    """One completed visit of a person: the day, the branch and the master (none for a visit without one)."""
 
     day: date
     company_id: int
     staff_id: int | None
+
+
+async def _load_visits_of(
+    db: AsyncSession,
+    visible_company_ids: list[int] | None,
+    factual_at: Optional[datetime],
+    mark: Callable[[tuple[Any, Any, Any]], Any],
+    keep: Callable[[Any], Any],
+    until: date | None = None,
+) -> dict[PersonKey, list[PersonVisit]]:
+    """Every completed visit of the people `keep` picks, oldest first.
+
+    People are looked for in every branch of the networks the visible branches belong to, so a visit to a branch
+    the viewer cannot open is a part of the person's history like any other. Visits of one day keep the order
+    they happened in (time, none last, then id): the first one says whose the day is. Nobody is left out by their
+    branch here: the caller decides whose visits it may show.
+
+    Unlike the statuses, a branch that has left the network keeps its visits up to its last day: it was the
+    network's branch when they happened, and dropping it would turn its old clients into newcomers of the branch
+    they moved to.
+
+    Args:
+        mark: a value worked out over all of a person's visits, as a window over the columns that make a person.
+        keep: the condition on that value which picks the people.
+        until: read no visit after this day.
+    """
+    factual_at = factual_at if factual_at is not None else factual_now()
+    company_ids = await network_company_ids(db, visible_company_ids)
+    if company_ids is not None and not company_ids:
+        return {}
+    person = _person_columns()
+    filters = [*client_visit_filters(None, company_ids, factual_at), Appointment.date.is_not(None)]
+    if until is not None:
+        filters.append(Appointment.date <= until)
+    visits = (
+        select(
+            person[0].label('network'),
+            person[1].label('solo_branch'),
+            person[2].label('person'),
+            Appointment.date.label('day'),
+            Appointment.datetime.label('moment'),
+            Appointment.id.label('visit_id'),
+            Appointment.company_id.label('company_id'),
+            Appointment.staff_id.label('staff_id'),
+            mark(person).label('mark'),
+        )
+        .select_from(Appointment)
+        .join(Client, Client.id == Appointment.client_id)
+        .outerjoin(PortalBranch, PortalBranch.company_id == Appointment.company_id)
+        .where(*filters)
+        .subquery()
+    )
+    rows = (await db.execute(select(visits).where(keep(visits.c.mark)))).all()
+    ordered = sorted(rows, key=lambda row: (row.day, row.moment is None, row.moment or datetime.min, int(row.visit_id)))
+    people: dict[PersonKey, list[PersonVisit]] = {}
+    for row in ordered:
+        people.setdefault((row.network, int(row.solo_branch), row.person), []).append(
+            PersonVisit(row.day, int(row.company_id), None if row.staff_id is None else int(row.staff_id))
+        )
+    return people
 
 
 async def load_newcomer_visits(
@@ -644,51 +704,43 @@ async def load_newcomer_visits(
     first_to: date,
     *,
     factual_at: Optional[datetime] = None,
-) -> dict[PersonKey, list[NewcomerVisit]]:
-    """Every completed visit of the people who first came to their network on `first_from`…`first_to`, oldest first.
+) -> dict[PersonKey, list[PersonVisit]]:
+    """Every completed visit of the people who first came to their network on `first_from`…`first_to`.
 
-    The first visit is looked for in every branch of the networks the visible branches belong to, so somebody who
-    moved from a branch the viewer cannot open is not new. Visits of one day keep the order they happened in
-    (time, none last, then id): the first one says whose newcomer this is. Nobody is left out by their branch
-    here: the caller decides whose newcomers it may show.
-
-    Unlike the statuses, a branch that has left the network keeps its visits up to its last day: it was the
-    network's branch when they happened, and dropping it would turn its old clients into newcomers of the branch
-    they moved to.
+    The first visit is looked for in the whole network (`_load_visits_of`), so somebody who moved from a branch
+    the viewer cannot open is not new.
     """
-    factual_at = factual_at if factual_at is not None else factual_now()
-    company_ids = await network_company_ids(db, visible_company_ids)
-    if company_ids is not None and not company_ids:
-        return {}
-    network, solo_branch, person = _person_columns()
-    visits = (
-        select(
-            network.label('network'),
-            solo_branch.label('solo_branch'),
-            person.label('person'),
-            Appointment.date.label('day'),
-            Appointment.datetime.label('moment'),
-            Appointment.id.label('visit_id'),
-            Appointment.company_id.label('company_id'),
-            Appointment.staff_id.label('staff_id'),
-            func.min(Appointment.date).over(partition_by=(network, solo_branch, person)).label('first_day'),
-        )
-        .select_from(Appointment)
-        .join(Client, Client.id == Appointment.client_id)
-        .outerjoin(PortalBranch, PortalBranch.company_id == Appointment.company_id)
-        .where(*client_visit_filters(None, company_ids, factual_at), Appointment.date.is_not(None))
-        .subquery()
+    return await _load_visits_of(
+        db,
+        visible_company_ids,
+        factual_at,
+        mark=lambda person: func.min(Appointment.date).over(partition_by=person),
+        keep=lambda first_day: and_(first_day >= first_from, first_day <= first_to),
     )
-    rows = (
-        await db.execute(select(visits).where(visits.c.first_day >= first_from, visits.c.first_day <= first_to))
-    ).all()
-    ordered = sorted(rows, key=lambda row: (row.day, row.moment is None, row.moment or datetime.min, int(row.visit_id)))
-    people: dict[PersonKey, list[NewcomerVisit]] = {}
-    for row in ordered:
-        people.setdefault((row.network, int(row.solo_branch), row.person), []).append(
-            NewcomerVisit(row.day, int(row.company_id), None if row.staff_id is None else int(row.staff_id))
-        )
-    return people
+
+
+async def load_visitor_visits(
+    db: AsyncSession,
+    visible_company_ids: list[int] | None,
+    came_from: date,
+    came_to: date,
+    *,
+    until: date,
+    factual_at: Optional[datetime] = None,
+) -> dict[PersonKey, list[PersonVisit]]:
+    """Every completed visit up to `until` of the people who came to their network on `came_from`…`came_to`.
+
+    The history before the period is whole: it says which visit in a row each visit of the period was.
+    """
+    came = case((and_(Appointment.date >= came_from, Appointment.date <= came_to), 1), else_=0)
+    return await _load_visits_of(
+        db,
+        visible_company_ids,
+        factual_at,
+        mark=lambda person: func.max(came).over(partition_by=person),
+        keep=lambda came_in_period: came_in_period == 1,
+        until=until,
+    )
 
 
 async def load_call_marks(db: AsyncSession, people: Sequence[ClientPerson]) -> dict[PersonKey, list[ClientCallMark]]:
@@ -882,10 +934,11 @@ __all__ = [
     'CALL_OUTCOMES',
     'LISTED_STATUSES',
     'MAX_LIST_ROWS',
+    'REGULAR_MIN_VISITS',
     'RULES',
     'STATUS_ORDER',
     'ClientPerson',
-    'NewcomerVisit',
+    'PersonVisit',
     'branch_still_ours',
     'call_return_day',
     'call_state',
@@ -901,6 +954,7 @@ __all__ = [
     'load_holdout_days',
     'load_newcomer_visits',
     'load_visit_history',
+    'load_visitor_visits',
     'may_cancel_call',
     'network_company_ids',
     'no_answer_streak',

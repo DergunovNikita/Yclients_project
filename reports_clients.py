@@ -1,4 +1,4 @@
-"""Builders for the client reports: base concentration, retention of new clients, churn."""
+"""Builders for the client reports: new and returning clients, base concentration, churn."""
 
 from __future__ import annotations
 
@@ -17,12 +17,11 @@ from dashboard_filters import (
     factual_branch_date,
     fetch_reporting_windows,
     service_revenue_union,
-    shift_months_back,
     staff_match,
 )
 from dashboard_service import fetch_client_mix_metrics
 from models import Appointment, Company, FinancialTransaction, Staff
-from report_common import appointment_conditions, month_end, month_label, month_starts, percent, short_month_label
+from report_common import appointment_conditions, month_key, month_label, month_starts, percent, short_month_label
 from report_payload import (
     DECIMAL_FORMAT,
     MONEY_FORMAT,
@@ -39,15 +38,10 @@ from report_payload import (
 CHURN_DAYS = 90
 # Revenue at risk reads the client's payments over the year before they left.
 REVENUE_LOOKBACK_DAYS = 365
-RETENTION_HORIZONS = (1, 3, 6, 12)
 # Note titles tests look notes up by: a constant keeps a rename of the wording from turning a check that a
 # note is absent into one that passes for any reason.
 NOTE_RECENT_CLIENTS_PENDING = 'Недавние клиенты пока не учтены'
 NOTE_STAFF_FILTER = 'Фильтр по мастеру'
-
-
-def _month_key(day: date) -> str:
-    return f'{day.year:04d}-{day.month:02d}'
 
 
 async def branch_horizons(req: ReportRequest) -> dict[int, date]:
@@ -320,174 +314,6 @@ async def build_top_clients_pareto(req: ReportRequest) -> dict[str, Any]:
     return base
 
 
-# --- retention_3_6_12 -----------------------------------------------------------------------------------
-
-
-def _month_index(column):
-    return extract('year', column) * 12 + extract('month', column)
-
-
-async def _cohort_rows(req: ReportRequest, first_from: date, first_to: date) -> list[Any]:
-    """Per (branch, month of first visit): cohort size and how many came back within each horizon.
-
-    A client's first visit is their earliest completed visit in the branch under the Overview's rules,
-    so a month's cohort is exactly that month's `new_clients`. A return is a visit on a later day; it
-    counts within k months when fewer than k whole months passed since the first visit.
-    """
-    partition = [Appointment.company_id, Appointment.client_id]
-    visits = (
-        select(
-            Appointment.company_id.label('company_id'),
-            Appointment.client_id.label('client_id'),
-            Appointment.staff_id.label('staff_id'),
-            Appointment.date.label('date'),
-            func.row_number()
-            .over(
-                partition_by=partition,
-                order_by=(Appointment.date.asc(), Appointment.datetime.asc().nulls_last(), Appointment.id.asc()),
-            )
-            .label('rn'),
-            func.min(Appointment.date).over(partition_by=partition).label('first_date'),
-        )
-        .where(*client_visit_filters(req.company_id, req.allowed_company_ids, req.factual_at))
-        .subquery()
-    )
-    clients = (
-        select(
-            visits.c.company_id,
-            visits.c.client_id,
-            func.max(visits.c.first_date).label('first_date'),
-            func.max(case((visits.c.rn == 1, visits.c.staff_id))).label('first_staff_id'),
-            func.min(case((visits.c.date > visits.c.first_date, visits.c.date))).label('second_date'),
-        )
-        .group_by(visits.c.company_id, visits.c.client_id)
-        .subquery()
-    )
-    elapsed = (
-        _month_index(clients.c.second_date)
-        - _month_index(clients.c.first_date)
-        - case((extract('day', clients.c.second_date) < extract('day', clients.c.first_date), 1), else_=0)
-    )
-    year = extract('year', clients.c.first_date).label('year')
-    month = extract('month', clients.c.first_date).label('month')
-    returned = [
-        func.coalesce(func.sum(case((elapsed < horizon, 1), else_=0)), 0).label(f'within_{horizon}')
-        for horizon in RETENTION_HORIZONS
-    ]
-    stmt = (
-        select(clients.c.company_id, year, month, func.count().label('size'), *returned)
-        .where(clients.c.first_date >= first_from, clients.c.first_date <= first_to)
-        .group_by(clients.c.company_id, year, month)
-    )
-    if req.staff_id is not None:
-        stmt = stmt.where(staff_match(clients.c.first_staff_id, req.staff_id))
-    return (await req.db.execute(stmt)).all()
-
-
-async def build_retention_3_6_12(req: ReportRequest) -> dict[str, Any]:
-    today = factual_branch_date(req.factual_at)
-    # Built first: an axis over the length limit is a 400, and it should not cost the query below.
-    cohort_months = month_starts(req.start, min(req.end, today))
-    horizons = await branch_horizons(req)
-    rows = await _cohort_rows(req, cohort_months[0], month_end(cohort_months[-1])) if cohort_months else []
-    by_month: dict[date, list[Any]] = {}
-    for row in rows:
-        by_month.setdefault(date(int(row.year), int(row.month), 1), []).append(row)
-
-    # Last day whose visits are all known: a branch's window end, else yesterday (today is still being booked).
-    yesterday = today - timedelta(days=1)
-
-    def mature(company_id: int, cohort: date, horizon: int) -> bool:
-        """Every client of the cohort has had `horizon` full months since their first visit."""
-        return shift_months_back(month_end(cohort), -horizon) <= horizons.get(company_id, yesterday)
-
-    cohort_rows = []
-    mature_totals = {horizon: [0, 0] for horizon in RETENTION_HORIZONS}  # horizon -> [returned, cohort size]
-    for cohort in cohort_months:
-        branches = by_month.get(cohort, [])
-        item: dict[str, Any] = {
-            'cohort': month_label(_month_key(cohort)),
-            'cohort_month': _month_key(cohort),
-            'size': sum(int(row.size) for row in branches),
-        }
-        for horizon in RETENTION_HORIZONS:
-            ready = [row for row in branches if mature(int(row.company_id), cohort, horizon)]
-            came_back = sum(int(getattr(row, f'within_{horizon}')) for row in ready)
-            ready_size = sum(int(row.size) for row in ready)
-            item[f'returned_{horizon}'] = came_back if ready else None
-            item[f'pct_{horizon}'] = percent(came_back, ready_size)
-            mature_totals[horizon][0] += came_back
-            mature_totals[horizon][1] += ready_size
-        cohort_rows.append(item)
-
-    base = req.base
-    base['cards'] = [
-        card('Новых клиентов (когорты периода)', sum(item['size'] for item in cohort_rows), NUMBER_FORMAT),
-        card('Вернулись в течение 3 мес', percent(*mature_totals[3]), PERCENT_FORMAT),
-        card('Вернулись в течение 6 мес', percent(*mature_totals[6]), PERCENT_FORMAT),
-    ]
-    base['charts'] = [
-        chart(
-            'retention_3m',
-            'Доля вернувшихся в течение 3 месяцев, по месяцу первого визита',
-            'line',
-            [short_month_label(item['cohort_month']) for item in cohort_rows],
-            [
-                {
-                    'label': 'Вернулись за 3 мес',
-                    'data': [item['pct_3'] for item in cohort_rows],
-                    'format': PERCENT_FORMAT,
-                }
-            ],
-            x_kind='time',
-        )
-    ]
-    base['tables'] = [
-        table(
-            'retention_cohorts',
-            'Когорты новых клиентов',
-            [
-                ('cohort', 'Месяц первого визита', TEXT_FORMAT),
-                ('size', 'Новых клиентов', NUMBER_FORMAT),
-                *((f'pct_{horizon}', f'Вернулись за {horizon} мес', PERCENT_FORMAT) for horizon in RETENTION_HORIZONS),
-            ],
-            cohort_rows,
-            row_key='cohort',
-            x_kind='time',
-        )
-    ]
-    base['notes'].append({
-        'kind': 'formula',
-        'title': 'Как считается',
-        'text': (
-            'Когорта — клиенты, у которых в этом месяце был первый завершённый визит в филиале; её размер '
-            'равен числу новых клиентов в Обзоре за тот же календарный месяц. Вернувшимся считается клиент '
-            'с повторным визитом в любой другой день в течение указанного числа месяцев после первого. '
-            'Когорты берутся целыми месяцами, пересекающими период.'
-        ),
-    })
-    base['notes'].append({
-        'kind': 'info',
-        'title': 'Незавершённые когорты',
-        'text': (
-            'Пустое значение (—) означает, что с конца месяца когорты ещё не прошло нужного срока, '
-            'и доля пока неизвестна. Итоговые карточки считают только те когорты, для которых срок прошёл. '
-            'У филиала, вышедшего из отчётности, срок отсчитывается до даты окончания отчётности.'
-        ),
-    })
-    if req.staff_id is not None:
-        base['notes'].append({
-            'kind': 'info',
-            'title': NOTE_STAFF_FILTER,
-            'text': (
-                'В когорту входят клиенты, чей первый визит в филиале был у '
-                f'{"одного из выбранных мастеров" if isinstance(req.staff_id, frozenset) else "выбранного мастера"}; '
-                'возвращение засчитывается к любому мастеру филиала.'
-            ),
-        })
-    return base
-
-
 # --- revenue_at_risk ------------------------------------------------------------------------------------
 
 
@@ -646,8 +472,8 @@ async def build_revenue_at_risk(req: ReportRequest) -> dict[str, Any]:
     monthly_at_risk = sum(item['revenue'] for item in months.values())
     month_rows = [
         {
-            'month': month_label(_month_key(month_start)),
-            'month_iso': _month_key(month_start),
+            'month': month_label(month_key(month_start)),
+            'month_iso': month_key(month_start),
             'clients': months.get(month_start, {}).get('clients', 0),
             'revenue': months.get(month_start, {}).get('revenue', 0.0),
         }

@@ -10,6 +10,9 @@ to that master in the same days; until those days are over the newcomer is count
 
 A master's share is a small sample: it is printed with an interval, and only from `MIN_SHARE_CLIENTS` newcomers
 whose days are over. The rule is this module's pure functions; like the status rule it has no SQL twin.
+
+The same days, minimum, interval and word against the branch judge the visits of regulars in
+`reports_regular_clients`, which takes them from here (`return_after`, `ReturnTally`, `against_branch`).
 """
 
 from __future__ import annotations
@@ -21,12 +24,21 @@ from typing import Any
 
 from sqlalchemy import select
 
-from client_statuses import NewcomerVisit, load_newcomer_visits
+from client_statuses import PersonVisit, load_newcomer_visits
 from dashboard_filters import factual_branch_date, staff_in
 from models import Company, Staff
 from plan_fact_payload import round_half_up_int
-from report_common import percent
-from report_payload import NO_MASTER, NUMBER_FORMAT, PERCENT_FORMAT, TEXT_FORMAT, ReportRequest, card, table
+from report_common import month_key, month_label, month_starts, percent, short_month_label
+from report_payload import (
+    NO_MASTER,
+    NUMBER_FORMAT,
+    PERCENT_FORMAT,
+    TEXT_FORMAT,
+    ReportRequest,
+    card,
+    chart,
+    table,
+)
 from reports_client_calls import wilson_interval
 from reports_clients import branch_horizons
 
@@ -75,29 +87,46 @@ class Newcomer:
     back_to_master: bool
 
 
-def newcomer_of(visits: Sequence[NewcomerVisit], last_day: date) -> Newcomer:
+def return_after(visits: Sequence[PersonVisit], position: int, last_day: date) -> tuple[bool, bool, bool]:
+    """What followed `visits[position]`, one of a person's visits listed oldest first: judged, back, back to the master.
+
+    Args:
+        last_day: the last day the visits are known in full for the branch of that visit — yesterday, or the day a
+            branch that has left the network stopped reporting. A visit whose `RETURN_DAYS` days reach past it is not
+            judged, whatever is known after it: silence after that day says nothing, and a visit to another branch
+            alone would count the ones who moved and none of the ones who stayed.
+    """
+    first = visits[position]
+    until = first.day + timedelta(days=RETURN_DAYS)
+    if until > last_day:
+        return False, False, False
+    back = to_master = False
+    for index in range(position + 1, len(visits)):
+        visit = visits[index]
+        if visit.day > until:
+            break
+        if visit.day > first.day:
+            back = True
+            to_master = to_master or (first.staff_id is not None and visit.staff_id == first.staff_id)
+    return True, back, to_master
+
+
+def newcomer_of(visits: Sequence[PersonVisit], last_day: date) -> Newcomer:
     """Read one person's visits, oldest first.
 
     Args:
-        last_day: the last day the visits are known in full for the branch of the first visit — yesterday, or the
-            day a branch that has left the network stopped reporting. A newcomer whose `RETURN_DAYS` days reach
-            past it is not judged, whatever is known of them: silence after that day says nothing, and a visit to
-            another branch alone would count the ones who moved and none of the ones who stayed.
+        last_day: the last day the visits are known in full for the branch of the first visit (see `return_after`).
     """
     first = visits[0]
-    until = first.day + timedelta(days=RETURN_DAYS)
-    judged = until <= last_day
-    returns = [visit for visit in visits if first.day < visit.day <= until]
+    judged, back, back_to_master = return_after(visits, 0, last_day)
     return Newcomer(
         first_day=first.day,
         company_id=first.company_id,
         staff_id=first.staff_id,
         visit_days=len({visit.day for visit in visits}),
         judged=judged,
-        back=judged and bool(returns),
-        back_to_master=(
-            judged and first.staff_id is not None and any(visit.staff_id == first.staff_id for visit in returns)
-        ),
+        back=back,
+        back_to_master=back_to_master,
     )
 
 
@@ -105,37 +134,45 @@ def _share(came: int, of: int) -> float | None:
     return percent(came, of, 1) if of >= MIN_SHARE_CLIENTS else None
 
 
-def _bounds(came: int, of: int) -> tuple[int, int] | None:
-    """The interval the true share lies in, as whole per cent; nothing where the share itself is not printed."""
+def share_bounds(came: int, of: int, worth: float | None = None) -> tuple[int, int] | None:
+    """The interval the true share lies in, as whole per cent; nothing where the share itself is not printed.
+
+    Args:
+        worth: how many independent ones the `of` amount to where they are not independent — several visits of
+            one client in `reports_regular_clients`. The share stays `came / of`; only the interval widens.
+    """
     if of < MIN_SHARE_CLIENTS:
         return None
-    low, high = (int(round_half_up_int(100 * bound)) for bound in wilson_interval(came, of))
+    successes, total = (came, of) if worth is None else (came * worth / of, worth)
+    low, high = (int(round_half_up_int(100 * bound)) for bound in wilson_interval(successes, total))
     return low, high
 
 
-def _range(bounds: tuple[int, int] | None) -> str | None:
+def range_text(bounds: tuple[int, int] | None) -> str | None:
     return None if bounds is None else f'{bounds[0]}–{bounds[1]}'
 
 
 @dataclass
-class Tally:
-    """Newcomers of one master, one branch or the whole selection."""
+class ReturnTally:
+    """Who came back, of one master, one branch or the whole selection.
 
-    new: int = 0
+    What is judged is a newcomer here and a visit of a regular in `reports_regular_clients`: anything with
+    `judged`, `staff_id`, `back` and `back_to_master`.
+    """
+
     judged: int = 0
-    # Of the judged, those whose first visit had a master. Only they can come back «to the same master», so the
-    # share of it is taken of them: in some branches and years up to a third of the first visits name no master,
-    # and counted in, they would pull the branch's share down and put masters «above» it.
+    # Of the judged, those that had a master. Only they can come back «to the same master», so the share of it is
+    # taken of them: in some branches and years up to a third of the first visits name no master, and counted in,
+    # they would pull the branch's share down and put masters «above» it.
     with_master: int = 0
     back: int = 0
     back_to_master: int = 0
 
-    def add(self, newcomer: Newcomer) -> None:
-        self.new += 1
-        self.judged += newcomer.judged
-        self.with_master += newcomer.judged and newcomer.staff_id is not None
-        self.back += newcomer.back
-        self.back_to_master += newcomer.back_to_master
+    def add(self, one: Any) -> None:
+        self.judged += one.judged
+        self.with_master += one.judged and one.staff_id is not None
+        self.back += one.back
+        self.back_to_master += one.back_to_master
 
     @property
     def back_share(self) -> float | None:
@@ -143,7 +180,7 @@ class Tally:
 
     @property
     def back_bounds(self) -> tuple[int, int] | None:
-        return _bounds(self.back, self.judged)
+        return share_bounds(self.back, self.judged)
 
     @property
     def to_master_share(self) -> float | None:
@@ -151,19 +188,32 @@ class Tally:
 
     @property
     def to_master_bounds(self) -> tuple[int, int] | None:
-        return _bounds(self.back_to_master, self.with_master)
+        return share_bounds(self.back_to_master, self.with_master)
 
     def cells(self) -> dict[str, Any]:
         return {
-            'new': self.new,
             'judged': self.judged,
             'back': self.back,
             'back_pct': self.back_share,
-            'back_range': _range(self.back_bounds),
+            'back_range': range_text(self.back_bounds),
             'back_to_master': self.back_to_master,
             'back_to_master_pct': self.to_master_share,
-            'back_to_master_range': _range(self.to_master_bounds),
+            'back_to_master_range': range_text(self.to_master_bounds),
         }
+
+
+@dataclass
+class Tally(ReturnTally):
+    """Newcomers of one master, one branch, one month or the whole selection."""
+
+    new: int = 0
+
+    def add(self, newcomer: Newcomer) -> None:
+        super().add(newcomer)
+        self.new += 1
+
+    def cells(self) -> dict[str, Any]:
+        return {'new': self.new, **super().cells()}
 
 
 # Short headers: the row is wide.
@@ -179,12 +229,12 @@ _TALLY_COLUMNS = [
 ]
 
 
-def against_branch(master: Tally, branch: Tally) -> str | None:
-    """Whether a master's share of newcomers back to the same master can be told from the branch's.
+def against_branch(master: ReturnTally, branch: ReturnTally) -> str | None:
+    """Whether a master's share of those back to the same master can be told from the branch's.
 
     Read off the numbers the page prints, so the word never argues with them: the branch's share against the
     master's «от–до». The branch counts the master's own newcomers too, which only makes the word harder to earn;
-    first visits without a master are in neither share (`Tally.with_master`), and their own row gets no word.
+    visits without a master are in neither share (`ReturnTally.with_master`), and their own row gets no word.
     «Вернулись» gets no such word: masters of one branch differ in it too little for a few dozen newcomers to show
     (see `MIN_SHARE_CLIENTS`), and half of the words would be chance.
     """
@@ -199,8 +249,8 @@ def against_branch(master: Tally, branch: Tally) -> str | None:
     return LIKE_BRANCH
 
 
-# A first visit without a master has nobody to come back to: the row says nothing instead of a zero.
-_NO_MASTER_CELLS = {'back_to_master': None, 'back_to_master_pct': None, 'back_to_master_range': None}
+# A visit without a master has nobody to come back to: the row says nothing instead of a zero.
+NO_MASTER_CELLS = {'back_to_master': None, 'back_to_master_pct': None, 'back_to_master_range': None}
 
 
 def ladder_rows(newcomers: Iterable[Newcomer]) -> list[dict[str, Any]]:
@@ -230,7 +280,7 @@ def ladder_rows(newcomers: Iterable[Newcomer]) -> list[dict[str, Any]]:
 # --- the report ------------------------------------------------------------------------------------------------------
 
 
-def _day(day: date) -> str:
+def day_text(day: date) -> str:
     return day.strftime('%d.%m.%Y')
 
 
@@ -255,9 +305,10 @@ async def _period_newcomers(req: ReportRequest, yesterday: date, left_on: dict[i
     return newcomers
 
 
-async def _titles(req: ReportRequest, newcomers: Sequence[Newcomer]) -> tuple[dict[int, str], dict[int, str]]:
-    company_ids = sorted({newcomer.company_id for newcomer in newcomers})
-    staff_ids = sorted({newcomer.staff_id for newcomer in newcomers if newcomer.staff_id is not None})
+async def titles_of(req: ReportRequest, counted: Sequence[Any]) -> tuple[dict[int, str], dict[int, str]]:
+    """Titles of the branches and names of the masters of whatever is counted (anything with both ids)."""
+    company_ids = sorted({one.company_id for one in counted})
+    staff_ids = sorted({one.staff_id for one in counted if one.staff_id is not None})
     companies = (
         (await req.db.execute(select(Company.id, Company.title).where(Company.id.in_(company_ids)))).all()
         if company_ids else []
@@ -272,11 +323,43 @@ async def _titles(req: ReportRequest, newcomers: Sequence[Newcomer]) -> tuple[di
     )
 
 
+def _month_rows(newcomers: Iterable[Newcomer], months: Sequence[date]) -> list[dict[str, Any]]:
+    """The newcomers by the month of the first visit, every month of the axis present: the rows add up to the total."""
+    by_month = {month: Tally() for month in months}
+    for newcomer in newcomers:
+        by_month.setdefault(newcomer.first_day.replace(day=1), Tally()).add(newcomer)
+    return [
+        {'month': month_label(month_key(month)), 'month_key': month_key(month), **by_month[month].cells()}
+        for month in sorted(by_month)
+    ]
+
+
+def _month_charts(month_rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The shares by month as a line, where there is a line to draw: two months with a share at least."""
+    if sum(row['back_pct'] is not None for row in month_rows) < 2:
+        return []
+    return [
+        chart(
+            'new_clients_back_by_month',
+            f'Доля вернувшихся за {RETURN_DAYS} дней, по месяцу первого визита',
+            'line',
+            [short_month_label(row['month_key']) for row in month_rows],
+            [
+                {'label': label, 'data': [row[key] for row in month_rows], 'format': PERCENT_FORMAT}
+                for key, label in (('back_pct', 'Вернулись'), ('back_to_master_pct', 'К тому же мастеру'))
+            ],
+            x_kind='time',
+        )
+    ]
+
+
 async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
     today = factual_branch_date(req.factual_at)
+    # Built first: an axis over the length limit is a 400, and it should not cost the queries below.
+    months = month_starts(req.start, min(req.end, today))
     left_on = await branch_horizons(req)
     newcomers = await _period_newcomers(req, today - timedelta(days=1), left_on)
-    company_titles, staff_names = await _titles(req, newcomers)
+    company_titles, staff_names = await titles_of(req, newcomers)
 
     total = Tally()
     by_master: dict[tuple[int, int | None], Tally] = {}
@@ -297,7 +380,7 @@ async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
             'staff_name': (staff_names.get(staff_id) if staff_id is not None else None) or NO_MASTER,
             'company_title': company_titles.get(company_id, ''),
             **tally.cells(),
-            **(_NO_MASTER_CELLS if staff_id is None else {}),
+            **(NO_MASTER_CELLS if staff_id is None else {}),
             **({'to_master_vs_branch': against_branch(tally, by_branch[company_id])} if whole_branches else {}),
         }
         for (company_id, staff_id), tally in by_master.items()
@@ -313,6 +396,8 @@ async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
     ]
     branch_rows.sort(key=lambda row: (-row['new'], row['company_title'], row['company_id']))
 
+    month_rows = _month_rows(newcomers, months)
+
     chosen_masters = 'выбранных мастеров' if isinstance(req.staff_id, frozenset) else 'выбранного мастера'
 
     base = req.base
@@ -322,10 +407,11 @@ async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
         card(f'Вернулись за {RETURN_DAYS} дней', total.back),
         card('Вернулись к тому же мастеру', total.back_to_master),
         card('Вернулись, %', total.back_share, PERCENT_FORMAT),
-        card('Вернулись, от–до %', _range(total.back_bounds), TEXT_FORMAT),
+        card('Вернулись, от–до %', range_text(total.back_bounds), TEXT_FORMAT),
         card('К тому же мастеру, %', total.to_master_share, PERCENT_FORMAT),
-        card('К тому же мастеру, от–до %', _range(total.to_master_bounds), TEXT_FORMAT),
+        card('К тому же мастеру, от–до %', range_text(total.to_master_bounds), TEXT_FORMAT),
     ]
+    base['charts'] = _month_charts(month_rows)
     base['tables'] = [
         table(
             'new_clients_by_master',
@@ -342,6 +428,16 @@ async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
             branch_rows,
             hide_when_empty=True,
             wrap_headers=True,
+        ),
+        table(
+            'new_clients_by_month',
+            'Месяцы: сколько пришло новых клиентов и вернулись ли они',
+            [('month', 'Месяц первого визита', TEXT_FORMAT), *_TALLY_COLUMNS],
+            month_rows if newcomers else [],
+            hide_when_empty=True,
+            wrap_headers=True,
+            row_key='month',
+            x_kind='time',
         ),
         table(
             'new_clients_ladder',
@@ -380,8 +476,8 @@ async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
             'text': (
                 f'Ответа пока нет ни по одному из этих новых клиентов: в работающих филиалах {RETURN_DAYS} дней '
                 'после первого визита ещё идут, первый ответ появится не раньше '
-                f'{_day(min(waiting) + timedelta(days=RETURN_DAYS + 1))}. В работающих филиалах ответ уже есть по '
-                f'тем, кто впервые пришёл не позже {_day(today - timedelta(days=RETURN_DAYS + 1))}.'
+                f'{day_text(min(waiting) + timedelta(days=RETURN_DAYS + 1))}. В работающих филиалах ответ уже есть по '
+                f'тем, кто впервые пришёл не позже {day_text(today - timedelta(days=RETURN_DAYS + 1))}.'
             ),
         })
     if never_judged:
@@ -401,13 +497,13 @@ async def build_new_clients_by_master(req: ReportRequest) -> dict[str, Any]:
         'text': (
             'Новый клиент — человек, который впервые пришёл в сеть в выбранный период: один на всю сеть, по номеру '
             'телефона, как в разделе «Клиенты». Обзор и отчёт «Новые и повторные клиенты» считают впервые пришедших '
-            'в филиал, поэтому новых там обычно больше; «Возвратность новых клиентов» тоже, а возврат там — только '
-            'в тот же филиал. Клиент записан за мастером и филиалом первого визита. '
+            'в филиал, поэтому новых там обычно больше. Клиент записан за мастером и филиалом первого визита. '
             f'«Вернулся» — пришёл ещё раз в любой филиал сети за {RETURN_DAYS} дней; «к мастеру» — был в эти дни у '
             'того же мастера (доля — от тех, чей первый визит был у мастера). '
             f'Пока {RETURN_DAYS} дней не прошли, клиент есть в «Новых» и в лестнице, но не в '
-            '«вернулись» и не в процентах вернувшихся. Лестница считает визиты к любым мастерам сети на сегодня: '
-            'у недавнего периода она ещё вырастет.'
+            '«вернулись» и не в процентах вернувшихся. Таблица месяцев раскладывает тех же клиентов по месяцу '
+            'первого визита. Лестница считает визиты к любым мастерам сети на сегодня: у недавнего периода она '
+            'ещё вырастет.'
         ),
     })
     base['notes'].append({
@@ -444,11 +540,18 @@ __all__ = [
     'NOTE_HOW_TO_READ',
     'NOTE_NO_NEWCOMERS',
     'NOTE_TOO_EARLY',
+    'NO_MASTER_CELLS',
     'RETURN_DAYS',
     'Newcomer',
+    'ReturnTally',
     'Tally',
     'against_branch',
     'build_new_clients_by_master',
+    'day_text',
     'ladder_rows',
     'newcomer_of',
+    'range_text',
+    'return_after',
+    'share_bounds',
+    'titles_of',
 ]

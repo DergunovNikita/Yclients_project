@@ -8,7 +8,8 @@ import pytest
 from payment_methods import fetch_payment_breakdown
 from report_common import month_starts, period_starts
 from report_payload import MAX_PERIOD_BUCKETS, ReportInputError, ReportRequest
-from reports_clients import build_retention_3_6_12, build_revenue_at_risk
+from reports_clients import build_revenue_at_risk
+from reports_new_clients import build_new_clients_by_master
 
 FROZEN_NOW = datetime(2026, 10, 9, 12, 0)
 TODAY = FROZEN_NOW.date()
@@ -35,7 +36,7 @@ MONTHLY_AXES = {
     'month_starts': lambda start, end: month_starts(start, end),
     'period_starts': lambda start, end: period_starts(start, end, 'month'),
     'payment_methods': lambda start, end: fetch_payment_breakdown(None, start, end, [1], FROZEN_NOW),
-    'retention': lambda start, end: build_retention_3_6_12(_request(start, end)),
+    'new_clients_by_master': lambda start, end: build_new_clients_by_master(_request(start, end)),
     'revenue_at_risk': lambda start, end: build_revenue_at_risk(_request(start, end)),
 }
 
