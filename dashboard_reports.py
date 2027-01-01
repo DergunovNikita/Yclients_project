@@ -20,6 +20,7 @@ import reports_goods
 import reports_new_clients
 import reports_operations
 import reports_payments
+import reports_regular_clients
 import reports_services
 import reports_team
 import reports_year_over_year
@@ -307,13 +308,30 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         title='Новые клиенты по мастерам',
         description=(
             'Кому из мастеров достались новые клиенты и какой у них возврат: сколько пришли ещё раз — в сеть и '
-            'к тому же мастеру; лестница визитов с первого по пятый.'
+            'к тому же мастеру; то же по месяцам первого визита и лестница визитов с первого по пятый.'
         ),
         group='clients',
         themes=('клиенты', 'мастера'),
         roles=_MANAGER_ROLES,
         builder=reports_new_clients.build_new_clients_by_master,
         # Head counts and shares only; the payload carries no money.
+        requires_financials=False,
+        # «Возвратность новых клиентов» counted a branch card and a return to the same branch only; its months
+        # are a table of this report now, counted by this report's rule.
+        aliases=('retention_3_6_12', 'client_cohorts', 'month_return'),
+    ),
+    ReportDefinition(
+        id='regular_clients_by_master',
+        title='Постоянные клиенты по мастерам',
+        description=(
+            'Возвращаются ли постоянные клиенты после визита — в сеть и к тому же мастеру — и каков цикл стрижки: '
+            'сколько дней обычно проходит между визитами, по мастерам и филиалам.'
+        ),
+        group='clients',
+        themes=('клиенты', 'мастера'),
+        roles=_MANAGER_ROLES,
+        builder=reports_regular_clients.build_regular_clients_by_master,
+        # Head counts, shares and days only; the payload carries no money.
         requires_financials=False,
     ),
     ReportDefinition(
@@ -327,18 +345,6 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         requires_financials=True,
         compare=True,
         aliases=('rfm_analysis', 'client_labels', 'client_journey'),
-    ),
-    ReportDefinition(
-        id='retention_3_6_12',
-        title='Возвратность новых клиентов',
-        description='Какая доля новых клиентов каждого месяца вернулась в течение 1, 3, 6 и 12 месяцев.',
-        group='clients',
-        themes=('клиенты',),
-        roles=_FRONT_DESK_ROLES,
-        builder=reports_clients.build_retention_3_6_12,
-        # Cohort sizes and percentages only; the payload carries no money.
-        requires_financials=False,
-        aliases=('client_cohorts', 'month_return'),
     ),
     ReportDefinition(
         id='revenue_at_risk',

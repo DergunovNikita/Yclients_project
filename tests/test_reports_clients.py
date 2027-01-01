@@ -1,6 +1,5 @@
-"""Client reports: concentration, retention of new clients, churn."""
+"""Client reports: concentration and churn."""
 
-from calendar import monthrange
 from datetime import date, datetime
 
 import pytest
@@ -12,7 +11,6 @@ from report_payload import ReportRequest
 from reports_clients import (
     NOTE_RECENT_CLIENTS_PENDING,
     NOTE_STAFF_FILTER,
-    build_retention_3_6_12,
     build_revenue_at_risk,
     build_top_clients_pareto,
 )
@@ -66,145 +64,6 @@ def request(session, start, end, staff_id=None, factual_at=NOW):
         allowed_company_ids=[1],
         factual_at=factual_at,
     )
-
-
-# --- retention ---------------------------------------------------------------------------------------
-
-
-async def _seed_cohorts(session):
-    await _base(session)
-    seed = Seed()
-    # January 2025 cohort: 5 clients.
-    seed.visit(1, date(2025, 1, 10))
-    seed.visit(1, date(2025, 2, 5))    # back in under a month
-    seed.visit(2, date(2025, 1, 10))
-    seed.visit(2, date(2025, 3, 12))   # two months and two days later: within 3, not within 1
-    seed.visit(3, date(2025, 1, 10))
-    seed.visit(3, date(2025, 1, 10))   # a second visit the same day is not a return
-    seed.visit(4, date(2025, 1, 31))
-    seed.visit(4, date(2025, 4, 30))   # two whole months and 30 days: still within 3
-    seed.visit(5, date(2025, 1, 20), staff=3)
-    # February 2025 cohort: client 6 had history before, so is not new; client 7 is new.
-    seed.visit(6, date(2024, 12, 1))
-    seed.visit(6, date(2025, 2, 3))
-    seed.visit(7, date(2025, 2, 3), staff=2)
-    # December 2025 cohort, too recent for any horizon but 1 month (ends 31.12, +1 month = 31.01 > today).
-    seed.visit(8, date(2025, 12, 5))
-    # A no-show and an anonymous visit never create a cohort member.
-    seed.visit(9, date(2025, 1, 15), attendance=0)
-    seed.visit(None, date(2025, 1, 15))
-    session.add_all(seed.rows)
-    await session.commit()
-
-
-@pytest.mark.asyncio
-async def test_cohort_size_equals_overview_new_clients_for_each_month(async_session):
-    await _seed_cohorts(async_session)
-    payload = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2025, 3, 31)))
-    sizes = {row['cohort_month']: row['size'] for row in table_rows(payload, 'retention_cohorts')}
-    assert sizes == {'2025-01': 5, '2025-02': 1, '2025-03': 0}
-    for month in (1, 2, 3):
-        overview = await dashboard_service.fetch_summary(
-            async_session,
-            date(2025, month, 1),
-            date(2025, month, monthrange(2025, month)[1]),
-            allowed_company_ids=[1],
-            factual_at=NOW,
-        )
-        assert sizes[f'2025-{month:02d}'] == overview['visit_metrics']['new_clients']
-
-
-@pytest.mark.asyncio
-async def test_a_window_running_past_today_lists_no_cohort_of_a_month_that_has_not_begun(async_session):
-    """The axis is cut at today: a year-long window must not grow rows of future months with empty cohorts."""
-    await _seed_cohorts(async_session)
-
-    payload = await build_retention_3_6_12(request(async_session, date(2025, 11, 1), date(2026, 4, 30)))
-
-    months = [row['cohort_month'] for row in table_rows(payload, 'retention_cohorts')]
-    assert months == ['2025-11', '2025-12', '2026-01']
-
-
-@pytest.mark.asyncio
-async def test_returns_within_horizons_and_immature_cells_are_none(async_session):
-    await _seed_cohorts(async_session)
-    payload = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2026, 1, 31)))
-    rows = {row['cohort_month']: row for row in table_rows(payload, 'retention_cohorts')}
-    january = rows['2025-01']
-    assert january['returned_1'] == 1
-    assert january['pct_1'] == pytest.approx(20.0)
-    assert january['pct_3'] == pytest.approx(60.0)
-    assert january['pct_6'] == pytest.approx(60.0)
-    # 31.01.2025 + 12 months is 31.01.2026, after today (15.01.2026).
-    assert january['pct_12'] is None and january['returned_12'] is None
-    # Whole-month rows exist for every month, immature ones included.
-    assert rows['2025-12']['size'] == 1
-    assert rows['2025-12']['pct_1'] is None and rows['2025-12']['pct_3'] is None
-    assert rows['2026-01']['size'] == 0 and rows['2026-01']['pct_1'] is None
-    # A cohort of one that did not return is a mature 0 %, not an unknown.
-    assert rows['2025-02']['pct_3'] == 0.0
-    # Cards weigh only mature cohorts: January and February at 3 months, 3 of 6 clients came back.
-    values = cards(payload)
-    assert values['Вернулись в течение 3 мес'] == pytest.approx(100.0 * 3 / 6)
-    assert values['Новых клиентов (когорты периода)'] == 7
-    chart_data = payload['charts'][0]['datasets'][0]['data']
-    assert chart_data[0] == pytest.approx(60.0) and chart_data[-1] is None
-
-
-@pytest.mark.asyncio
-async def test_a_horizon_ending_today_is_not_mature_until_the_day_is_over(async_session):
-    """A client first seen on the last day of the month has until the same day a month later, inclusive."""
-    await _base(async_session)
-    seed = Seed()
-    seed.visit(1, date(2025, 12, 31))
-    async_session.add_all(seed.rows)
-    await async_session.commit()
-    window = (date(2025, 12, 1), date(2025, 12, 31))
-
-    on_the_horizon = await build_retention_3_6_12(request(
-        async_session, *window, factual_at=datetime(2026, 1, 31, 9, 0, 0)
-    ))
-    assert table_rows(on_the_horizon, 'retention_cohorts')[0]['pct_1'] is None
-
-    day_after = await build_retention_3_6_12(request(
-        async_session, *window, factual_at=datetime(2026, 2, 1, 9, 0, 0)
-    ))
-    assert table_rows(day_after, 'retention_cohorts')[0]['pct_1'] == 0.0
-
-
-@pytest.mark.asyncio
-async def test_retention_staff_filter_selects_cohort_by_first_master_but_counts_any_return(async_session):
-    await _base(async_session)
-    seed = Seed()
-    seed.visit(1, date(2025, 1, 10), staff=1)
-    seed.visit(1, date(2025, 1, 25), staff=2)   # came back, to a different master
-    seed.visit(2, date(2025, 1, 12), staff=2)   # first visit with master 2
-    seed.visit(2, date(2025, 3, 1), staff=1)
-    async_session.add_all(seed.rows)
-    await async_session.commit()
-
-    payload = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2025, 1, 31), staff_id=1))
-    january = table_rows(payload, 'retention_cohorts')[0]
-    assert january['size'] == 1 and january['pct_1'] == pytest.approx(100.0)
-    other = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2025, 1, 31), staff_id=2))
-    other_january = table_rows(other, 'retention_cohorts')[0]
-    assert other_january['size'] == 1
-    assert other_january['pct_1'] == 0.0 and other_january['pct_3'] == pytest.approx(100.0)
-
-
-@pytest.mark.asyncio
-async def test_retention_waits_for_a_branch_that_left_only_until_its_window_end(async_session):
-    await _base(async_session, window_end=date(2025, 6, 30))
-    seed = Seed()
-    seed.visit(1, date(2025, 1, 10))
-    seed.visit(1, date(2025, 8, 1))   # after the handover: outside the window, never seen
-    async_session.add_all(seed.rows)
-    await async_session.commit()
-    payload = await build_retention_3_6_12(request(async_session, date(2025, 1, 1), date(2025, 1, 31)))
-    january = table_rows(payload, 'retention_cohorts')[0]
-    # Six months after January is past the window end, so nothing is known about month 6 and beyond.
-    assert january['pct_3'] == 0.0
-    assert january['pct_6'] is None
 
 
 # --- churn -------------------------------------------------------------------------------------------

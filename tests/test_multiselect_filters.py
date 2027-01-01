@@ -457,8 +457,8 @@ async def test_staff_efficiency_lists_exactly_the_chosen_people(async_session):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('report_id', [
     'bookings_dynamics', 'avg_check_by_service', 'service_staff_profit', 'peak_load', 'booking_channels',
-    'new_vs_returning_cross', 'top_clients_pareto', 'retention_3_6_12', 'revenue_at_risk', 'goods_dynamics',
-    'nps_dashboard', 'financial_overview', 'year_over_year', 'service_combos',
+    'new_vs_returning_cross', 'new_clients_by_master', 'regular_clients_by_master', 'top_clients_pareto',
+    'revenue_at_risk', 'goods_dynamics', 'nps_dashboard', 'financial_overview', 'year_over_year', 'service_combos',
 ])
 async def test_every_staff_filtered_report_accepts_a_group_and_a_one_element_list_equals_the_scalar(
     async_session, report_id,
@@ -513,7 +513,6 @@ async def test_the_group_of_a_staff_filtered_report_survives_a_comparison(async_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('report_id, builder', [
-    ('retention_3_6_12', reports_clients),
     ('revenue_at_risk', reports_clients),
     ('nps_dashboard', reports_feedback),
     ('goods_dynamics', reports_goods),
@@ -595,7 +594,7 @@ async def test_a_personal_role_reads_a_report_over_its_own_rows_only(async_sessi
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_retention_and_churn_follow_the_first_and_last_master_of_the_group(async_session):
+async def test_churn_follows_the_last_master_of_the_group(async_session):
     await _seed(async_session)
     # Client 90: first visit with barber 2, a return a month later with barber 1, then silence long enough to churn.
     async_session.add_all([
@@ -615,13 +614,10 @@ async def test_retention_and_churn_follow_the_first_and_last_master_of_the_group
         data = await _data(async_session, REPORT, report_id=report_id, **wide, **extra)
         return {card['label']: card['value'] for card in data['cards']}
 
-    retention = await card_values('retention_3_6_12', staff_ids='2,5')
-    nobody = await card_values('retention_3_6_12', staff_ids='4,7')
     churn = await card_values('revenue_at_risk', staff_ids='1,4')
     churn_other = await card_values('revenue_at_risk', staff_ids='2,4')
 
-    # The cohort belongs to the barber of the first visit (2), the loss to the barber of the last one (1).
-    assert retention != nobody
+    # The loss belongs to the barber of the last visit (1), not to the one of the first (2).
     assert churn != churn_other
 
 

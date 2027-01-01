@@ -187,7 +187,7 @@ async def test_a_report_declared_money_free_carries_no_seeded_amount_to_a_role_w
         assert response.status_code == 200, (report_id, response.text)
         assert leaked_amounts(response.json()) == [], report_id
         checked.append(report_id)
-    assert {'peak_load', 'bookings_dynamics', 'nps_dashboard', 'retention_3_6_12'} <= set(checked)
+    assert {'peak_load', 'bookings_dynamics', 'nps_dashboard', 'new_clients_by_master'} <= set(checked)
 
 
 @pytest.mark.asyncio

@@ -167,7 +167,7 @@ async def test_compare_flag_covers_every_way_to_ask_for_a_comparison(async_sessi
 async def test_a_report_that_cannot_compare_is_not_logged_as_compared(async_session, usage_app):
     await _seed(async_session)
 
-    assert (await _data('retention_3_6_12', compare_previous='true')).status_code == 200
+    assert (await _data('new_clients_by_master', compare_previous='true')).status_code == 200
 
     (row,) = await _events(async_session)
     assert row.compare_used is False

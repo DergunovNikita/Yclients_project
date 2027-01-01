@@ -168,6 +168,11 @@ RU_MONTHS = (
 )
 
 
+def month_key(day: date) -> str:
+    """The month of `day` as '2026-06', what the month labels below take."""
+    return f'{day.year:04d}-{day.month:02d}'
+
+
 def month_label(month: str) -> str:
     """'2026-06' as 'июнь 2026', for text a person reads."""
     year, number = month.split('-')
