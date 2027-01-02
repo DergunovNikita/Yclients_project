@@ -462,7 +462,7 @@ def report_requires_financials(report_id: str) -> bool:
     return True if definition is None else definition.requires_financials
 
 
-# The demo tenant is generated, not synced: it holds a rolling half-year (`demo_activity`).
+# The demo tenant is generated, not synced: it holds a rolling year and a half (`demo_activity`).
 # year_over_year certifies whole years against sync coverage, so for demo it can only
 # ever render every metric as unknown.
 # client_calls counts call marks and the «каждый пятый без звонка» switch: the demo tenant is read-only and can have

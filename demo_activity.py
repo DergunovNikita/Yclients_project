@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import random
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from itertools import count
+from statistics import fmean
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, true
 
 import clock
+from client_statuses import REGULAR_MIN_VISITS
 from dashboard_filters import factual_branch_date
 from dashboard_service import PLAN_SETTINGS_SOURCE
 from data_sources import DEMO_SOURCE_TYPE
@@ -56,11 +59,35 @@ from sync_control import PERSONAL_ACCOUNT_SOURCE, STAFF_SCHEDULE_SOURCE, SyncCon
 
 # Holds the last branch day the demo was topped up for.
 DEMO_TOP_UP_STATE_KEY = 'last_demo_top_up_day'
-# Half a year, so that a quarter has the previous one to be compared with.
-WINDOW_DAYS = 190
+# A year and a half. The client reports count a regular's visit only with the three before it and the ninety days
+# after it in the history, so the first months of the window read thin there and the last year reads right.
+WINDOW_DAYS = 550
 
-# A returning visit is drawn from this many of the newest clients: the older ones stop coming, which is the churn.
-_CLIENT_POOL = 250
+# How the clients of the demo live (`_Crowd`). The numbers are set so that the client reports show what a real
+# network of barbershops shows: see «Демо-тенант: кто приходит» in docs/sync-and-infra.md.
+# The chance to come again after the first visit, after the second or third, and after a regular's.
+_BACK_AFTER = (0.30, 0.63, 0.945)
+# The usual days between the visits of a branch's clients, by the branch's number. One break in five is a long one,
+# so the reports' «цикл стрижки» comes out three or four days longer.
+_CYCLE_DAYS = (31, 26, 34)
+# How far apart the clients' own paces lie, and the visits of one client: the sigmas of a log-normal.
+_PACE_SPREAD = 0.30
+_GAP_SPREAD = 0.38
+# A break several times the client's own, and the limits of any break in days.
+_LONG_BREAK = 0.2
+_LONG_BREAK_TIMES = (2.0, 5.0)
+_SHORTEST_BREAK = 7
+_LONGEST_BREAK = 365
+# The chance that a client stays with their master, by the master's place in the branch: what makes the masters
+# differ in the reports.
+_HOLDS = (0.92, 0.80, 0.66, 0.86, 0.48, 0.74)
+# Of those who are not coming again, the share with one more appointment they do not turn up for.
+_EMPTY_CHAIR = 0.38
+# A client with a next visit within so many days books it before leaving with this chance: what OPZ counts.
+_BOOKS_AHEAD_DAYS = 60
+_REBOOK = 0.5
+# A new branch opens with the clients it would have after this many days of the same life.
+_WARM_UP_DAYS = 6 * 365
 _UTC_OFFSET = timedelta(hours=3)
 
 BRANCH_TITLES = ('Барбершоп «Центр»', 'Барбершоп «Север»', 'Барбершоп «Парк»')
@@ -106,6 +133,8 @@ def top_up_demo_if_due(db) -> int | None:
 def top_up_demo(db, today: date | None = None, *, window_days: int = WINDOW_DAYS,
                 visits: tuple[int, int] = (10, 16)) -> int:
     """Trim the demo's activity to the window and generate the missing days up to `today`, then commit.
+
+    A branch whose history does not fill the window is generated whole again, its clients too (`_generate_branch`).
 
     Returns:
         The number of branch days generated (0: already up to date, or there is no demo).
@@ -240,17 +269,13 @@ def _demo_staff(db, company_id: int) -> list[Staff]:
     ))
 
 
-def _trim(db, company_id: int, before: date) -> None:
-    """Delete the branch's activity before `before`, undated goods rows always."""
-
-    def old(column):
-        return column < (datetime.combine(before, time.min) if column.type.python_type is datetime else before)
-
+def _activity(company_id: int, old) -> list:
+    """Deletes of what a branch's days are made of, for the rows whose day column `old` picks."""
     demo = DEMO_SOURCE_TYPE
     old_visits = select(Appointment.id).where(
         Appointment.company_id == company_id, Appointment.source_type == demo, old(Appointment.date)
     )
-    statements = [
+    return [
         delete(Transaction).where(Transaction.company_id == company_id, Transaction.appointment_id.in_(old_visits)),
         delete(Appointment).where(
             Appointment.company_id == company_id, Appointment.source_type == demo, old(Appointment.date)
@@ -268,42 +293,196 @@ def _trim(db, company_id: int, before: date) -> None:
         delete(ManualPaymentDailyAmount).where(
             ManualPaymentDailyAmount.company_id == company_id, old(ManualPaymentDailyAmount.day)
         ),
+        *(delete(model).where(model.company_id == company_id, old(model.period_end))
+          for model in (ManualFactMetric, ManualPaymentAmount)),
     ]
-    for model in (ManualFactMetric, ManualPaymentAmount, PlanMetric, PlanBranchSetting, PlanStaffInput,
-                  PlanBranchGroupSetting):
-        statements.append(delete(model).where(model.company_id == company_id, old(model.period_end)))
-    # The level of a month is the latest one at or before it, so the window's own month stays.
-    statements.append(delete(StaffPositionMonth).where(
-        StaffPositionMonth.company_id == company_id, StaffPositionMonth.month < before.replace(day=1),
-    ))
+
+
+def _run(db, statements) -> None:
     for statement in statements:
         db.execute(statement.execution_options(synchronize_session=False))
 
 
+def _gone_before(day: date) -> date:
+    """Whoever came last before it is not expected on `day` or later: the longest break, plus days a master is off."""
+    return day - timedelta(days=_LONGEST_BREAK + 7)
+
+
+def _trim(db, company_id: int, before: date) -> None:
+    """Delete the branch's activity before `before`, undated goods rows always, and the clients who are gone."""
+
+    def old(column):
+        return column < (datetime.combine(before, time.min) if column.type.python_type is datetime else before)
+
+    _run(db, [
+        *_activity(company_id, old),
+        *(delete(model).where(model.company_id == company_id, old(model.period_end))
+          for model in (PlanMetric, PlanBranchSetting, PlanStaffInput, PlanBranchGroupSetting)),
+        # The level of a month is the latest one at or before it, so the window's own month stays.
+        delete(StaffPositionMonth).where(
+            StaffPositionMonth.company_id == company_id, StaffPositionMonth.month < before.replace(day=1),
+        ),
+        # New clients come every day: without this the cards of those who left would pile up for good.
+        delete(Client).where(
+            Client.company_id == company_id, Client.source_type == DEMO_SOURCE_TYPE,
+            Client.last_visit_date < _gone_before(before),
+        ),
+    ])
+
+
+def _forget(db, company_id: int) -> None:
+    """Delete every day of the branch and its clients. The plans stay: nobody's visits decide them."""
+    _run(db, [
+        *_activity(company_id, lambda column: true()),
+        delete(Client).where(Client.company_id == company_id, Client.source_type == DEMO_SOURCE_TYPE),
+    ])
+
+
+def _at_work(barbers: int, day: date) -> list[int]:
+    """The places in the branch's list of the barbers who work on `day`: four days of six each."""
+    return [place for place in range(barbers) if (day.toordinal() + place) % 6 < 4] or list(range(barbers))
+
+
+@dataclass
+class _Card:
+    """What the generator keeps of a client between visits: the counters of their card and whose client they are."""
+
+    number: int
+    visits: int = 0
+    last_day: date | None = None
+    # The place of the master they sit with; before the second visit, of the one they would choose.
+    master: int = 0
+    # The card's row; none while the days before the branch's history are lived through (`_Crowd.settle`).
+    client: Client | None = None
+
+
+class _Crowd:
+    """Who comes to a demo branch and when.
+
+    A client has a pace of their own and a master they may leave. After every visit it is drawn whether they come
+    again, in how many days and to whom. All of it is drawn from the client's number and the count of their
+    visits, so a top-up finds for a client the same next visit the run before it found, and none of it is stored:
+    `Client.visits_count` and `Client.last_visit_date` are the whole state.
+    """
+
+    def __init__(self, company: Company, barbers: int):
+        self._key = company.id
+        number = (company.external_id or 1) - 1
+        self._cycle = _CYCLE_DAYS[number % len(_CYCLE_DAYS)]
+        self._holds = [_HOLDS[(place + number) % len(_HOLDS)] for place in range(barbers)]
+        # Whoever leaves a master lands where a chair is free, and chairs are free with the masters people leave:
+        # with an even choice the masters who hold their clients would end up with the whole branch.
+        self._free = [1 - hold for hold in self._holds]
+        # Day -> (card, place of the master, whether the client turns up).
+        self._expected: dict[date, list[tuple[_Card, int, bool]]] = defaultdict(list)
+
+    def _own(self, number: int) -> tuple[float, int]:
+        """The client's pace against the branch's, and the master they would choose on the first day."""
+        rng = random.Random(f'{self._key}:client:{number}')
+        return rng.lognormvariate(0, _PACE_SPREAD), rng.randrange(len(self._holds))
+
+    def _after(self, number: int, visits: int, master: int) -> tuple[random.Random, int]:
+        """The draws that follow the client's `visits`-th visit; the first of them is the master of the next one."""
+        rng = random.Random(f'{self._key}:client:{number}:{visits}')
+        if rng.random() >= self._holds[master]:
+            master = rng.choices(range(len(self._holds)), weights=self._free)[0]
+        return rng, master
+
+    def known(self, client: Client) -> None:
+        """Take in a client of an earlier run with the visit that follows; the master is drawn again visit by visit."""
+        number = client.external_id
+        master = self._own(number)[1]
+        for earlier in range(1, client.visits_count):
+            master = self._after(number, earlier, master)[1]
+        self._expect(_Card(number, client.visits_count, client.last_visit_date, master, client))
+
+    def _expect(self, card: _Card) -> tuple[date, int] | None:
+        """File the client under the day of their next appointment; returns it with the master, if there is one."""
+        rng, master = self._after(card.number, card.visits, card.master)
+        chance = _BACK_AFTER[0 if card.visits == 1 else 1 if card.visits < REGULAR_MIN_VISITS else 2]
+        if card.visits == 1:
+            # A newcomer is kept by the master, not by the branch: the report on newcomers tells the masters apart.
+            chance *= self._holds[card.master] / fmean(self._holds)
+        comes = rng.random() < chance
+        if not comes and rng.random() >= _EMPTY_CHAIR:
+            return None
+        days = self._cycle * self._own(card.number)[0] * rng.lognormvariate(0, _GAP_SPREAD)
+        if rng.random() < _LONG_BREAK:
+            days *= rng.uniform(*_LONG_BREAK_TIMES)
+        day = card.last_day + timedelta(days=min(max(round(days), _SHORTEST_BREAK), _LONGEST_BREAK))
+        while master not in _at_work(len(self._holds), day):
+            day += timedelta(days=1)
+        self._expected[day].append((card, master, comes))
+        return day, master
+
+    def arrivals(
+        self, day: date, rng: random.Random, visits: tuple[int, int], numbers
+    ) -> list[tuple[_Card, int, bool]]:
+        """Everybody with an appointment on `day`: those whose day has come, and newcomers up to the day's number.
+
+        A newcomer sits with the master they would choose if that one works today, with anybody at work if not.
+        """
+        # By number, so that a day reads the same whether its clients were filed by this run or taken in by it.
+        due = sorted(self._expected.pop(day, []), key=lambda expected: expected[0].number)
+        at_work = _at_work(len(self._holds), day)
+        for _ in range(max(rng.randint(*visits) - len(due), 0)):
+            number = next(numbers)
+            card = _Card(number, master=self._own(number)[1])
+            due.append((card, card.master if card.master in at_work else rng.choice(at_work), True))
+        return due
+
+    def came(self, card: _Card, master: int, day: date) -> tuple[date, int] | None:
+        """Count a visit; returns the day and the master of the client's next appointment, if there is one."""
+        if card.visits:
+            card.master = master
+        card.visits += 1
+        card.last_day = day
+        return self._expect(card)
+
+    def settle(self, first_day: date, visits: tuple[int, int], numbers) -> list[_Card]:
+        """Live through the days before `first_day` without writing them; returns the clients still expected.
+
+        A branch that opens with nobody would be all newcomers for its first months and grow a base for years.
+        """
+        day = first_day - timedelta(days=_WARM_UP_DAYS)
+        while day < first_day:
+            rng = random.Random(f'{self._key}:{day.isoformat()}')
+            for card, master, comes in self.arrivals(day, rng, visits, numbers):
+                if comes:
+                    self.came(card, master, day)
+            day += timedelta(days=1)
+        return [card for expected in self._expected.values() for card, _, _ in expected]
+
+
 def _generate_branch(db, ids: _Ids, company: Company, window_start: date, today: date,
                      visits: tuple[int, int]) -> int:
-    # Schedules, unlike visits (bookings lie ahead), end exactly on the last generated day.
-    last = db.scalar(select(func.max(StaffSchedule.date)).where(StaffSchedule.company_id == company.id))
-    day = window_start if last is None else max(window_start, last + timedelta(days=1))
+    # Schedules, unlike visits (bookings lie ahead), begin and end exactly on the first and last generated day.
+    first, last = db.execute(
+        select(func.min(StaffSchedule.date), func.max(StaffSchedule.date))
+        .where(StaffSchedule.company_id == company.id)
+    ).one()
+    # Who comes on a day follows from who came before it, so days are only added to a history that fills the
+    # window. One that begins later (a new branch, a window made longer, a demo left alone for longer than its
+    # window) is generated whole again.
+    anew = first != window_start
+    day = window_start if anew else last + timedelta(days=1)
     if day > today:
         return 0
 
     staff = _demo_staff(db, company.id)
     admins = [member for member in staff if member.position == ADMIN_POSITION[1]]
     barbers = [member for member in staff if member not in admins]
+    if not barbers:
+        # The old activity is already deleted in this transaction: committing would leave the demo empty for good.
+        raise RuntimeError(f'Demo company {company.id} has no barber to generate visits for')
+    if anew:
+        _forget(db, company.id)
     services = list(db.scalars(select(ServiceCatalog).where(ServiceCatalog.company_id == company.id)
                                .order_by(ServiceCatalog.service_id.desc())))
     goods = list(db.scalars(select(GoodCatalog).where(GoodCatalog.company_id == company.id)
                             .order_by(GoodCatalog.good_id.desc())))
     accounts = list(db.scalars(select(AccountCatalog).where(AccountCatalog.company_id == company.id)
                                .order_by(AccountCatalog.account_id.desc())))
-    if not barbers:
-        # The old activity is already deleted in this transaction: committing would leave the demo empty for good.
-        raise RuntimeError(f'Demo company {company.id} has no barber to generate visits for')
-    clients = list(db.scalars(
-        select(Client.id).where(Client.company_id == company.id, Client.source_type == DEMO_SOURCE_TYPE)
-        .order_by(Client.external_id)
-    ))
     booked = defaultdict(list)
     for appointment in db.scalars(select(Appointment).where(
         Appointment.company_id == company.id, Appointment.source_type == DEMO_SOURCE_TYPE,
@@ -312,33 +491,41 @@ def _generate_branch(db, ids: _Ids, company: Company, window_start: date, today:
         booked[appointment.date].append(appointment)
     external = {model: _next_external(db, model, company.id)
                 for model in (Appointment, FinancialTransaction, GoodTransaction, Comment, Client)}
-    if not clients:
-        # A branch that opens with nobody sends the same few people in day after day, and for months loses no one.
-        rng = random.Random(f'{company.id}:clients')
-        for _ in range(_CLIENT_POOL):
-            number = next(external[Client])
-            clients.append(ids(Client))
-            db.add(Client(id=clients[-1], external_id=number, source_type=DEMO_SOURCE_TYPE, company_id=company.id,
-                          name=f'{rng.choice(CLIENT_NAMES)} {number}', visits_count=0))
+    crowd = _Crowd(company, len(barbers))
+    if anew:
+        for card in crowd.settle(day, visits, external[Client]):
+            card.client = _client(ids, company.id, card.number, card.visits, card.last_day)
+            db.add(card.client)
+    else:
+        for client in db.scalars(select(Client).where(
+            Client.company_id == company.id, Client.source_type == DEMO_SOURCE_TYPE, Client.visits_count > 0,
+            Client.last_visit_date >= _gone_before(day),
+        ).order_by(Client.external_id)):
+            crowd.known(client)
 
     generated = 0
     while day <= today:
-        _generate_day(db, ids, external, company.id, day, barbers, admins, services, goods, accounts, clients,
+        _generate_day(db, ids, external, company.id, day, barbers, admins, services, goods, accounts, crowd,
                       booked, visits)
         day += timedelta(days=1)
         generated += 1
     return generated
 
 
-def _generate_day(db, ids, external, company_id, day, barbers, admins, services, goods, accounts, clients, booked,
+def _client(ids: _Ids, company_id: int, number: int, visits: int = 0, last_day: date | None = None) -> Client:
+    return Client(id=ids(Client), external_id=number, source_type=DEMO_SOURCE_TYPE, company_id=company_id,
+                  name=f'{CLIENT_NAMES[number % len(CLIENT_NAMES)]} {number}', visits_count=visits,
+                  last_visit_date=last_day)
+
+
+def _generate_day(db, ids, external, company_id, day, barbers, admins, services, goods, accounts, crowd, booked,
                   visits) -> None:
     rng = random.Random(f'{company_id}:{day.isoformat()}')
     now = clock.utcnow()
     demo = DEMO_SOURCE_TYPE
-    ordinal = day.toordinal()
-    # Barbers work four days of six, administrators two days on and two off.
-    working = [member for index, member in enumerate(barbers) if (ordinal + index) % 6 < 4] or barbers
-    on_duty = [admins[(ordinal // 2) % len(admins)]] if admins else []
+    # Administrators work two days on and two off.
+    working = [barbers[place] for place in _at_work(len(barbers), day)]
+    on_duty = [admins[(day.toordinal() // 2) % len(admins)]] if admins else []
     for member in (*working, *on_duty):
         db.add(StaffSchedule(id=ids(StaffSchedule), staff_id=member.id, date=day, slot_from=time(10),
                              slot_to=time(22), company_id=company_id))
@@ -353,31 +540,28 @@ def _generate_day(db, ids, external, company_id, day, barbers, admins, services,
         # 0 is a client booking online.
         return on_duty[0].user_id if on_duty and rng.random() < 0.75 else 0
 
-    def new_client() -> int:
-        client_id = ids(Client)
-        number = next(external[Client])
-        db.add(Client(id=client_id, external_id=number, source_type=demo, company_id=company_id,
-                      name=f'{rng.choice(CLIENT_NAMES)} {number}', visits_count=1, last_visit_date=day))
-        clients.append(client_id)
-        return client_id
-
-    todays = booked.pop(day, [])
-    busy = {appointment.client_id for appointment in todays}
-    for _ in range(max(rng.randint(*visits) - len(todays), 1)):
-        returning = [client for client in clients[-_CLIENT_POOL:] if client not in busy]
-        client_id = new_client() if not returning or rng.random() < 0.15 else rng.choice(returning)
-        busy.add(client_id)
-        at = moment(rng.randint(10, 20), rng.choice((0, 30)))
-        appointment = Appointment(
-            id=ids(Appointment), external_id=next(external[Appointment]), source_type=demo, company_id=company_id,
-            staff_id=rng.choice(working).id, client_id=client_id, created_user_id=creator(), date=day, datetime=at,
-            create_date=at - timedelta(days=rng.randint(1, 10)), seance_length=3600, attendance=0,
-        )
-        db.add(appointment)
-        todays.append(appointment)
-
-    for appointment in todays:
-        appointment.attendance = rng.choices((1, -1), weights=(91, 9))[0]
+    bookings = {appointment.client_id: appointment for appointment in booked.pop(day, [])}
+    todays = []
+    for card, master, comes in crowd.arrivals(day, rng, visits, external[Client]):
+        if card.client is None:
+            card.client = _client(ids, company_id, card.number)
+            db.add(card.client)
+        appointment = bookings.pop(card.client.id, None)
+        if appointment is None:
+            at = moment(rng.randint(10, 20), rng.choice((0, 30)))
+            appointment = Appointment(
+                id=ids(Appointment), external_id=next(external[Appointment]), source_type=demo,
+                company_id=company_id, staff_id=barbers[master].id, client_id=card.client.id,
+                created_user_id=creator(), date=day, datetime=at,
+                create_date=at - timedelta(days=rng.randint(1, 10)), seance_length=3600,
+            )
+            db.add(appointment)
+        appointment.attendance = 1 if comes else -1
+        if comes:
+            todays.append((appointment, card, master))
+    # Nobody is expected on a booking made for a list of barbers that has changed since.
+    for appointment in bookings.values():
+        appointment.attendance = -1
     # The visits must be in the database before the lines that refer to them.
     db.flush()
 
@@ -397,9 +581,7 @@ def _generate_day(db, ids, external, company_id, day, barbers, admins, services,
         ))
 
     main, extras = services[:4], services[4:]
-    for appointment in todays:
-        if appointment.attendance != 1:
-            continue
+    for appointment, card, master in todays:
         account = rng.choices(accounts, weights=(30, 50, 20)[:len(accounts)] + (1,) * max(len(accounts) - 3, 0))[0]
         lines = [rng.choice(main or services)]
         if extras and rng.random() < 0.3:
@@ -431,14 +613,15 @@ def _generate_day(db, ids, external, company_id, day, barbers, admins, services,
                 text=rng.choice(('Отличная стрижка', 'Всё понравилось', 'Пришлось немного подождать', '')),
                 user_id=appointment.client_id, record_id=appointment.id, company_id=company_id,
             ))
-        # Booked again before leaving: what OPZ counts.
-        if rng.random() < 0.3:
-            later = day + timedelta(days=rng.randint(10, 35))
-            at = datetime.combine(later, appointment.datetime.time())
+        following = crowd.came(card, master, day)
+        card.client.visits_count, card.client.last_visit_date = card.visits, day
+        # Booked again before leaving: what OPZ counts. The booking is the client's next appointment itself.
+        if following and (following[0] - day).days <= _BOOKS_AHEAD_DAYS and rng.random() < _REBOOK:
+            later, place = following
             booking = Appointment(
                 id=ids(Appointment), external_id=next(external[Appointment]), source_type=demo,
-                company_id=company_id, staff_id=appointment.staff_id, client_id=appointment.client_id,
-                created_user_id=creator(), date=later, datetime=at,
+                company_id=company_id, staff_id=barbers[place].id, client_id=appointment.client_id,
+                created_user_id=creator(), date=later, datetime=datetime.combine(later, appointment.datetime.time()),
                 create_date=appointment.datetime + timedelta(hours=1), seance_length=3600, attendance=0,
             )
             db.add(booking)

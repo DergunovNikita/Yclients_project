@@ -1,11 +1,13 @@
 from argparse import Namespace
 from datetime import date, datetime, timedelta
+from statistics import median
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy import func, select
 
 from auth_scope import AccessContext
+from client_statuses import REGULAR_MIN_VISITS as CLIENT_REGULAR_FROM
 from clock import utcnow
 from conftest import ASYNC_SESSION_TABLES
 import dashboard_reports
@@ -174,10 +176,12 @@ def test_seed_demo_creates_embedded_tenant_without_touching_real_data(freeze_now
         branch = db.execute(select(PortalBranch).where(PortalBranch.company_id == demo_company.id)).scalar_one()
         assert branch.portal_account_id == account.id
 
-        clients = db.execute(select(Client).where(Client.external_id == 1).order_by(Client.company_id)).scalars().all()
-        assert {(client.company_id, client.source_type) for client in clients} == {
-            (1, 'yclients'),
-            (demo_company.id, seed_demo.DEMO_SOURCE_TYPE),
+        # The demo numbers its clients itself, so no demo card has to carry the real card's number.
+        assert [(row.id, row.name) for row in db.scalars(select(Client).where(Client.company_id == 1))] == [
+            (1, 'Real client'),
+        ]
+        assert set(db.scalars(select(Client.source_type).where(Client.company_id == demo_company.id))) == {
+            seed_demo.DEMO_SOURCE_TYPE,
         }
 
         staff = db.execute(select(Staff).where(Staff.external_id == 1).order_by(Staff.company_id)).scalars().all()
@@ -509,6 +513,106 @@ def test_a_new_demo_opens_with_a_client_base_instead_of_the_same_few_people_ever
         assert set(db.scalars(select(Client.id).where(Client.company_id == company_id))) - known <= came
 
 
+def attended(db, company_id):
+    """Day and client card of every completed visit of the branch, oldest first."""
+    return db.execute(
+        select(Appointment.date, Appointment.client_id)
+        .where(Appointment.company_id == company_id, Appointment.attendance == 1)
+        .order_by(Appointment.date, Appointment.id)
+    ).all()
+
+
+def test_a_new_demo_opens_with_the_regulars_of_the_years_before_it():
+    """Catches a branch that opens with nobody: months of newcomers only, and no regular for the client reports."""
+    with sqlite_session_with_system() as db:
+        _, (company_id,) = demo_dataset(db, window_days=7)
+
+        visits = [client_id for _, client_id in attended(db, company_id)]
+        came_before = set(db.scalars(select(Client.id).where(
+            Client.company_id == company_id, Client.visits_count >= CLIENT_REGULAR_FROM
+        )))
+        assert sum(client_id in came_before for client_id in visits) > len(visits) / 2
+
+
+def test_a_demo_client_comes_back_in_weeks_and_not_everybody_does():
+    """Catches clients drawn from a small pool: everybody back within days, and a haircut cycle of less than a week."""
+    with sqlite_session_with_system() as db:
+        _, (company_id,) = demo_dataset(db, window_days=200)
+
+        days = {}
+        for day, client_id in attended(db, company_id):
+            days.setdefault(client_id, []).append(day)
+        breaks = [(later - earlier).days for own in days.values() for earlier, later in zip(own, own[1:])]
+        first_month = [own for own in days.values() if own[0] < TODAY - timedelta(days=170)]
+
+        assert median(breaks) >= 21
+        assert any(len(own) == 1 for own in first_month) and any(len(own) > 3 for own in first_month)
+
+
+def history(db):
+    """What the client reports read: the visits, the bookings and the counters of the cards."""
+    return (
+        db.execute(select(
+            Appointment.date, Appointment.datetime, Appointment.client_id, Appointment.staff_id,
+            Appointment.attendance, Appointment.create_date,
+        ).order_by(Appointment.id)).all(),
+        db.execute(select(Client.id, Client.external_id, Client.visits_count, Client.last_visit_date)
+                   .order_by(Client.id)).all(),
+        db.execute(select(FinancialTransaction.date, FinancialTransaction.amount, FinancialTransaction.client_id)
+                   .order_by(FinancialTransaction.id)).all(),
+    )
+
+
+def test_topping_up_day_by_day_writes_the_history_the_seed_writes_at_once():
+    """Catches a top-up that forgets whom the earlier days left expected: the worker adds one day at a time.
+
+    The window grows with the days here, so both histories begin on the same day.
+    """
+    with sqlite_session_with_system() as at_once, sqlite_session_with_system() as daily:
+        demo_dataset(at_once, TODAY + timedelta(days=45), window_days=75)
+        demo_dataset(daily, TODAY, window_days=30)
+        for added in range(1, 46):
+            demo_activity.top_up_demo(daily, TODAY + timedelta(days=added), window_days=30 + added, visits=(4, 6))
+
+        assert history(daily) == history(at_once)
+
+
+def test_a_client_who_is_gone_leaves_the_demo_and_nobody_expected_is_lost_with_them(monkeypatch):
+    """Catches the cards of clients who left piling up for good, and a clean-up that drops somebody still expected:
+    the catch-up drops them before it adds its days, the daily top-up after they came."""
+    monkeypatch.setattr(demo_activity, '_LONGEST_BREAK', 21)
+    later = TODAY + timedelta(days=50)
+    with sqlite_session_with_system() as at_once, sqlite_session_with_system() as daily:
+        _, (company_id,) = demo_dataset(at_once, window_days=60)
+        demo_activity.top_up_demo(at_once, later, window_days=60, visits=(4, 6))
+        demo_dataset(daily, window_days=60)
+        for added in range(1, 51):
+            demo_activity.top_up_demo(daily, TODAY + timedelta(days=added), window_days=60, visits=(4, 6))
+
+        assert history(daily) == history(at_once)
+        long_ago = later - timedelta(days=59 + 2 * demo_activity._LONGEST_BREAK)
+        assert at_once.scalar(select(func.count(Client.id)).where(
+            Client.company_id == company_id, Client.last_visit_date < long_ago
+        )) == 0
+
+
+def test_a_history_shorter_than_the_window_is_generated_whole_again():
+    """Catches days added to a history that does not fill the window: its clients were never expected by the rule."""
+    with sqlite_session_with_system() as db:
+        _, (company_id,) = demo_dataset(db, window_days=20)
+        old_visits = set(db.scalars(select(Appointment.id)))
+        old_clients = set(db.scalars(select(Client.id)))
+
+        assert demo_activity.top_up_demo(db, TODAY, window_days=50, visits=(4, 6)) == 50
+
+        assert visit_days(db, company_id) == days_from(TODAY - timedelta(days=49), TODAY)
+        assert not old_visits & set(db.scalars(select(Appointment.id)))
+        assert not old_clients & set(db.scalars(select(Client.id)))
+        assert db.scalar(
+            select(func.count(Appointment.id)).where(Appointment.client_id.not_in(select(Client.id)))
+        ) == 0
+
+
 def test_the_top_up_leaves_the_branch_and_its_people_as_the_seed_made_them():
     """The seed makes the branch as the demo shows it; a top-up that reshaped it would start its history over."""
     with sqlite_session_with_system() as db:
@@ -697,14 +801,12 @@ def test_a_demo_that_cannot_be_generated_keeps_its_old_activity():
 
 
 @pytest.mark.asyncio
-async def test_the_screens_of_the_demo_owner_have_figures_for_the_current_month(async_session, freeze_now,
-                                                                             monkeypatch):
+async def test_the_screens_of_the_demo_owner_have_figures_for_the_current_month(async_session, freeze_now):
     """Catches generated rows that a screen does not count: a tab or report of the demo would open empty."""
     freeze_now(datetime(2026, 12, 23, 18))
-    # A small pool, so the small branch of this test loses clients as a full one does.
-    monkeypatch.setattr(demo_activity, '_CLIENT_POOL', 15)
     account_id, company_id = await async_session.run_sync(real_old_demo)
-    await async_session.run_sync(lambda db: demo_activity.top_up_demo(db, TODAY, visits=(4, 6)))
+    # Half a year is all these screens read; the whole window makes the reports of this test four times slower.
+    await async_session.run_sync(lambda db: demo_activity.top_up_demo(db, TODAY, window_days=190, visits=(4, 6)))
     start, scope = date(2026, 12, 1), {'allowed_company_ids': [company_id], 'force_allowed': True}
 
     summary = await dashboard_service.fetch_summary(
